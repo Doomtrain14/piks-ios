@@ -700,45 +700,47 @@ public struct PiksMediaThumbView: View {
     @State private var loaded = false
 
     public var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                c.surfaceSubtle
-                if item.isEncrypted && !vaultUnlocked {
-                    c.surfaceRaised
+        let isLocked = item.isEncrypted && !vaultUnlocked
+        let resolvedImage: UIImage? = isLocked
+            ? nil
+            : (uiImage ?? prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted))
+
+        Color.clear
+            .background(isLocked ? c.surfaceRaised : c.surfaceSubtle)
+            .overlay {
+                if isLocked {
                     Image(systemName: "lock")
                         .font(.system(size: 22, weight: .medium))
                         .foregroundStyle(c.warning)
                         .accessibilityLabel("Locked encrypted item")
-                } else if let uiImage {
-                    Image(uiImage: uiImage)
+                } else if let resolvedImage {
+                    Image(uiImage: resolvedImage)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                } else if !loaded {
-                    ShimmerBlock()
-                } else {
+                } else if loaded {
                     Image(systemName: item.isVideo ? "video.fill" : "photo")
                         .font(.system(size: 20))
                         .foregroundStyle(c.subtle)
                 }
             }
-        }
-        .task(id: "\(item.id)_\(vaultUnlocked)_\(shareKeyVersion)") {
-            if item.isEncrypted && !vaultUnlocked {
-                uiImage = nil
+            .clipped()
+            .task(id: "\(item.id)_\(vaultUnlocked)_\(shareKeyVersion)") {
+                if item.isEncrypted && !vaultUnlocked {
+                    uiImage = nil
+                    loaded = true
+                    return
+                }
+                if let cached = prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted) {
+                    if uiImage !== cached { uiImage = cached }
+                    loaded = true
+                    return
+                }
+                loaded = false
+                let fetched = await prefetcher.loadThumbnail(for: item, maxPixelSize: maxPixelSize)
+                guard !Task.isCancelled else { return }
+                uiImage = fetched
                 loaded = true
-                return
             }
-            if let cached = prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted) {
-                uiImage = cached
-                loaded = true
-                return
-            }
-            loaded = false
-            uiImage = await prefetcher.loadThumbnail(for: item, maxPixelSize: maxPixelSize)
-            loaded = true
-        }
     }
 }
 
@@ -755,49 +757,51 @@ public struct PiksAlbumCoverView: View {
     @State private var loaded = false
 
     public var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                c.surfaceSubtle
-                if isEncrypted && !vaultUnlocked {
-                    c.surfaceRaised
+        let isLocked = isEncrypted && !vaultUnlocked
+        let resolvedImage: UIImage? = isLocked
+            ? nil
+            : (uiImage ?? prefetcher.cachedThumbnail(mediaId: coverMediaId, isEncrypted: isEncrypted))
+
+        Color.clear
+            .background(isLocked ? c.surfaceRaised : c.surfaceSubtle)
+            .overlay {
+                if isLocked {
                     Image(systemName: "lock")
                         .font(.system(size: 24, weight: .medium))
                         .foregroundStyle(c.warning)
                         .accessibilityLabel("Locked encrypted album cover")
-                } else if let uiImage {
-                    Image(uiImage: uiImage)
+                } else if let resolvedImage {
+                    Image(uiImage: resolvedImage)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                } else if !loaded {
-                    ShimmerBlock()
-                } else {
+                } else if loaded {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 24))
                         .foregroundStyle(c.subtle)
                 }
             }
-        }
-        .task(id: "\(coverMediaId)_\(vaultUnlocked)_\(shareKeyVersion)") {
-            if isEncrypted && !vaultUnlocked {
-                uiImage = nil
+            .clipped()
+            .task(id: "\(coverMediaId)_\(vaultUnlocked)_\(shareKeyVersion)") {
+                if isEncrypted && !vaultUnlocked {
+                    uiImage = nil
+                    loaded = true
+                    return
+                }
+                if let cached = prefetcher.cachedThumbnail(mediaId: coverMediaId, isEncrypted: isEncrypted) {
+                    if uiImage !== cached { uiImage = cached }
+                    loaded = true
+                    return
+                }
+                loaded = false
+                let fetched = await prefetcher.loadAlbumCover(
+                    coverMediaId: coverMediaId,
+                    isEncrypted: isEncrypted,
+                    maxPixelSize: maxPixelSize
+                )
+                guard !Task.isCancelled else { return }
+                uiImage = fetched
                 loaded = true
-                return
             }
-            if let cached = prefetcher.cachedThumbnail(mediaId: coverMediaId, isEncrypted: isEncrypted) {
-                uiImage = cached
-                loaded = true
-                return
-            }
-            loaded = false
-            uiImage = await prefetcher.loadAlbumCover(
-                coverMediaId: coverMediaId,
-                isEncrypted: isEncrypted,
-                maxPixelSize: maxPixelSize
-            )
-            loaded = true
-        }
     }
 }
 

@@ -13,10 +13,13 @@ public struct PiksAppShell<Content: View>: View {
     let content: Content
 
     @State private var drawerOpen = false
+    @State private var drawerDragOffset: CGFloat = 0
     @State private var searchFocused = false
     @State private var showActivityPopover = false
     @State private var vaultCountdownText: String = "Unlocked"
     @FocusState private var searchFieldFocused: Bool
+
+    private let drawerWidth: CGFloat = 292
 
     public init(vm: PiksViewModel, showBottomBar: Bool = true, @ViewBuilder content: () -> Content) {
         self.vm = vm
@@ -26,6 +29,25 @@ public struct PiksAppShell<Content: View>: View {
 
     private var hasActiveBackgroundTask: Bool {
         vm.pendingUploadCount > 0 || vm.emptyTrashJob?.isRunning == true || vm.bulkTransferProgress != nil
+    }
+
+    private var drawerProgress: CGFloat {
+        let base: CGFloat = drawerOpen ? drawerWidth : 0
+        return min(1, max(0, (base + drawerDragOffset) / drawerWidth))
+    }
+
+    private func openDrawer() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+            drawerOpen = true
+            drawerDragOffset = 0
+        }
+    }
+
+    private func closeDrawer() {
+        withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
+            drawerOpen = false
+            drawerDragOffset = 0
+        }
     }
 
     public var body: some View {
@@ -48,20 +70,40 @@ public struct PiksAppShell<Content: View>: View {
                 }
             }
             .background(c.canvas)
+            .zIndex(0)
 
-            // Slide-out Navigation Drawer overlay
-            if drawerOpen {
-                Color.black.opacity(0.45)
-                    .ignoresSafeArea()
-                    .onTapGesture { withAnimation(.easeOut(duration: 0.22)) { drawerOpen = false } }
-                    .transition(.opacity)
+            // Scrim overlay — always animated smoothly on BOTH open and close
+            Color.black
+                .opacity(0.45 * Double(drawerProgress))
+                .ignoresSafeArea()
+                .allowsHitTesting(drawerOpen)
+                .onTapGesture { closeDrawer() }
+                .zIndex(10)
 
-                drawerSheet
-                    .frame(width: 292)
-                    .transition(.move(edge: .leading))
-            }
+            // Slide-out Navigation Drawer — offset-driven for butter-smooth open, close, and swipe-left dismiss
+            drawerSheet
+                .frame(width: drawerWidth)
+                .offset(x: (drawerOpen ? 0 : -drawerWidth) + min(0, drawerDragOffset))
+                .allowsHitTesting(drawerOpen)
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onChanged { val in
+                            guard drawerOpen else { return }
+                            if val.translation.width < 0 {
+                                drawerDragOffset = val.translation.width
+                            }
+                        }
+                        .onEnded { val in
+                            guard drawerOpen else { return }
+                            if val.translation.width < -70 || val.predictedEndTranslation.width < -140 {
+                                closeDrawer()
+                            } else {
+                                openDrawer()
+                            }
+                        }
+                )
+                .zIndex(11)
         }
-        .animation(.easeOut(duration: 0.22), value: drawerOpen)
         .animation(.easeOut(duration: 0.18), value: searchFocused)
         .task(id: "\(vm.vault.status)_\(vm.vault.autoLockDeadlineEpochMs ?? 0)") {
             while !Task.isCancelled && vm.vault.status == .unlocked {
@@ -82,12 +124,13 @@ public struct PiksAppShell<Content: View>: View {
     private var topBar: some View {
         HStack(spacing: 8) {
             Button {
-                withAnimation(.easeOut(duration: 0.22)) { drawerOpen = true }
+                openDrawer()
             } label: {
                 Image(systemName: "line.3.horizontal")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(c.ink)
                     .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
@@ -388,6 +431,7 @@ public struct PiksAppShell<Content: View>: View {
             }
             .foregroundStyle(active ? c.accent : c.muted)
             .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -464,10 +508,12 @@ public struct PiksAppShell<Content: View>: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
 
-                    // Live Vault button with Auto-Lock countdown
+                    // Live Vault button with Auto-Lock countdown (closes drawer smoothly before opening sheet)
                     Button {
-                        withAnimation { drawerOpen = false }
-                        vm.handleVaultAction()
+                        closeDrawer()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                            vm.handleVaultAction()
+                        }
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: vaultIconName)
@@ -487,8 +533,10 @@ public struct PiksAppShell<Content: View>: View {
                                 .foregroundStyle(c.subtle)
                         }
                         .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background(vaultTint.opacity(0.12))
                         .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
 
@@ -514,7 +562,7 @@ public struct PiksAppShell<Content: View>: View {
 
             Divider().background(c.border)
             Button {
-                withAnimation { drawerOpen = false }
+                closeDrawer()
                 Task { await vm.logout() }
             } label: {
                 HStack(spacing: 10) {
@@ -527,6 +575,8 @@ public struct PiksAppShell<Content: View>: View {
                 .foregroundStyle(c.danger)
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
@@ -538,7 +588,7 @@ public struct PiksAppShell<Content: View>: View {
         let active = vm.section == target
         return Button {
             vm.navigate(to: target)
-            withAnimation(.easeOut(duration: 0.22)) { drawerOpen = false }
+            closeDrawer()
         } label: {
             HStack(spacing: 12) {
                 Image(systemName: icon)
@@ -560,8 +610,10 @@ public struct PiksAppShell<Content: View>: View {
             .foregroundStyle(active ? c.accent : c.ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .background(active ? c.accentSoft : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }

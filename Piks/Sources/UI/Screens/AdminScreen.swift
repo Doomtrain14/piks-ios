@@ -362,6 +362,8 @@ public struct AdminScreen: View {
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.subtle)
                     }
                     .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

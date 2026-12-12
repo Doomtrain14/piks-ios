@@ -88,6 +88,8 @@ public struct SettingsScreen: View {
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.subtle)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }

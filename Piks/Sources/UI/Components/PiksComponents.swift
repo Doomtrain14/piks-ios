@@ -2,13 +2,11 @@ import SwiftUI
 import UIKit
 import PiksCore
 
-// MARK: - 4-Blade Geometric Piks Shutter Logo (Static & Animated)
+// MARK: - 4-Blade Geometric Piks Shutter Logo (Static, Animated Activity & Android 3-Stage Splash Morph)
 
 public struct PiksShutterLogo: View {
     public var size: CGFloat = 28
     public var animating: Bool = false
-
-    @State private var pulsePhase: Bool = false
 
     public init(size: CGFloat = 28, animating: Bool = false) {
         self.size = size
@@ -16,6 +14,18 @@ public struct PiksShutterLogo: View {
     }
 
     public var body: some View {
+        if animating {
+            UploadingPiksLogo(size: size)
+        } else {
+            StaticPiksLogo(size: size)
+        }
+    }
+}
+
+private struct StaticPiksLogo: View {
+    let size: CGFloat
+
+    var body: some View {
         Canvas { ctx, canvasSize in
             let s = min(canvasSize.width, canvasSize.height) / 512.0
             let ox = (canvasSize.width - 512.0 * s) / 2.0
@@ -26,30 +36,169 @@ public struct PiksShutterLogo: View {
             }
 
             let r = 24.0 * s
-            // Top: Coral Red
             ctx.fill(Path(roundedRect: rect(40, 40, 316, 176), cornerRadius: r), with: .color(Color(hex: 0xEA4335)))
-            // Right: Amber
             ctx.fill(Path(roundedRect: rect(336, 40, 472, 316), cornerRadius: r), with: .color(Color(hex: 0xFBBC04)))
-            // Bottom: Emerald Green
             ctx.fill(Path(roundedRect: rect(196, 336, 472, 472), cornerRadius: r), with: .color(Color(hex: 0x34A853)))
-            // Left: Signature Piks Blue
             ctx.fill(Path(roundedRect: rect(40, 196, 176, 472), cornerRadius: r), with: .color(Color(hex: 0x448AFF)))
         }
         .frame(width: size, height: size)
-        .rotationEffect(.degrees(animating && pulsePhase ? 360 : 0))
-        .scaleEffect(animating && pulsePhase ? 1.07 : 1.0)
-        .animation(
-            animating
-                ? .linear(duration: 2.2).repeatForever(autoreverses: false)
-                : .easeOut(duration: 0.25),
-            value: pulsePhase
-        )
+    }
+}
+
+/// Looping splash-inspired Piks mark shown beside the search bar while background tasks run (matches Android UploadingPiksLogo).
+public struct UploadingPiksLogo: View {
+    public var size: CGFloat = 28
+
+    public init(size: CGFloat = 28) {
+        self.size = size
+    }
+
+    public var body: some View {
+        TimelineView(.animation) { timeline in
+            let secs = timeline.date.timeIntervalSinceReferenceDate
+            let phase = (secs.truncatingRemainder(dividingBy: 2.2)) / 2.2
+            let morphT = (1.0 - cos(phase * 2.0 * .pi)) * 0.5
+            let spinDeg = phase * 360.0
+
+            Canvas { ctx, canvasSize in
+                let s = min(canvasSize.width, canvasSize.height) / 512.0
+                let ox = (canvasSize.width - 512.0 * s) / 2.0
+                let oy = (canvasSize.height - 512.0 * s) / 2.0
+
+                func lerp(_ a: CGFloat, _ b: CGFloat, _ f: CGFloat) -> CGFloat { a + (b - a) * f }
+                let t = CGFloat(morphT)
+                let corner = lerp(24, 40, t) * s
+
+                func drawBlade(
+                    _ color: Color,
+                    x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat,
+                    midCx: CGFloat, midCy: CGFloat
+                ) {
+                    let startCx = x + w * 0.5
+                    let startCy = y + h * 0.5
+                    let cx = lerp(startCx, midCx, t)
+                    let cy = lerp(startCy, midCy, t)
+                    let cw = lerp(w, 160, t * 0.45)
+                    let ch = lerp(h, 160, t * 0.45)
+                    let r = CGRect(x: ox + (cx - cw * 0.5) * s, y: oy + (cy - ch * 0.5) * s, width: cw * s, height: ch * s)
+                    ctx.fill(Path(roundedRect: r, cornerRadius: corner), with: .color(color))
+                }
+
+                drawBlade(Color(hex: 0xEA4335), x: 40, y: 40, w: 276, h: 136, midCx: 205, midCy: 152)
+                drawBlade(Color(hex: 0xFBBC04), x: 336, y: 40, w: 136, h: 276, midCx: 360, midCy: 205)
+                drawBlade(Color(hex: 0x34A853), x: 196, y: 336, w: 276, h: 136, midCx: 307, midCy: 360)
+                drawBlade(Color(hex: 0x448AFF), x: 40, y: 196, w: 136, h: 276, midCx: 152, midCy: 307)
+            }
+            .frame(width: size, height: size)
+            .rotationEffect(.degrees(spinDeg))
+        }
+    }
+}
+
+/// Exact 1:1 port of Android's 3-stage AnimatedPiksLogo (~1.35s geometric transformation):
+/// Stage 1 (0–300ms): Four circular viewfinder dots appear around the center.
+/// Stage 2 (240–1120ms): Dots orbit (-110° -> 0°) while morphing width, height, and corner radius into the 4 interlocking shutter blades.
+/// Stage 3 (1120–1360ms): Crisp spring settle lock-in + optional gentle continuous breathing pulse.
+public struct AnimatedPiksLogo: View {
+    public var size: CGFloat = 84
+    public var continuousPulse: Bool = true
+
+    @State private var startDate: Date = Date()
+
+    public init(size: CGFloat = 84, continuousPulse: Bool = true) {
+        self.size = size
+        self.continuousPulse = continuousPulse
+    }
+
+    public var body: some View {
+        TimelineView(.animation) { timeline in
+            let elapsed = max(0, timeline.date.timeIntervalSince(startDate))
+
+            // Stage 1: Appear (0 -> 0.30s)
+            let appearT = fastOutSlowIn(min(1, elapsed / 0.30))
+
+            // Stage 2: Orbit & Dots-to-Blades Morph (0.24s -> 1.12s)
+            let spinT = fastOutSlowIn(min(1, max(0, (elapsed - 0.24) / 0.86)))
+            let morphT = fastOutSlowIn(min(1, max(0, (elapsed - 0.24) / 0.88)))
+            let spinDeg = -110.0 * (1.0 - spinT)
+
+            // Scale: 0.84 -> 1.04 (0 -> 0.42s), then crisp settle 1.04 -> 1.00 (1.12s -> 1.36s)
+            let baseScale: Double = {
+                if elapsed < 0.42 {
+                    let t = fastOutSlowIn(elapsed / 0.42)
+                    return 0.84 + 0.20 * t
+                } else if elapsed < 1.12 {
+                    return 1.04
+                } else if elapsed < 1.42 {
+                    let t = min(1, (elapsed - 1.12) / 0.30)
+                    // Slight spring overshoot settle matching Spring.DampingRatioMediumBouncy
+                    let settle = 1.0 - exp(-6.5 * t) * cos(9.0 * t)
+                    return 1.04 - 0.04 * settle
+                } else {
+                    return 1.0
+                }
+            }()
+
+            // Continuous gentle breathe (0.985 <-> 1.025, period 2.1s) after settle
+            let breatheScale: Double = {
+                guard continuousPulse && elapsed >= 1.36 else { return 1.0 }
+                let bPhase = (elapsed - 1.36) / 1.05
+                return 1.005 + 0.02 * sin(bPhase * .pi - .pi / 2.0)
+            }()
+
+            let finalScale = baseScale * breatheScale
+
+            Canvas { ctx, canvasSize in
+                let s = min(canvasSize.width, canvasSize.height) / 512.0
+                let ox = (canvasSize.width - 512.0 * s) / 2.0
+                let oy = (canvasSize.height - 512.0 * s) / 2.0
+                let t = CGFloat(morphT)
+
+                func lerp(_ a: CGFloat, _ b: CGFloat, _ f: CGFloat) -> CGFloat { a + (b - a) * f }
+                let corner = lerp(56, 24, t) * s
+                let dotSize: CGFloat = 112
+
+                func drawMorphBlade(
+                    _ color: Color,
+                    startCx: CGFloat, startCy: CGFloat,
+                    endX: CGFloat, endY: CGFloat, endW: CGFloat, endH: CGFloat
+                ) {
+                    let endCx = endX + endW * 0.5
+                    let endCy = endY + endH * 0.5
+                    let cx = lerp(startCx, endCx, t)
+                    let cy = lerp(startCy, endCy, t)
+                    let w = lerp(dotSize, endW, t)
+                    let h = lerp(dotSize, endH, t)
+                    let r = CGRect(
+                        x: ox + (cx - w * 0.5) * s,
+                        y: oy + (cy - h * 0.5) * s,
+                        width: w * s,
+                        height: h * s
+                    )
+                    ctx.fill(Path(roundedRect: r, cornerRadius: corner), with: .color(color))
+                }
+
+                drawMorphBlade(Color(hex: 0xEA4335), startCx: 210, startCy: 166, endX: 40, endY: 40, endW: 276, endH: 136)
+                drawMorphBlade(Color(hex: 0xFBBC04), startCx: 346, startCy: 210, endX: 336, endY: 40, endW: 136, endH: 276)
+                drawMorphBlade(Color(hex: 0x34A853), startCx: 302, startCy: 346, endX: 196, endY: 336, endW: 276, endH: 136)
+                drawMorphBlade(Color(hex: 0x448AFF), startCx: 166, startCy: 302, endX: 40, endY: 196, endW: 136, endH: 276)
+            }
+            .frame(width: size, height: size)
+            .opacity(appearT)
+            .scaleEffect(finalScale)
+            .rotationEffect(.degrees(spinDeg))
+        }
         .onAppear {
-            if animating { pulsePhase = true }
+            startDate = Date()
         }
-        .onChange(of: animating) { _, newVal in
-            pulsePhase = newVal
-        }
+    }
+
+    private func fastOutSlowIn(_ x: Double) -> Double {
+        let clamped = min(1, max(0, x))
+        // Smooth cubic approximation of Material FastOutSlowInEasing
+        return clamped < 0.5
+            ? 4.0 * clamped * clamped * clamped
+            : 1.0 - pow(-2.0 * clamped + 2.0, 3.0) / 2.0
     }
 }
 
@@ -184,6 +333,7 @@ public struct PiksPrimaryButton: View {
             .frame(height: 42)
             .background((danger ? c.danger : c.accent).opacity(disabled || loading ? 0.5 : 1.0))
             .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .disabled(disabled || loading)
         .buttonStyle(.plain)
@@ -216,6 +366,7 @@ public struct PiksSecondaryButton: View {
                 RoundedRectangle(cornerRadius: 8)
                     .stroke(danger ? c.danger.opacity(0.35) : c.borderStrong, lineWidth: 1)
             )
+            .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
     }
@@ -297,13 +448,7 @@ public struct PiksMediaThumbView: View {
         GeometryReader { geo in
             ZStack {
                 c.surfaceSubtle
-                if let uiImage {
-                    Image(uiImage: uiImage)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: geo.size.width, height: geo.size.height)
-                        .clipped()
-                } else if item.isEncrypted && !vaultUnlocked {
+                if item.isEncrypted && !vaultUnlocked {
                     VStack(spacing: 4) {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 18, weight: .semibold))
@@ -312,6 +457,12 @@ public struct PiksMediaThumbView: View {
                             .font(.piks(10, weight: .semibold))
                             .foregroundStyle(c.subtle)
                     }
+                } else if let uiImage {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
                 } else if !loaded {
                     ShimmerBlock()
                 } else {
@@ -322,13 +473,13 @@ public struct PiksMediaThumbView: View {
             }
         }
         .task(id: "\(item.id)_\(vaultUnlocked)_\(shareKeyVersion)") {
-            if let cached = prefetcher.cachedThumbnail(mediaId: item.id) {
-                uiImage = cached
+            if item.isEncrypted && !vaultUnlocked {
+                uiImage = nil
                 loaded = true
                 return
             }
-            if item.isEncrypted && !vaultUnlocked {
-                uiImage = nil
+            if let cached = prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted) {
+                uiImage = cached
                 loaded = true
                 return
             }

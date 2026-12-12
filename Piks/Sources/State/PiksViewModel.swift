@@ -57,6 +57,32 @@ public struct InitialSetupConfig: Sendable {
     public let biometricVaultUnlock: Bool
 }
 
+public enum ActiveAppSheet: Identifiable {
+    case upload
+    case vaultSetup
+    case vaultUnlock
+    case rotatePassphrase
+    case passwordConfirm(PasswordPromptRequest)
+    case photoEditor(MediaItem)
+    case shareAlbum(AlbumSummary)
+    case albumPicker([String])
+    case shareActivity([URL])
+
+    public var id: String {
+        switch self {
+        case .upload: return "upload"
+        case .vaultSetup: return "vaultSetup"
+        case .vaultUnlock: return "vaultUnlock"
+        case .rotatePassphrase: return "rotatePassphrase"
+        case .passwordConfirm(let req): return "pw_\(req.id.uuidString)"
+        case .photoEditor(let item): return "edit_\(item.id)"
+        case .shareAlbum(let alb): return "share_\(alb.id)"
+        case .albumPicker(let ids): return "albpick_\(ids.count)_\(ids.first ?? "")"
+        case .shareActivity(let urls): return "activity_\(urls.count)_\(urls.first?.lastPathComponent ?? "")"
+        }
+    }
+}
+
 @Observable
 @MainActor
 public final class PiksViewModel {
@@ -96,24 +122,66 @@ public final class PiksViewModel {
     public var sharedAlbums: [AlbumSummary] = []
     public var selectedIds: Set<String> = []
 
-    // Modals & Overlays
+    // Modals & Overlays (single unified sheet avoids iOS multi-.sheet presentation conflicts)
+    public var activeSheet: ActiveAppSheet? = nil
+    public var vaultUnlockSubmitting = false
+    public var vaultUnlockError: String? = nil
+
     public var lightboxIndex: Int? = nil
     public var customLightboxItems: [MediaItem]? = nil
-    public var editingMedia: MediaItem? = nil
     public var activeDownload: DownloadProgressState? = nil
     public var emptyTrashJob: EmptyTrashJobStatus? = nil
     public var bulkTransferProgress: BulkTransferProgress? = nil
     public var activeToast: ToastBannerState? = nil
     public var isOnline = true
     public var serverUnreachable = false
-    public var showUploadSheet = false
-    public var showVaultSetup = false
-    public var showVaultUnlock = false
-    public var showRotatePassphrase = false
-    public var albumPickerTargetIds: [String]? = nil
-    public var shareAlbumTarget: AlbumSummary? = nil
-    public var sharingActivityURLs: [URL]? = nil
     public var pendingSharedFileURLs: [URL] = []
+
+    // Convenience bridges backed by activeSheet
+    public var showUploadSheet: Bool {
+        get { if case .upload = activeSheet { return true }; return false }
+        set { if newValue { activeSheet = .upload } else if showUploadSheet { activeSheet = nil } }
+    }
+    public var showVaultSetup: Bool {
+        get { if case .vaultSetup = activeSheet { return true }; return false }
+        set { if newValue { activeSheet = .vaultSetup } else if showVaultSetup { activeSheet = nil } }
+    }
+    public var showVaultUnlock: Bool {
+        get { if case .vaultUnlock = activeSheet { return true }; return false }
+        set {
+            if newValue {
+                vaultUnlockError = nil
+                vaultUnlockSubmitting = false
+                activeSheet = .vaultUnlock
+            } else if showVaultUnlock {
+                activeSheet = nil
+            }
+        }
+    }
+    public var showRotatePassphrase: Bool {
+        get { if case .rotatePassphrase = activeSheet { return true }; return false }
+        set { if newValue { activeSheet = .rotatePassphrase } else if showRotatePassphrase { activeSheet = nil } }
+    }
+    public var editingMedia: MediaItem? {
+        get { if case .photoEditor(let item) = activeSheet { return item }; return nil }
+        set { if let item = newValue { activeSheet = .photoEditor(item) } else if editingMedia != nil { activeSheet = nil } }
+    }
+    public var shareAlbumTarget: AlbumSummary? {
+        get { if case .shareAlbum(let alb) = activeSheet { return alb }; return nil }
+        set { if let alb = newValue { activeSheet = .shareAlbum(alb) } else if shareAlbumTarget != nil { activeSheet = nil } }
+    }
+    public var albumPickerTargetIds: [String]? {
+        get { if case .albumPicker(let ids) = activeSheet { return ids }; return nil }
+        set { if let ids = newValue { activeSheet = .albumPicker(ids) } else if albumPickerTargetIds != nil { activeSheet = nil } }
+    }
+    public var sharingActivityURLs: [URL]? {
+        get { if case .shareActivity(let urls) = activeSheet { return urls }; return nil }
+        set { if let urls = newValue { activeSheet = .shareActivity(urls) } else if sharingActivityURLs != nil { activeSheet = nil } }
+    }
+    public var passwordPrompt: PasswordPromptRequest? {
+        get { if case .passwordConfirm(let req) = activeSheet { return req }; return nil }
+        set { if let req = newValue { activeSheet = .passwordConfirm(req) } else if passwordPrompt != nil { activeSheet = nil } }
+    }
 
     // Memories & Places
     public var memories: [MemoryYearGroup] = []
@@ -121,7 +189,6 @@ public final class PiksViewModel {
     public var placesLoading = false
 
     // Password Confirmation
-    public var passwordPrompt: PasswordPromptRequest? = nil
     public var passwordPromptError: String? = nil
     public var passwordPromptSubmitting = false
 
@@ -1379,6 +1446,63 @@ public final class PiksViewModel {
             vault.disableAppLockVaultLink()
             settings.updateAppLockSettings { $0.linkVaultUnlock = false }
             showToast("Vault unlinked from App Lock")
+        }
+    }
+
+    public func submitVaultUnlock(
+        useRecoveryKey: Bool,
+        passphrase: String,
+        recoveryKey: String,
+        enableBiometricsAfter: Bool
+    ) {
+        guard !vaultUnlockSubmitting else { return }
+        vaultUnlockSubmitting = true
+        vaultUnlockError = nil
+        container.diagnostics.log("Vault", "Unlock requested (recovery=\(useRecoveryKey), section=\(section.rawValue))")
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                // Step 1: Derive KEK & unwrap MK completely off MainActor without triggering gallery redraws yet
+                if useRecoveryKey {
+                    try await self.vault.unlockWithRecoveryKey(recoveryKey, deferStatusBroadcast: true)
+                } else {
+                    try await self.vault.unlockWithPassphrase(passphrase, deferStatusBroadcast: true)
+                }
+                let enrollBio = !useRecoveryKey && enableBiometricsAfter
+
+                // Step 2: Dismiss sheet cleanly BEFORE flipping vault.status = .unlocked
+                self.vaultUnlockSubmitting = false
+                self.activeSheet = nil
+
+                // Step 3: Let the iOS sheet dismiss transition settle, then broadcast unlocked state
+                try? await Task.sleep(nanoseconds: 220_000_000)
+                self.vault.commitUnlockedState()
+                self.onVaultUnlocked(enableBiometrics: enrollBio)
+                self.showToast("Vault unlocked")
+            } catch {
+                self.vaultUnlockSubmitting = false
+                self.vaultUnlockError = error.localizedDescription
+                self.container.diagnostics.log("Vault", "Unlock failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func submitVaultBiometricUnlock() {
+        guard !vaultUnlockSubmitting else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let authed = await self.container.appLockManager.authenticateBiometrics(reason: "Unlock Piks Vault")
+            guard authed else { return }
+            let ok = await self.vault.unlockFromBiometricVault()
+            if ok {
+                self.container.appLockManager.playUnlockChime()
+                self.activeSheet = nil
+                self.onVaultUnlocked()
+                self.showToast("Vault unlocked")
+            } else {
+                self.vaultUnlockError = "Biometric Vault key unavailable. Enter passphrase."
+            }
         }
     }
 

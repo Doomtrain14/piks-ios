@@ -139,7 +139,7 @@ public final class VaultManager: @unchecked Sendable {
         return created.recoveryKeyText
     }
 
-    public func unlockWithPassphrase(_ passphrase: String) async throws {
+    public func unlockWithPassphrase(_ passphrase: String, deferStatusBroadcast: Bool = false) async throws {
         let t0 = Date()
         var currentBundle = await MainActor.run { self.bundle }
         if currentBundle == nil {
@@ -156,17 +156,19 @@ public final class VaultManager: @unchecked Sendable {
             try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: currentBundle, passphrase: passphrase)
         }
         onLog("Unwrapped MK in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
-        setRamKeys(mk)
+        setRamKeys(mk, notifyMeta: false)
         tryUnwrapLocalShareKeypair(mk: mk, currentBundle: currentBundle)
-        await MainActor.run { self.status = .unlocked }
-        scheduleAutoLock()
         scheduleShareKeypairBackfillIfNeeded(mk: mk, currentBundle: currentBundle)
+        if !deferStatusBroadcast {
+            await commitUnlockedState()
+        }
     }
 
-    public func unlockWithRecoveryKey(_ recoveryKeyText: String) async throws {
+    public func unlockWithRecoveryKey(_ recoveryKeyText: String, deferStatusBroadcast: Bool = false) async throws {
         let t0 = Date()
         var currentBundle = await MainActor.run { self.bundle }
         if currentBundle == nil {
+            onLog("Fetching Vault key bundle from server...")
             currentBundle = try await api.getVaultKeyBundle()
             await MainActor.run { self.bundle = currentBundle }
         }
@@ -177,11 +179,18 @@ public final class VaultManager: @unchecked Sendable {
             try PiksCryptoEngine.unwrapMasterKeyWithRecovery(bundle: currentBundle, recoveryKeyText: recoveryKeyText)
         }
         onLog("Unwrapped MK via recovery key in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
-        setRamKeys(mk)
+        setRamKeys(mk, notifyMeta: false)
         tryUnwrapLocalShareKeypair(mk: mk, currentBundle: currentBundle)
-        await MainActor.run { self.status = .unlocked }
-        scheduleAutoLock()
         scheduleShareKeypairBackfillIfNeeded(mk: mk, currentBundle: currentBundle)
+        if !deferStatusBroadcast {
+            await commitUnlockedState()
+        }
+    }
+
+    @MainActor
+    public func commitUnlockedState() {
+        self.status = .unlocked
+        scheduleAutoLock()
     }
 
     public func rotatePassphrase(newPassphrase: String) async throws {
@@ -576,8 +585,8 @@ public final class VaultManager: @unchecked Sendable {
 
     // MARK: - Internals
 
-    private func setRamKeys(_ mk: Data) {
-        clearRamKeys()
+    private func setRamKeys(_ mk: Data, notifyMeta: Bool = true) {
+        clearRamKeys(notifyMeta: notifyMeta)
         let dk = PiksCryptoEngine.deriveDedupSubkey(masterKey: mk)
         lock.lock()
         masterKey = Data(mk)
@@ -585,7 +594,7 @@ public final class VaultManager: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func clearRamKeys() {
+    private func clearRamKeys(notifyMeta: Bool = true) {
         lock.lock()
         autoLockTask?.cancel()
         autoLockTask = nil
@@ -603,9 +612,11 @@ public final class VaultManager: @unchecked Sendable {
         decryptedThumbCache.removeAllObjects()
         lock.unlock()
 
-        Task { @MainActor in
-            self.autoLockDeadlineEpochMs = nil
-            self.metaVersion += 1
+        if notifyMeta {
+            Task { @MainActor in
+                self.autoLockDeadlineEpochMs = nil
+                self.metaVersion += 1
+            }
         }
     }
 

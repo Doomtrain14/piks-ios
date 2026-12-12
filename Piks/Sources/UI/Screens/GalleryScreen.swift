@@ -110,6 +110,10 @@ public struct GalleryScreen: View {
                                         }
                                         .padding(.horizontal, vm.settings.gridSpacing == .none ? 0 : 8)
                                         .padding(.bottom, 10)
+                                        .animation(.spring(response: 0.34, dampingFraction: 0.92), value: vm.settings.gridDensity)
+                                        .animation(.spring(response: 0.30, dampingFraction: 0.92), value: vm.settings.gridSpacing)
+                                        .animation(.spring(response: 0.30, dampingFraction: 0.92), value: vm.settings.gridAspect)
+                                        .animation(.easeInOut(duration: 0.2), value: vm.settings.roundedGridCorners)
                                     } header: {
                                         dayHeader(group)
                                     }
@@ -136,11 +140,17 @@ public struct GalleryScreen: View {
                             .onChanged { val in pinchScale = val }
                             .onEnded { val in
                                 let currentCols = vm.settings.gridDensity.columns
-                                if val > 1.25 && currentCols > 2 {
-                                    vm.settings.setGridDensity(GridDensity.fromColumns(currentCols - 1))
+                                if val > 1.24 && currentCols > 2 {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
+                                        vm.settings.setGridDensity(GridDensity.fromColumns(currentCols - 1))
+                                    }
                                     Task { await vm.syncProfilePreferences() }
-                                } else if val < 0.8 && currentCols < 5 {
-                                    vm.settings.setGridDensity(GridDensity.fromColumns(currentCols + 1))
+                                } else if val < 0.78 && currentCols < 5 {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
+                                        vm.settings.setGridDensity(GridDensity.fromColumns(currentCols + 1))
+                                    }
                                     Task { await vm.syncProfilePreferences() }
                                 }
                                 pinchScale = 1.0
@@ -633,14 +643,17 @@ public struct GalleryScreen: View {
             .buttonStyle(.plain)
 
             Button {
-                let order: [GridDensity] = [.large, .comfortable, .compact, .condensed]
-                let idx = order.firstIndex(of: vm.settings.gridDensity) ?? 1
+                let order: [GridDensity] = [.condensed, .compact, .comfortable, .large]
+                let idx = order.firstIndex(of: vm.settings.gridDensity) ?? 2
                 let next = order[(idx + 1) % order.count]
-                vm.settings.setGridDensity(next)
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
+                    vm.settings.setGridDensity(next)
+                }
                 Task { await vm.syncProfilePreferences() }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "square.grid.3x3")
+                    Image(systemName: densityIconName)
                         .font(.system(size: 12.5, weight: .semibold))
                     Text("\(vm.settings.gridDensity.columns)")
                         .font(.piks(11.5, weight: .bold))
@@ -650,12 +663,22 @@ public struct GalleryScreen: View {
                 .padding(.vertical, 6)
                 .background(c.surfaceSubtle)
                 .clipShape(Capsule())
+                .contentShape(Capsule())
             }
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 2)
+    }
+
+    private var densityIconName: String {
+        switch vm.settings.gridDensity {
+        case .condensed: return "square.grid.4x3.fill"
+        case .compact: return "square.grid.3x3.fill"
+        case .comfortable: return "square.grid.3x2.fill"
+        case .large: return "square.grid.2x2.fill"
+        }
     }
 
     private var activeFiltersBar: some View {

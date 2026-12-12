@@ -121,15 +121,12 @@ public struct VaultSetupSheet: View {
 
 public struct VaultUnlockSheet: View {
     @Environment(\.piksColors) private var c
-    @Environment(\.dismiss) private var dismiss
     @Bindable var vm: PiksViewModel
 
     @State private var useRecoveryKey = false
     @State private var passphrase = ""
     @State private var recoveryKey = ""
     @State private var enableBiometricsAfter = false
-    @State private var submitting = false
-    @State private var errorMessage: String? = nil
 
     private var canBioUnlock: Bool {
         vm.vault.biometricVaultEnabled && vm.container.appLockManager.canUseBiometrics()
@@ -149,7 +146,7 @@ public struct VaultUnlockSheet: View {
                                 title: "Unlock with \(vm.container.appLockManager.biometryDisplayName())",
                                 icon: vm.container.appLockManager.biometryDisplayName() == "Face ID" ? "faceid" : "touchid"
                             ) {
-                                Task { await unlockWithBiometrics() }
+                                vm.submitVaultBiometricUnlock()
                             }
                         }
 
@@ -158,7 +155,7 @@ public struct VaultUnlockSheet: View {
                             Text("Recovery Key").tag(true)
                         }
                         .pickerStyle(.segmented)
-                        .disabled(submitting)
+                        .disabled(vm.vaultUnlockSubmitting)
 
                         Text("Your Master Key stays in memory only and auto-locks automatically.")
                             .font(.piks(12.5))
@@ -167,14 +164,14 @@ public struct VaultUnlockSheet: View {
                         if useRecoveryKey {
                             PiksTextField("XXXX-XXXX-XXXX-...", text: $recoveryKey, leadingIcon: "key")
                                 .onSubmit {
-                                    if !recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty && !submitting {
-                                        Task { await performUnlock() }
+                                    if !recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                                        submit()
                                     }
                                 }
                         } else {
                             PiksPasswordField("Vault passphrase", text: $passphrase) {
-                                if !passphrase.isEmpty && !submitting {
-                                    Task { await performUnlock() }
+                                if !passphrase.isEmpty {
+                                    submit()
                                 }
                             }
                             if canEnrollBio {
@@ -184,21 +181,21 @@ public struct VaultUnlockSheet: View {
                                 )
                                 .font(.piks(13))
                                 .tint(c.accent)
-                                .disabled(submitting)
+                                .disabled(vm.vaultUnlockSubmitting)
                             }
                         }
 
-                        if let err = errorMessage {
+                        if let err = vm.vaultUnlockError {
                             Text(err).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.danger)
                         }
 
                         PiksPrimaryButton(
-                            title: submitting ? "Deriving Key…" : "Unlock Vault",
+                            title: vm.vaultUnlockSubmitting ? "Deriving Key…" : "Unlock Vault",
                             icon: "lock.open.fill",
-                            loading: submitting,
+                            loading: vm.vaultUnlockSubmitting,
                             disabled: useRecoveryKey ? recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty : passphrase.isEmpty
                         ) {
-                            Task { await performUnlock() }
+                            submit()
                         }
                     }
                 }
@@ -207,52 +204,25 @@ public struct VaultUnlockSheet: View {
             .background(c.canvas)
             .navigationTitle("Unlock Vault")
             .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(submitting)
+            .interactiveDismissDisabled(vm.vaultUnlockSubmitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(submitting)
+                    Button("Cancel") {
+                        vm.activeSheet = nil
+                    }
+                    .disabled(vm.vaultUnlockSubmitting)
                 }
             }
         }
     }
 
-    private func performUnlock() async {
-        guard !submitting else { return }
-        submitting = true
-        errorMessage = nil
-        do {
-            if useRecoveryKey {
-                try await vm.vault.unlockWithRecoveryKey(recoveryKey)
-            } else {
-                try await vm.vault.unlockWithPassphrase(passphrase)
-            }
-            let enrollBio = !useRecoveryKey && enableBiometricsAfter
-            submitting = false
-            // Close sheet first so SwiftUI dismisses cleanly without animation contention
-            vm.showVaultUnlock = false
-            dismiss()
-            vm.onVaultUnlocked(enableBiometrics: enrollBio)
-            vm.showToast("Vault unlocked")
-        } catch {
-            submitting = false
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func unlockWithBiometrics() async {
-        guard !submitting else { return }
-        let authed = await vm.container.appLockManager.authenticateBiometrics(reason: "Unlock Piks Vault")
-        guard authed else { return }
-        let ok = await vm.vault.unlockFromBiometricVault()
-        if ok {
-            vm.container.appLockManager.playUnlockChime()
-            vm.showVaultUnlock = false
-            dismiss()
-            vm.onVaultUnlocked()
-            vm.showToast("Vault unlocked")
-        } else {
-            errorMessage = "Biometric Vault key unavailable. Enter passphrase."
-        }
+    private func submit() {
+        vm.submitVaultUnlock(
+            useRecoveryKey: useRecoveryKey,
+            passphrase: passphrase,
+            recoveryKey: recoveryKey,
+            enableBiometricsAfter: enableBiometricsAfter
+        )
     }
 }
 

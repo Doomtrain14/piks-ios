@@ -17,6 +17,8 @@ public final class MediaPrefetcher: @unchecked Sendable {
 
     private let thumbRamCache = NSCache<NSString, UIImage>()
     private let fullRamCache = NSCache<NSString, UIImage>()
+    private let vaultThumbRamCache = NSCache<NSString, UIImage>()
+    private let vaultFullRamCache = NSCache<NSString, UIImage>()
     private let inflightLock = NSLock()
     private var inflightThumbs: [String: Task<UIImage?, Never>] = [:]
     private var inflightFull: [String: Task<UIImage?, Never>] = [:]
@@ -31,27 +33,40 @@ public final class MediaPrefetcher: @unchecked Sendable {
         thumbRamCache.totalCostLimit = 64 * 1024 * 1024
         fullRamCache.countLimit = 12
         fullRamCache.totalCostLimit = 96 * 1024 * 1024
+        vaultThumbRamCache.countLimit = 400
+        vaultThumbRamCache.totalCostLimit = 64 * 1024 * 1024
+        vaultFullRamCache.countLimit = 12
+        vaultFullRamCache.totalCostLimit = 96 * 1024 * 1024
     }
 
     public func clearMemoryCaches() {
         thumbRamCache.removeAllObjects()
         fullRamCache.removeAllObjects()
+        clearVaultMemoryCaches()
     }
 
-    public func cachedThumbnail(mediaId: String) -> UIImage? {
-        thumbRamCache.object(forKey: mediaId as NSString)
+    public func clearVaultMemoryCaches() {
+        vaultThumbRamCache.removeAllObjects()
+        vaultFullRamCache.removeAllObjects()
     }
 
-    public func cachedFullImage(mediaId: String) -> UIImage? {
-        fullRamCache.object(forKey: mediaId as NSString)
+    public func cachedThumbnail(mediaId: String, isEncrypted: Bool = false) -> UIImage? {
+        let cache = isEncrypted ? vaultThumbRamCache : thumbRamCache
+        return cache.object(forKey: mediaId as NSString)
+    }
+
+    public func cachedFullImage(mediaId: String, isEncrypted: Bool = false) -> UIImage? {
+        let cache = isEncrypted ? vaultFullRamCache : fullRamCache
+        return cache.object(forKey: mediaId as NSString)
     }
 
     public func loadThumbnail(for item: MediaItem, maxPixelSize: Int = 420) async -> UIImage? {
-        if let hit = thumbRamCache.object(forKey: item.id as NSString) {
-            return hit
-        }
+        let ramCache = item.isEncrypted ? vaultThumbRamCache : thumbRamCache
         if item.isEncrypted && !vault.isUnlocked() && vault.unwrapItemFileKey(item) == nil {
             return nil
+        }
+        if let hit = ramCache.object(forKey: item.id as NSString) {
+            return hit
         }
 
         let existing: Task<UIImage?, Never>? = inflightLock.withLock { inflightThumbs[item.id] }
@@ -65,6 +80,10 @@ public final class MediaPrefetcher: @unchecked Sendable {
             await self.thumbConcurrency.wait()
             defer { Task { await self.thumbConcurrency.signal() } }
 
+            if item.isEncrypted && !self.vault.isUnlocked() && self.vault.unwrapItemFileKey(item) == nil {
+                return nil
+            }
+
             let key = PiksMediaCache.photoThumbKey(item.id)
             if let diskImg: UIImage = await self.runOnDecodeQueue({
                 if let diskBytes = self.cache.get(key: key, vault: item.isEncrypted) {
@@ -75,7 +94,9 @@ public final class MediaPrefetcher: @unchecked Sendable {
                 }
                 return nil
             }) {
-                self.thumbRamCache.setObject(diskImg, forKey: item.id as NSString)
+                if !item.isEncrypted || self.vault.isUnlocked() {
+                    ramCache.setObject(diskImg, forKey: item.id as NSString)
+                }
                 return diskImg
             }
 
@@ -100,7 +121,9 @@ public final class MediaPrefetcher: @unchecked Sendable {
                     return Self.decodeImage(from: plainBytes, maxPixelSize: maxPixelSize)
                 }
                 if let decoded {
-                    self.thumbRamCache.setObject(decoded, forKey: item.id as NSString)
+                    if !item.isEncrypted || self.vault.isUnlocked() {
+                        ramCache.setObject(decoded, forKey: item.id as NSString)
+                    }
                     return decoded
                 }
             } catch {
@@ -115,7 +138,11 @@ public final class MediaPrefetcher: @unchecked Sendable {
 
     public func loadFullImage(for item: MediaItem, maxPixelSize: Int = 2400) async -> UIImage? {
         guard !item.isVideo else { return await loadThumbnail(for: item, maxPixelSize: 800) }
-        if let hit = fullRamCache.object(forKey: item.id as NSString) {
+        let ramCache = item.isEncrypted ? vaultFullRamCache : fullRamCache
+        if item.isEncrypted && !vault.isUnlocked() && vault.unwrapItemFileKey(item) == nil {
+            return nil
+        }
+        if let hit = ramCache.object(forKey: item.id as NSString) {
             return hit
         }
 
@@ -132,7 +159,9 @@ public final class MediaPrefetcher: @unchecked Sendable {
                 guard let diskBytes = self.cache.get(key: key, vault: item.isEncrypted) else { return nil }
                 return Self.decodeImage(from: diskBytes, maxPixelSize: maxPixelSize)
             }) {
-                self.fullRamCache.setObject(diskImg, forKey: item.id as NSString)
+                if !item.isEncrypted || self.vault.isUnlocked() {
+                    ramCache.setObject(diskImg, forKey: item.id as NSString)
+                }
                 return diskImg
             }
 
@@ -159,7 +188,9 @@ public final class MediaPrefetcher: @unchecked Sendable {
                     return Self.decodeImage(from: plainBytes, maxPixelSize: maxPixelSize)
                 }
                 if let decoded {
-                    self.fullRamCache.setObject(decoded, forKey: item.id as NSString)
+                    if !item.isEncrypted || self.vault.isUnlocked() {
+                        ramCache.setObject(decoded, forKey: item.id as NSString)
+                    }
                     return decoded
                 }
             } catch {

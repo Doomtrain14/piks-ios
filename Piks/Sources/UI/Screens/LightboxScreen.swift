@@ -503,7 +503,12 @@ private struct LightboxPageContent: View {
                     }
                 }
                 .task(id: "\(item.id)_\(vm.vault.isUnlocked())") {
-                    thumbImage = vm.container.prefetcher.cachedThumbnail(mediaId: item.id)
+                    if item.isEncrypted && !vm.vault.isUnlocked() && vm.vault.unwrapItemFileKey(item) == nil {
+                        thumbImage = nil
+                        fullImage = nil
+                        return
+                    }
+                    thumbImage = vm.container.prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted)
                     if thumbImage == nil {
                         thumbImage = await vm.container.prefetcher.loadThumbnail(for: item, maxPixelSize: 640)
                     }

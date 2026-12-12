@@ -41,6 +41,7 @@ struct PiksApp: App {
 private struct PiksRootView: View {
     @Environment(\.colorScheme) private var systemScheme
     @Bindable var vm: PiksViewModel
+    @State private var minSplashDone = false
 
     private var effectiveDark: Bool {
         switch vm.settings.themeMode {
@@ -64,12 +65,15 @@ private struct PiksRootView: View {
 
     var body: some View {
         ZStack {
-            if vm.booting {
+            if vm.booting || !minSplashDone {
                 bootView
+                    .transition(.opacity)
             } else if vm.user == nil {
                 AuthScreen(vm: vm)
+                    .transition(.opacity)
             } else if vm.showInitialSetupWizard {
                 InitialSetupWizardScreen(vm: vm)
+                    .transition(.opacity)
             } else {
                 PiksAppShell(vm: vm, showBottomBar: true) {
                     activeSectionView
@@ -102,7 +106,7 @@ private struct PiksRootView: View {
             }
 
             // App Lock Overlay (highest z-index)
-            if vm.isAppLocked && vm.user != nil {
+            if !vm.booting && minSplashDone && vm.isAppLocked && vm.user != nil {
                 AppLockScreen(vm: vm)
                     .transition(.opacity)
                     .zIndex(100)
@@ -111,63 +115,42 @@ private struct PiksRootView: View {
         .environment(\.piksColors, colorTokens)
         .preferredColorScheme(preferredScheme)
         .tint(colorTokens.accent)
+        .animation(.easeInOut(duration: 0.25), value: vm.booting || !minSplashDone)
         .animation(.easeInOut(duration: 0.2), value: vm.lightboxIndex != nil)
         .animation(.easeInOut(duration: 0.2), value: vm.activeToast?.id)
         .animation(.easeInOut(duration: 0.2), value: vm.isAppLocked)
-        .sheet(isPresented: $vm.showUploadSheet) {
-            UploadQueueSheet(vm: vm)
-                .environment(\.piksColors, colorTokens)
-                .preferredColorScheme(preferredScheme)
+        .task {
+            // Give the 1.35s 3-stage logo morph animation a full clean moment to play (matching Android)
+            try? await Task.sleep(nanoseconds: 1_550_000_000)
+            minSplashDone = true
         }
-        .sheet(isPresented: $vm.showVaultSetup) {
-            VaultSetupSheet(vm: vm)
-                .environment(\.piksColors, colorTokens)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(isPresented: $vm.showVaultUnlock) {
-            VaultUnlockSheet(vm: vm)
-                .environment(\.piksColors, colorTokens)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(isPresented: $vm.showRotatePassphrase) {
-            VaultRotatePassphraseSheet(vm: vm)
-                .environment(\.piksColors, colorTokens)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(item: $vm.passwordPrompt) { req in
-            PasswordConfirmSheet(vm: vm, request: req)
-                .environment(\.piksColors, colorTokens)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(item: $vm.editingMedia) { media in
-            PhotoEditorScreen(vm: vm, item: media)
-                .environment(\.piksColors, colorTokens)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(item: $vm.shareAlbumTarget) { album in
-            ShareAlbumSheet(vm: vm, album: album)
-                .environment(\.piksColors, colorTokens)
-                .preferredColorScheme(preferredScheme)
-        }
-        .sheet(isPresented: Binding(
-            get: { vm.albumPickerTargetIds != nil },
-            set: { if !$0 { vm.albumPickerTargetIds = nil } }
-        )) {
-            if let ids = vm.albumPickerTargetIds {
-                AlbumPickerSheet(vm: vm, mediaIds: ids)
-                    .environment(\.piksColors, colorTokens)
-                    .preferredColorScheme(preferredScheme)
-            }
-        }
-        .sheet(isPresented: Binding(
-            get: { vm.sharingActivityURLs != nil },
-            set: { if !$0 { vm.sharingActivityURLs = nil } }
-        )) {
-            if let urls = vm.sharingActivityURLs {
-                ShareActivitySheet(items: urls) {
-                    vm.sharingActivityURLs = nil
+        .sheet(item: $vm.activeSheet) { sheet in
+            Group {
+                switch sheet {
+                case .upload:
+                    UploadQueueSheet(vm: vm)
+                case .vaultSetup:
+                    VaultSetupSheet(vm: vm)
+                case .vaultUnlock:
+                    VaultUnlockSheet(vm: vm)
+                case .rotatePassphrase:
+                    VaultRotatePassphraseSheet(vm: vm)
+                case .passwordConfirm(let req):
+                    PasswordConfirmSheet(vm: vm, request: req)
+                case .photoEditor(let media):
+                    PhotoEditorScreen(vm: vm, item: media)
+                case .shareAlbum(let album):
+                    ShareAlbumSheet(vm: vm, album: album)
+                case .albumPicker(let ids):
+                    AlbumPickerSheet(vm: vm, mediaIds: ids)
+                case .shareActivity(let urls):
+                    ShareActivitySheet(items: urls) {
+                        vm.activeSheet = nil
+                    }
                 }
             }
+            .environment(\.piksColors, colorTokens)
+            .preferredColorScheme(preferredScheme)
         }
     }
 
@@ -189,14 +172,20 @@ private struct PiksRootView: View {
         }
     }
 
+    /// Exact 1:1 Android splash screen: 3-stage morphing logo + "piks." + "Private. Fast. Simple." (no spinner)
     private var bootView: some View {
-        VStack(spacing: 14) {
-            PiksShutterLogo(size: 58, animating: true)
-            Text("Piks")
-                .font(.piks(28, weight: .bold))
+        VStack(spacing: 0) {
+            AnimatedPiksLogo(size: 84, continuousPulse: true)
+            Spacer().frame(height: 20)
+            Text("piks.")
+                .font(.piks(36, weight: .bold))
+                .tracking(-0.8)
                 .foregroundStyle(colorTokens.ink)
-            ProgressView()
-                .tint(colorTokens.accent)
+            Spacer().frame(height: 6)
+            Text("Private. Fast. Simple.")
+                .font(.piks(13.5, weight: .medium))
+                .tracking(0.4)
+                .foregroundStyle(colorTokens.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(colorTokens.canvas.ignoresSafeArea())

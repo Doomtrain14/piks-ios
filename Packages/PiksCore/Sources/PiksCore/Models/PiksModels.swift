@@ -573,6 +573,8 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
     public let ownerId: String?
     public let ownerUsername: String?
     public let ownerDisplayName: String?
+    public let ownerHasAvatar: Bool?
+    public let ownerAvatarUpdatedAt: String?
     public let canUpload: Bool
     public let allowDownload: Bool
     public let includeEncrypted: Bool
@@ -598,6 +600,8 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         ownerId: String? = nil,
         ownerUsername: String? = nil,
         ownerDisplayName: String? = nil,
+        ownerHasAvatar: Bool? = nil,
+        ownerAvatarUpdatedAt: String? = nil,
         canUpload: Bool = true,
         allowDownload: Bool = true,
         includeEncrypted: Bool = true,
@@ -622,6 +626,8 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         self.ownerId = ownerId
         self.ownerUsername = ownerUsername
         self.ownerDisplayName = ownerDisplayName
+        self.ownerHasAvatar = ownerHasAvatar
+        self.ownerAvatarUpdatedAt = ownerAvatarUpdatedAt
         self.canUpload = canUpload
         self.allowDownload = allowDownload
         self.includeEncrypted = includeEncrypted
@@ -635,7 +641,7 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
     enum CodingKeys: String, CodingKey {
         case id, name, description, coverMediaId, coverIsEncrypted, itemCount, createdAt, updatedAt
         case isShared, shareCount, hasPublicLink, isSharedWithMe, ownerId, ownerUsername
-        case ownerDisplayName, canUpload, allowDownload, includeEncrypted, ownerWrappedAskB64
+        case ownerDisplayName, ownerHasAvatar, ownerAvatarUpdatedAt, canUpload, allowDownload, includeEncrypted, ownerWrappedAskB64
         case ownerAskIvB64, askVersion, needsKeySync, recipientWrappedAsk
     }
 
@@ -656,6 +662,8 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         ownerId = try c.decodeIfPresent(String.self, forKey: .ownerId)
         ownerUsername = try c.decodeIfPresent(String.self, forKey: .ownerUsername)
         ownerDisplayName = try c.decodeIfPresent(String.self, forKey: .ownerDisplayName)
+        ownerHasAvatar = try c.decodeIfPresent(Bool.self, forKey: .ownerHasAvatar)
+        ownerAvatarUpdatedAt = try c.decodeIfPresent(String.self, forKey: .ownerAvatarUpdatedAt)
         canUpload = try c.decodeIfPresent(Bool.self, forKey: .canUpload) ?? true
         allowDownload = try c.decodeIfPresent(Bool.self, forKey: .allowDownload) ?? true
         includeEncrypted = try c.decodeIfPresent(Bool.self, forKey: .includeEncrypted) ?? true

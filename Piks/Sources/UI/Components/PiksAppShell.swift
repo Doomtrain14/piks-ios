@@ -92,7 +92,11 @@ public struct PiksAppShell: View {
             }
             .tag(RootTab.favorites)
 
-            libraryTab(title: vm.selectedAlbum?.name ?? "Albums", section: .albums) {
+            libraryTab(
+                title: vm.selectedAlbumId == nil ? "Albums" : "",
+                section: .albums,
+                showAlbumBackButton: vm.selectedAlbumId != nil
+            ) {
                 AlbumsScreen(vm: vm)
             }
             .tabItem {
@@ -171,6 +175,7 @@ public struct PiksAppShell: View {
     private func libraryTab<TabContent: View>(
         title: String,
         section: NavSection,
+        showAlbumBackButton: Bool = false,
         @ViewBuilder content: () -> TabContent
     ) -> some View {
         NavigationStack {
@@ -196,7 +201,11 @@ public struct PiksAppShell: View {
                 if trimmed.count >= 2 { vm.settings.recordRecentSearch(trimmed) }
             }
             .toolbar {
-                leadingActivityToolbarItem
+                if showAlbumBackButton {
+                    albumBackToolbarItem
+                } else {
+                    leadingActivityToolbarItem
+                }
                 trailingActionsToolbarItems(includeThemeQuickToggle: false)
             }
             .toolbar(vm.selectedIds.isEmpty ? .visible : .hidden, for: .tabBar)
@@ -261,32 +270,75 @@ public struct PiksAppShell: View {
         }
     }
 
-    // MARK: - Native Toolbar Items
+    // MARK: - Native Toolbar Items (flat, no iOS 26 Liquid Glass capsule on logo/vault/upload)
+
+    private var leadingActivityButton: some View {
+        Button {
+            if hasActiveBackgroundTask {
+                showActivityPopover.toggle()
+            } else {
+                vm.navigate(to: .photos)
+            }
+        } label: {
+            PiksShutterLogo(size: 24, animating: hasActiveBackgroundTask)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(hasActiveBackgroundTask ? "Background activity" : "Piks home")
+        .popover(isPresented: $showActivityPopover) {
+            activityPopupContent
+                .presentationCompactAdaptation(.popover)
+        }
+    }
 
     @ToolbarContentBuilder
     private var leadingActivityToolbarItem: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            Button {
-                if hasActiveBackgroundTask {
-                    showActivityPopover.toggle()
-                } else {
-                    vm.navigate(to: .photos)
-                }
-            } label: {
-                PiksShutterLogo(size: 24, animating: hasActiveBackgroundTask)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) {
+                leadingActivityButton
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(hasActiveBackgroundTask ? "Background activity" : "Piks home")
-            .popover(isPresented: $showActivityPopover) {
-                activityPopupContent
-                    .presentationCompactAdaptation(.popover)
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                leadingActivityButton
             }
         }
     }
 
     @ToolbarContentBuilder
-    private func trailingActionsToolbarItems(includeThemeQuickToggle: Bool) -> some ToolbarContent {
-        ToolbarItemGroup(placement: .topBarTrailing) {
+    private var albumBackToolbarItem: some ToolbarContent {
+        let backBtn = Button {
+            PiksHaptics.tap()
+            vm.closeAlbumDetail()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("Albums")
+                    .font(.piks(14, weight: .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(c.accent)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarLeading) {
+                backBtn
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarLeading) {
+                backBtn
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func trailingActionsRow(includeThemeQuickToggle: Bool) -> some View {
+        HStack(spacing: 10) {
             if includeThemeQuickToggle {
                 Button {
                     PiksHaptics.tap()
@@ -295,11 +347,14 @@ public struct PiksAppShell: View {
                     Image(systemName: c.isDark ? "moon.fill" : "sun.max.fill")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(c.accent)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel(c.isDark ? "Switch to light mode" : "Switch to dark mode")
             }
 
-            // Compact animated Vault status pill (with live auto-lock countdown)
+            // Compact non-wrapping Vault status pill (with live auto-lock countdown)
             Button {
                 PiksHaptics.tap()
                 vm.handleVaultAction()
@@ -308,38 +363,60 @@ public struct PiksAppShell: View {
                     vaultStatusIcon
                     if vm.vault.status == .unlocked && vaultCountdownText != "Unlocked" {
                         Text(vaultCountdownText)
-                            .font(.piks(11, weight: .semibold))
+                            .font(.piks(11.5, weight: .semibold))
                             .foregroundStyle(vaultTint)
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 4)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .background(vaultSoftBackground)
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(vaultBorderColor, lineWidth: 1))
+                .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(vaultStatusLabel)
 
-            // Upload button with live inline pending count
+            // Flat Upload button with non-wrapping live pending count
             Button {
                 PiksHaptics.tap()
                 vm.showUploadSheet = true
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.system(size: 20, weight: .semibold))
                     if vm.pendingUploadCount > 0 {
                         Text("\(vm.pendingUploadCount)")
                             .font(.piks(11.5, weight: .bold))
                             .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 .foregroundStyle(c.accent)
+                .fixedSize(horizontal: true, vertical: false)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Upload")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ToolbarContentBuilder
+    private func trailingActionsToolbarItems(includeThemeQuickToggle: Bool) -> some ToolbarContent {
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .topBarTrailing) {
+                trailingActionsRow(includeThemeQuickToggle: includeThemeQuickToggle)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .topBarTrailing) {
+                trailingActionsRow(includeThemeQuickToggle: includeThemeQuickToggle)
+            }
         }
     }
 

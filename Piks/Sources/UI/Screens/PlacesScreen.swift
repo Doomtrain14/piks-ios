@@ -390,41 +390,79 @@ private final class ClusterAnnotation: NSObject, MKAnnotation {
     }
 }
 
-/// Custom MKTileOverlay that applies Android's invert + 180-degree hue-rotation color matrix
-/// to OpenStreetMap tiles in Dark Mode so oceans stay cool navy and roads stay crisp.
-private final class DarkOsmTileOverlay: MKTileOverlay {
+/// High-speed RAM + Disk cached MKTileOverlay for both Esri Canvas and OpenStreetMap (with optional dark color matrix).
+/// Eliminates redundant network fetches & dark-mode re-filtering during panning/zooming for flicker-free rendering.
+private final class CachedPiksTileOverlay: MKTileOverlay {
     private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    private let urlSession: URLSession = {
+    private static let ramCache: NSCache<NSString, NSData> = {
+        let c = NSCache<NSString, NSData>()
+        c.countLimit = 220
+        c.totalCostLimit = 28 * 1024 * 1024
+        return c
+    }()
+    private static let tileSession: URLSession = {
+        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let diskUrl = cachesDir.appendingPathComponent("piks_map_tiles", isDirectory: true)
+        let cache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 80 * 1024 * 1024, directory: diskUrl)
         let cfg = URLSessionConfiguration.default
+        cfg.urlCache = cache
+        cfg.requestCachePolicy = .returnCacheDataElseLoad
+        cfg.httpMaximumConnectionsPerHost = 8
         cfg.httpAdditionalHeaders = ["User-Agent": "PiksIOS/1.0 (Self-Hosted Photo Library)"]
         return URLSession(configuration: cfg)
     }()
 
+    private let cacheNamespace: String
+    private let applyDarkOsmFilter: Bool
+
+    init(urlTemplate: String, cacheNamespace: String, applyDarkOsmFilter: Bool = false) {
+        self.cacheNamespace = cacheNamespace
+        self.applyDarkOsmFilter = applyDarkOsmFilter
+        super.init(urlTemplate: urlTemplate)
+        self.tileSize = CGSize(width: 256, height: 256)
+    }
+
     override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
+        let memKey = "\(cacheNamespace)_\(path.z)_\(path.x)_\(path.y)" as NSString
+        if let hit = Self.ramCache.object(forKey: memKey) {
+            result(hit as Data, nil)
+            return
+        }
+
         let url = self.url(forTilePath: path)
-        urlSession.dataTask(with: url) { data, _, error in
-            guard let data, error == nil, let ciImg = CIImage(data: data) else {
+        var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
+        req.setValue("PiksIOS/1.0 (Self-Hosted Photo Library)", forHTTPHeaderField: "User-Agent")
+
+        Self.tileSession.dataTask(with: req) { [applyDarkOsmFilter] data, _, error in
+            guard let data, error == nil else {
                 result(data, error)
                 return
             }
-            // Combined matrix = hue180 * invert(-0.90, +240/255), identical to Android buildOsmDarkModeColorFilter()
-            // hue180 * (-0.90) rows + hue180 * (0.9412, 0.9412, 0.9412) bias (= 0.9412 since row sums of hue180 == 1)
-            let bias: CGFloat = 240.0 / 255.0
-            let filter = CIFilter(name: "CIColorMatrix")
-            filter?.setValue(ciImg, forKey: kCIInputImageKey)
-            filter?.setValue(CIVector(x: 0.5166, y: -1.2870, z: -0.1296, w: 0), forKey: "inputRVector")
-            filter?.setValue(CIVector(x: -0.3834, y: -0.3870, z: -0.1296, w: 0), forKey: "inputGVector")
-            filter?.setValue(CIVector(x: -0.3834, y: -1.2870, z: 0.7704, w: 0), forKey: "inputBVector")
-            filter?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
-            filter?.setValue(CIVector(x: bias, y: bias, z: bias, w: 0), forKey: "inputBiasVector")
 
-            if let out = filter?.outputImage,
-               let cg = Self.ciContext.createCGImage(out, from: ciImg.extent),
-               let png = UIImage(cgImage: cg).pngData() {
-                result(png, nil)
+            let finalData: Data
+            if applyDarkOsmFilter, let ciImg = CIImage(data: data) {
+                let bias: CGFloat = 240.0 / 255.0
+                let filter = CIFilter(name: "CIColorMatrix")
+                filter?.setValue(ciImg, forKey: kCIInputImageKey)
+                filter?.setValue(CIVector(x: 0.5166, y: -1.2870, z: -0.1296, w: 0), forKey: "inputRVector")
+                filter?.setValue(CIVector(x: -0.3834, y: -0.3870, z: -0.1296, w: 0), forKey: "inputGVector")
+                filter?.setValue(CIVector(x: -0.3834, y: -1.2870, z: 0.7704, w: 0), forKey: "inputBVector")
+                filter?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
+                filter?.setValue(CIVector(x: bias, y: bias, z: bias, w: 0), forKey: "inputBiasVector")
+                if let out = filter?.outputImage,
+                   let cg = Self.ciContext.createCGImage(out, from: ciImg.extent),
+                   let png = UIImage(cgImage: cg).pngData() {
+                    finalData = png
+                } else {
+                    finalData = data
+                }
             } else {
-                result(data, nil)
+                finalData = data
             }
+
+            Self.ramCache.setObject(finalData as NSData, forKey: memKey, cost: finalData.count)
+            result(finalData, nil)
         }.resume()
     }
 }
@@ -447,8 +485,16 @@ private struct PiksTileMapView: UIViewRepresentable {
     func makeUIView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.delegate = context.coordinator
+        map.mapType = .mutedStandard
+        map.overrideUserInterfaceStyle = useDarkTiles ? .dark : .light
+        map.backgroundColor = useDarkTiles
+            ? UIColor(red: 34/255, green: 38/255, blue: 44/255, alpha: 1)
+            : UIColor(red: 238/255, green: 240/255, blue: 244/255, alpha: 1)
         map.showsCompass = true
         map.showsUserLocation = false
+        map.isRotateEnabled = false
+        let initialStyleKey = "\(detailedOsm)_\(useDarkTiles)"
+        context.coordinator.lastStyleKey = initialStyleKey
         applyOverlay(to: map, coordinator: context.coordinator)
         return map
     }
@@ -457,21 +503,51 @@ private struct PiksTileMapView: UIViewRepresentable {
         context.coordinator.parent = self
         let styleKey = "\(detailedOsm)_\(useDarkTiles)"
         if context.coordinator.lastStyleKey != styleKey {
-            applyOverlay(to: map, coordinator: context.coordinator)
             context.coordinator.lastStyleKey = styleKey
+            map.overrideUserInterfaceStyle = useDarkTiles ? .dark : .light
+            map.backgroundColor = useDarkTiles
+                ? UIColor(red: 34/255, green: 38/255, blue: 44/255, alpha: 1)
+                : UIColor(red: 238/255, green: 240/255, blue: 244/255, alpha: 1)
+            applyOverlay(to: map, coordinator: context.coordinator)
         }
 
-        // Refresh annotations when cluster IDs or accent color change
-        let newIds = clusters.map(\.id)
+        // Diff annotations incrementally (never wipes unchanged pins -> zero marker flicker!)
         let accentChanged = context.coordinator.lastAccentKey != accentKey
         if accentChanged {
             context.coordinator.lastAccentKey = accentKey
             context.coordinator.pinImageCache.removeAll()
         }
+
+        let newIds = clusters.map(\.id)
         if context.coordinator.lastClusterIds != newIds || accentChanged {
             context.coordinator.lastClusterIds = newIds
-            map.removeAnnotations(map.annotations)
-            map.addAnnotations(clusters.map(ClusterAnnotation.init))
+            let desiredById = Dictionary(uniqueKeysWithValues: clusters.map { ($0.id, $0) })
+
+            var toRemove: [ClusterAnnotation] = []
+            for (id, ann) in context.coordinator.activeAnnotations {
+                if desiredById[id] == nil {
+                    toRemove.append(ann)
+                    context.coordinator.activeAnnotations.removeValue(forKey: id)
+                } else if accentChanged, let view = map.view(for: ann) {
+                    view.image = context.coordinator.clusterPinImage(
+                        count: ann.cluster.count,
+                        accentColor: accentColor
+                    )
+                }
+            }
+            if !toRemove.isEmpty {
+                map.removeAnnotations(toRemove)
+            }
+
+            var toAdd: [ClusterAnnotation] = []
+            for cluster in clusters where context.coordinator.activeAnnotations[cluster.id] == nil {
+                let ann = ClusterAnnotation(cluster: cluster)
+                context.coordinator.activeAnnotations[cluster.id] = ann
+                toAdd.append(ann)
+            }
+            if !toAdd.isEmpty {
+                map.addAnnotations(toAdd)
+            }
 
             if !context.coordinator.didFitInitialRegion && !geotaggedPoints.isEmpty {
                 context.coordinator.didFitInitialRegion = true
@@ -542,9 +618,11 @@ private struct PiksTileMapView: UIViewRepresentable {
         map.removeOverlays(map.overlays)
         if detailedOsm {
             let osmTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-            let overlay: MKTileOverlay = useDarkTiles
-                ? DarkOsmTileOverlay(urlTemplate: osmTemplate)
-                : MKTileOverlay(urlTemplate: osmTemplate)
+            let overlay = CachedPiksTileOverlay(
+                urlTemplate: osmTemplate,
+                cacheNamespace: useDarkTiles ? "osm_dark" : "osm_light",
+                applyDarkOsmFilter: useDarkTiles
+            )
             overlay.canReplaceMapContent = true
             overlay.minimumZ = 0
             overlay.maximumZ = 19
@@ -553,8 +631,9 @@ private struct PiksTileMapView: UIViewRepresentable {
             let baseService = useDarkTiles ? "World_Dark_Gray_Base" : "World_Light_Gray_Base"
             let refService = useDarkTiles ? "World_Dark_Gray_Reference" : "World_Light_Gray_Reference"
 
-            let baseOverlay = MKTileOverlay(
-                urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(baseService)/MapServer/tile/{z}/{y}/{x}"
+            let baseOverlay = CachedPiksTileOverlay(
+                urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(baseService)/MapServer/tile/{z}/{y}/{x}",
+                cacheNamespace: useDarkTiles ? "esri_dark_base" : "esri_light_base"
             )
             baseOverlay.canReplaceMapContent = true
             baseOverlay.minimumZ = 0
@@ -562,8 +641,9 @@ private struct PiksTileMapView: UIViewRepresentable {
             map.addOverlay(baseOverlay, level: .aboveLabels)
 
             // Esri World Gray Reference overlay provides crisp city/country labels cleanly on top of base tiles
-            let refOverlay = MKTileOverlay(
-                urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(refService)/MapServer/tile/{z}/{y}/{x}"
+            let refOverlay = CachedPiksTileOverlay(
+                urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(refService)/MapServer/tile/{z}/{y}/{x}",
+                cacheNamespace: useDarkTiles ? "esri_dark_ref" : "esri_light_ref"
             )
             refOverlay.canReplaceMapContent = false
             refOverlay.minimumZ = 0
@@ -577,6 +657,8 @@ private struct PiksTileMapView: UIViewRepresentable {
         var lastStyleKey = ""
         var lastAccentKey = ""
         var lastClusterIds: [String] = []
+        var activeAnnotations: [String: ClusterAnnotation] = [:]
+        var lastEmittedZoom: Double = 3.5
         var lastCommand: PlacesMapCommand? = nil
         var didFitInitialRegion = false
         var pinImageCache: [String: UIImage] = [:]
@@ -595,7 +677,10 @@ private struct PiksTileMapView: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             let lngDelta = max(0.0001, mapView.region.span.longitudeDelta)
             let zoom = log2(360.0 / lngDelta)
-            parent.onZoomChanged(zoom)
+            if abs(zoom - lastEmittedZoom) >= 0.6 {
+                lastEmittedZoom = zoom
+                parent.onZoomChanged(zoom)
+            }
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
@@ -619,7 +704,7 @@ private struct PiksTileMapView: UIViewRepresentable {
 
         /// Renders a circular canvas cluster pin matching Android's createClusterPinDrawable 1:1:
         /// soft outer halo, filled accent circle, 2.2pt white border ring, centered white dot (single) or bold count (99+).
-        private func clusterPinImage(count: Int, accentColor: UIColor) -> UIImage {
+        func clusterPinImage(count: Int, accentColor: UIColor) -> UIImage {
             let sizePt: CGFloat
             if count >= 50 {
                 sizePt = 44

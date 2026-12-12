@@ -253,7 +253,8 @@ public struct GalleryScreen: View {
                                                         itemKey: item.id,
                                                         revealKey: gridRevealKey,
                                                         staggerIndex: flatIdx < 15 ? flatIdx : 0,
-                                                        isFastScrolling: { scrubberModel.isScrubbing }
+                                                        isFastScrolling: { scrubberModel.isScrubbing },
+                                                        isDeleting: vm.deletingIds.contains(item.id)
                                                     )
                                                     .onAppear {
                                                         if item.id == vm.items.last?.id && vm.nextCursor != nil {
@@ -704,123 +705,177 @@ public struct GalleryScreen: View {
         .padding(.top, 10)
     }
 
-    // MARK: - Album Detail Header
+    // MARK: - Album Detail Header (Clean 2-row layout, no redundant title, owner avatar photo & breathing permission pills)
 
     private func albumDetailHeader(_ album: AlbumSummary) -> some View {
-        HStack(spacing: 10) {
-            Button {
-                vm.closeAlbumDetail()
-            } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .bold))
-                    .foregroundStyle(c.ink)
-                    .frame(width: 34, height: 34)
-                    .background(c.surfaceSubtle)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(.plain)
+        let ownerName = album.ownerDisplayName ?? album.ownerUsername ?? "Owner"
+        let desc = album.description.trimmingCharacters(in: .whitespacesAndNewlines)
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(album.name)
-                        .font(.piks(16, weight: .bold))
-                        .foregroundStyle(c.ink)
-                        .lineLimit(1)
-                    if album.isSharedWithMe {
-                        Text(album.canUpload ? "Can upload" : "View only")
-                            .font(.piks(10, weight: .bold))
+        return VStack(alignment: .leading, spacing: 10) {
+            // Row 1: Clear bold album title + uncluttered action controls
+            HStack(alignment: .center, spacing: 10) {
+                Text(album.name)
+                    .font(.piks(21, weight: .bold))
+                    .foregroundStyle(c.ink)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                if !album.isSharedWithMe {
+                    Button {
+                        PiksHaptics.tap()
+                        vm.shareAlbumTarget = album
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.2.fill").font(.system(size: 12, weight: .semibold))
+                            Text(album.isShared ? "Shared" : "Share").font(.piks(12.5, weight: .semibold))
+                        }
+                        .foregroundStyle(album.isShared ? c.accentInk : c.ink)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(album.isShared ? c.accentSoft : c.surfaceSubtle)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        Button("Choose Cover Photo", systemImage: "photo.badge.checkmark") {
+                            showAlbumCoverPicker = true
+                        }
+                        if album.coverMediaId != nil {
+                            Button("Reset Cover", systemImage: "arrow.counterclockwise") {
+                                Task { await vm.setAlbumCover(albumId: album.id, mediaId: nil, clear: true) }
+                            }
+                        }
+                        Divider()
+                        Button("Delete Album", systemImage: "trash", role: .destructive) {
+                            PiksHaptics.tap()
+                            showDeleteAlbumConfirm = true
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                            .frame(width: 34, height: 34)
+                            .background(c.surfaceSubtle)
+                            .clipShape(Circle())
+                    }
+                } else {
+                    if album.canUpload {
+                        Button {
+                            PiksHaptics.tap()
+                            vm.showUploadSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "icloud.and.arrow.up").font(.system(size: 12, weight: .semibold))
+                                Text("Upload").font(.piks(12.5, weight: .semibold))
+                            }
                             .foregroundStyle(c.accentInk)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 7)
+                            .background(c.accentSoft)
+                            .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Menu {
+                        Button("Leave Shared Album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            PiksHaptics.tap()
+                            showLeaveSharedConfirm = true
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                            .frame(width: 34, height: 34)
+                            .background(c.surfaceSubtle)
+                            .clipShape(Circle())
+                    }
+                }
+            }
+
+            // Row 2: Owner avatar + metadata + uncramped permission pills
+            if album.isSharedWithMe {
+                HStack(spacing: 10) {
+                    if let ownerId = album.ownerId, !ownerId.isEmpty {
+                        PiksAvatarView(
+                            userId: ownerId,
+                            displayName: ownerName,
+                            hasAvatar: album.ownerHasAvatar ?? true,
+                            avatarVersion: album.ownerAvatarUpdatedAt,
+                            prefetcher: vm.container.prefetcher,
+                            size: 28
+                        )
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Shared by \(ownerName)")
+                            .font(.piks(13, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                            .lineLimit(1)
+                        Text("\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")")
+                            .font(.piks(11.5))
+                            .foregroundStyle(c.muted)
+                    }
+                    Spacer()
+                }
+
+                HStack(spacing: 8) {
+                    Label(
+                        album.canUpload ? "Can upload" : "View only",
+                        systemImage: album.canUpload ? "icloud.and.arrow.up" : "eye"
+                    )
+                    .font(.piks(11.5, weight: .semibold))
+                    .foregroundStyle(album.canUpload ? c.accentInk : c.muted)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(album.canUpload ? c.accentSoft : c.surfaceSubtle)
+                    .clipShape(Capsule())
+
+                    Label(
+                        album.allowDownload ? "Downloads allowed" : "View only · No downloads",
+                        systemImage: album.allowDownload ? "arrow.down.circle" : "nosign"
+                    )
+                    .font(.piks(11.5, weight: .medium))
+                    .foregroundStyle(album.allowDownload ? c.muted : c.warning)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(album.allowDownload ? c.surfaceSubtle : c.warningSoft)
+                    .clipShape(Capsule())
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")")
+                        .font(.piks(12.5, weight: .medium))
+                        .foregroundStyle(c.muted)
+                    if album.hasPublicLink {
+                        Label("Public link", systemImage: "globe")
+                            .font(.piks(11, weight: .semibold))
+                            .foregroundStyle(c.accentInk)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(c.accentSoft)
+                            .clipShape(Capsule())
+                    } else if album.isShared {
+                        Label("Shared", systemImage: "person.2")
+                            .font(.piks(11, weight: .semibold))
+                            .foregroundStyle(c.accentInk)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
                             .background(c.accentSoft)
                             .clipShape(Capsule())
                     }
                 }
-                HStack(spacing: 6) {
-                    Text("\(album.itemCount) item\(album.itemCount == 1 ? "" : "s")")
-                        .font(.piks(12))
-                        .foregroundStyle(c.muted)
-                    if album.isSharedWithMe, let owner = album.ownerDisplayName ?? album.ownerUsername {
-                        Text("· Shared by \(owner)")
-                            .font(.piks(12))
-                            .foregroundStyle(c.accent)
-                            .lineLimit(1)
-                    }
-                }
-                if !album.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(album.description)
-                        .font(.piks(12))
-                        .foregroundStyle(c.muted)
-                        .lineLimit(2)
-                }
             }
 
-            Spacer()
-
-            if !album.isSharedWithMe {
-                Button {
-                    vm.shareAlbumTarget = album
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "person.2.fill").font(.system(size: 12, weight: .semibold))
-                        Text(album.isShared ? "Shared" : "Share").font(.piks(12, weight: .semibold))
-                    }
-                    .foregroundStyle(album.isShared ? c.accentInk : c.ink)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(album.isShared ? c.accentSoft : c.surfaceSubtle)
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                }
-                .buttonStyle(.plain)
-
-                Menu {
-                    Button("Choose Cover Photo", systemImage: "photo.badge.checkmark") {
-                        showAlbumCoverPicker = true
-                    }
-                    if album.coverMediaId != nil {
-                        Button("Reset Cover", systemImage: "arrow.counterclockwise") {
-                            Task { await vm.setAlbumCover(albumId: album.id, mediaId: nil, clear: true) }
-                        }
-                    }
-                    Divider()
-                    Button("Delete Album", systemImage: "trash", role: .destructive) {
-                        PiksHaptics.tap()
-                        showDeleteAlbumConfirm = true
-                    }
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(c.ink)
-                        .frame(width: 34, height: 34)
-                        .background(c.surfaceSubtle)
-                        .clipShape(Circle())
-                }
-            } else {
-                if album.canUpload {
-                    Button {
-                        vm.showUploadSheet = true
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "icloud.and.arrow.up").font(.system(size: 12, weight: .semibold))
-                            Text("Upload").font(.piks(12, weight: .semibold))
-                        }
-                        .foregroundStyle(c.accentInk)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .background(c.accentSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
-                }
-                Button("Leave") {
-                    showLeaveSharedConfirm = true
-                }
-                .font(.piks(12.5, weight: .semibold))
-                .foregroundStyle(c.danger)
+            if !desc.isEmpty {
+                Text(desc)
+                    .font(.piks(13))
+                    .foregroundStyle(c.muted)
+                    .lineLimit(3)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
         .background(c.surface)
         .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
     }

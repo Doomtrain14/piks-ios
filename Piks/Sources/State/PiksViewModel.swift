@@ -122,6 +122,8 @@ public final class PiksViewModel {
     public var albums: [AlbumSummary] = []
     public var sharedAlbums: [AlbumSummary] = []
     public var selectedIds: Set<String> = []
+    public var deletingIds: Set<String> = []
+    @ObservationIgnored private var mediaLoadGeneration: Int = 0
 
     // Modals & Overlays (single unified sheet avoids iOS multi-.sheet presentation conflicts;
     // Vault unlock uses a direct zIndex(90) modal overlay above Gallery/Lightbox/Drawer)
@@ -754,10 +756,19 @@ public final class PiksViewModel {
         let prevSection = section
         let prevAlbumId = selectedAlbumId
         let nextAlbumId = (section != target && target != .albums) ? nil : selectedAlbumId
+        let sectionChanged = section != target
         updateNavTransition(fromSection: prevSection, toSection: target, fromAlbumId: prevAlbumId, toAlbumId: nextAlbumId)
-        if section != target {
+        if sectionChanged {
             selectedIds = []
+            deletingIds = []
             if target != .albums { selectedAlbumId = nil }
+            if target == .photos || target == .favorites || target == .trash || target == .albums {
+                mediaLoadGeneration += 1
+                items = []
+                nextCursor = nil
+                totalCount = 0
+                loadingMedia = (target != .albums || selectedAlbumId != nil)
+            }
         }
         section = target
         switch target {
@@ -781,21 +792,35 @@ public final class PiksViewModel {
 
     public func openAlbum(_ album: AlbumSummary) {
         updateNavTransition(fromSection: section, toSection: .albums, fromAlbumId: selectedAlbumId, toAlbumId: album.id)
+        mediaLoadGeneration += 1
         selectedAlbumId = album.id
         section = .albums
         selectedIds = []
+        deletingIds = []
+        items = []
+        nextCursor = nil
+        totalCount = 0
+        loadingMedia = true
+        let expectedAlbumId = album.id
         Task {
             if album.isShared || album.isSharedWithMe {
                 _ = await vault.resolveAlbumShareKey(album: album)
             }
+            guard selectedAlbumId == expectedAlbumId else { return }
             await loadMedia(reset: true)
         }
     }
 
     public func closeAlbumDetail() {
         updateNavTransition(fromSection: section, toSection: section, fromAlbumId: selectedAlbumId, toAlbumId: nil)
+        mediaLoadGeneration += 1
         selectedAlbumId = nil
         selectedIds = []
+        deletingIds = []
+        items = []
+        nextCursor = nil
+        totalCount = 0
+        loadingMedia = false
         Task { await loadAlbums() }
     }
 
@@ -862,10 +887,19 @@ public final class PiksViewModel {
         let cursor = reset ? nil : nextCursor
         if !reset && cursor == nil { return }
 
+        if reset {
+            mediaLoadGeneration += 1
+        }
+        let gen = mediaLoadGeneration
+        let targetSection = section
+        let targetAlbumId = selectedAlbumId
+
         loadingMedia = true
         defer {
-            loadingMedia = false
-            refreshing = false
+            if mediaLoadGeneration == gen {
+                loadingMedia = false
+                refreshing = false
+            }
         }
 
         do {
@@ -877,13 +911,15 @@ public final class PiksViewModel {
                 limit: 120,
                 type: typeFilter == "all" ? nil : typeFilter,
                 encrypted: encFilter == "all" ? nil : encFilter,
-                favorite: section == .favorites,
-                trash: section == .trash,
-                albumId: selectedAlbumId,
+                favorite: targetSection == .favorites,
+                trash: targetSection == .trash,
+                albumId: targetSection == .albums ? targetAlbumId : nil,
                 query: trimmedQuery.isEmpty ? nil : trimmedQuery,
                 from: DateRangeFilterFormatter.isoStartOfDay(dateFrom),
                 to: DateRangeFilterFormatter.isoEndOfDay(dateTo)
             )
+            // Drop stale responses if user navigated to another album or tab while in flight
+            guard mediaLoadGeneration == gen else { return }
             serverUnreachable = false
             if reset {
                 items = resp.items
@@ -899,8 +935,10 @@ public final class PiksViewModel {
                 vault.warmDecryptedMetadata(for: resp.items)
             }
         } catch let err as ApiException where err.status == 401 {
+            guard mediaLoadGeneration == gen else { return }
             await logout()
         } catch {
+            guard mediaLoadGeneration == gen else { return }
             serverUnreachable = true
             container.diagnostics.log("Media", "Load failed: \(error.localizedDescription)")
         }
@@ -1098,7 +1136,7 @@ public final class PiksViewModel {
     }
 
     private func applyMovedToTrash(ids: [String]) async {
-        removeItemsFromLocalState(ids: ids)
+        await animateRemovalFromLocalState(ids: ids)
         await refreshUserProfile()
         await loadAlbums()
         showToast(
@@ -1110,6 +1148,20 @@ public final class PiksViewModel {
                 await self?.restoreFromTrash(ids: ids)
             }
         }
+    }
+
+    private func animateRemovalFromLocalState(ids: [String]) async {
+        let idSet = Set(ids)
+        let visibleToAnimate = idSet.intersection(Set(items.map(\.id)))
+        if !visibleToAnimate.isEmpty {
+            deletingIds.formUnion(visibleToAnimate)
+            selectedIds.subtract(idSet)
+            try? await Task.sleep(nanoseconds: 215_000_000)
+        }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            removeItemsFromLocalState(ids: ids)
+        }
+        deletingIds.subtract(idSet)
     }
 
     private func removeItemsFromLocalState(ids: [String]) {
@@ -1139,7 +1191,7 @@ public final class PiksViewModel {
         do {
             _ = try await container.api.bulkMediaAction(ids: ids, action: "restore")
             if section == .trash {
-                removeItemsFromLocalState(ids: ids)
+                await animateRemovalFromLocalState(ids: ids)
             }
             selectedIds = []
             await loadMedia(reset: true)
@@ -1175,7 +1227,7 @@ public final class PiksViewModel {
                     vaultUnlocked: self.vault.isUnlocked()
                 )
             }
-            self.removeItemsFromLocalState(ids: ids)
+            await self.animateRemovalFromLocalState(ids: ids)
             await self.loadMedia(reset: true)
             await self.refreshUserProfile()
             await self.loadAlbums()
@@ -1196,6 +1248,9 @@ public final class PiksViewModel {
                 vaultUnlocked: self.vault.isUnlocked()
             )
             self.emptyTrashJob = job
+            if self.section == .trash && !self.items.isEmpty {
+                await self.animateRemovalFromLocalState(ids: self.items.map(\.id))
+            }
             self.startEmptyTrashPolling()
         }
     }

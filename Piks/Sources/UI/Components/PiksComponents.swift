@@ -520,16 +520,28 @@ public struct PiksBubbleRevealModifier: ViewModifier {
     let revealKey: String
     let staggerIndex: Int
     let isFastScrolling: () -> Bool
+    let isDeleting: Bool
 
     @State private var revealed = false
     @State private var fastReveal = false
 
     public func body(content: Content) -> some View {
-        let initialScale: CGFloat = fastReveal ? 0.90 : 0.78
-        let initialOpacity: Double = fastReveal ? 0.35 : 0.0
+        let initialScale: CGFloat = fastReveal ? 0.86 : 0.62
+        let initialOpacity: Double = fastReveal ? 0.25 : 0.0
+        let targetScale: CGFloat = {
+            if reduceMotion { return isDeleting ? 0.85 : 1.0 }
+            if isDeleting { return 0.42 }
+            return revealed ? 1.0 : initialScale
+        }()
+        let targetOpacity: Double = {
+            if isDeleting { return 0.0 }
+            if reduceMotion { return 1.0 }
+            return revealed ? 1.0 : initialOpacity
+        }()
         content
-            .scaleEffect(reduceMotion || revealed ? 1.0 : initialScale)
-            .opacity(reduceMotion || revealed ? 1.0 : initialOpacity)
+            .scaleEffect(targetScale)
+            .opacity(targetOpacity)
+            .animation(.easeIn(duration: 0.21), value: isDeleting)
             .task(id: "\(itemKey)_\(revealKey)") {
                 if reduceMotion {
                     revealed = true
@@ -538,13 +550,13 @@ public struct PiksBubbleRevealModifier: ViewModifier {
                 let fast = isFastScrolling()
                 fastReveal = fast
                 revealed = false
-                if !fast && staggerIndex > 0 && staggerIndex <= 12 {
-                    try? await Task.sleep(nanoseconds: UInt64(staggerIndex) * 18_000_000)
+                if !fast && staggerIndex > 0 && staggerIndex <= 14 {
+                    try? await Task.sleep(nanoseconds: UInt64(staggerIndex) * 24_000_000)
                 }
                 guard !Task.isCancelled else { return }
                 let anim: Animation = fast
-                    ? .spring(response: 0.22, dampingFraction: 0.88)
-                    : .spring(response: 0.34, dampingFraction: 0.72)
+                    ? .spring(response: 0.22, dampingFraction: 0.85)
+                    : .spring(response: 0.38, dampingFraction: 0.64)
                 withAnimation(anim) {
                     revealed = true
                 }
@@ -557,13 +569,15 @@ public extension View {
         itemKey: String,
         revealKey: String,
         staggerIndex: Int = 0,
-        isFastScrolling: @escaping () -> Bool = { false }
+        isFastScrolling: @escaping () -> Bool = { false },
+        isDeleting: Bool = false
     ) -> some View {
         modifier(PiksBubbleRevealModifier(
             itemKey: itemKey,
             revealKey: revealKey,
             staggerIndex: staggerIndex,
-            isFastScrolling: isFastScrolling
+            isFastScrolling: isFastScrolling,
+            isDeleting: isDeleting
         ))
     }
 }

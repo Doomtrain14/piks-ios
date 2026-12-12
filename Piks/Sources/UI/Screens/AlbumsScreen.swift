@@ -26,16 +26,11 @@ public struct AlbumsScreen: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        // Header + Sort + New Album
+                        // Subtitle + Sort + New Album (title lives in the native NavigationStack bar)
                         HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Albums")
-                                    .font(.piks(22, weight: .bold))
-                                    .foregroundStyle(c.ink)
-                                Text(albumHeaderSubtitle)
-                                    .font(.piks(12))
-                                    .foregroundStyle(c.muted)
-                            }
+                            Text(albumHeaderSubtitle)
+                                .font(.piks(13, weight: .medium))
+                                .foregroundStyle(c.muted)
                             Spacer()
                             if vm.sortedAlbums.count + vm.sortedSharedAlbums.count > 1 {
                                 Menu {
@@ -275,25 +270,41 @@ public struct AlbumsScreen: View {
             }
             .buttonStyle(.plain)
 
-            // Footer with title, subtitle, and visible vertical overflow menu button
-            HStack(spacing: 4) {
+            // Footer with clear title, owner avatar photo (for shared albums), item count, and overflow menu
+            HStack(spacing: 6) {
                 Button {
                     PiksHaptics.tap()
                     vm.openAlbum(album)
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 4) {
                         Text(album.name)
-                            .font(.piks(13.5, weight: .semibold))
+                            .font(.piks(14, weight: .semibold))
                             .foregroundStyle(c.ink)
                             .lineLimit(1)
-                        Text(
-                            album.isSharedWithMe
-                                ? "By \(album.ownerDisplayName ?? album.ownerUsername ?? "user") · \(album.itemCount) \(album.itemCount == 1 ? "item" : "items")"
-                                : "\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")"
-                        )
-                        .font(.piks(11.5))
-                        .foregroundStyle(c.subtle)
-                        .lineLimit(1)
+                        if album.isSharedWithMe {
+                            let ownerName = album.ownerDisplayName ?? album.ownerUsername ?? "Owner"
+                            HStack(spacing: 5) {
+                                if let ownerId = album.ownerId, !ownerId.isEmpty {
+                                    PiksAvatarView(
+                                        userId: ownerId,
+                                        displayName: ownerName,
+                                        hasAvatar: album.ownerHasAvatar ?? true,
+                                        avatarVersion: album.ownerAvatarUpdatedAt,
+                                        prefetcher: vm.container.prefetcher,
+                                        size: 18
+                                    )
+                                }
+                                Text("\(ownerName) · \(album.itemCount)")
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.muted)
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            Text("\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")")
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.subtle)
+                                .lineLimit(1)
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())

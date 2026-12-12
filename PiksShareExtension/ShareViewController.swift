@@ -1,25 +1,296 @@
 import UIKit
 import SwiftUI
+import UniformTypeIdentifiers
+import AVFoundation
 import PiksCore
 
 @objc(ShareViewController)
 final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
-        let host = UIHostingController(
-            rootView: VStack(spacing: 12) {
-                Text("Share to Piks")
-                    .font(.headline)
-                Button("Close") { [weak self] in
-                    self?.extensionContext?.completeRequest(returningItems: nil)
-                }
+        let rootView = ShareExtensionRootView(
+            extensionContext: extensionContext,
+            onDismiss: { [weak self] in
+                self?.extensionContext?.completeRequest(returningItems: nil)
+            },
+            onOpenMainApp: { [weak self] in
+                self?.openMainApp()
             }
-            .padding()
         )
+        let host = UIHostingController(rootView: rootView)
         addChild(host)
         host.view.frame = view.bounds
         host.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(host.view)
         host.didMove(toParent: self)
+    }
+
+    private func openMainApp() {
+        guard let url = URL(string: "\(PiksCoreInfo.urlScheme)://upload-queue") else { return }
+        var responder: UIResponder? = self
+        while let current = responder {
+            if let app = current as? UIApplication {
+                app.open(url, options: [:], completionHandler: nil)
+                break
+            }
+            responder = current.next
+        }
+    }
+}
+
+private struct SharedPreviewItem: Identifiable {
+    let id = UUID()
+    let fileURL: URL
+    let filename: String
+    let mimeType: String
+    let mediaType: String // "photo" | "video"
+    let fileSize: Int64
+    let thumbnail: UIImage?
+}
+
+private struct ShareExtensionRootView: View {
+    let extensionContext: NSExtensionContext?
+    let onDismiss: () -> Void
+    let onOpenMainApp: () -> Void
+
+    @State private var loading = true
+    @State private var items: [SharedPreviewItem] = []
+    @State private var encrypt = false
+    @State private var uploadQuality: UploadQuality = .storageSaver
+    @State private var saverTarget: StorageSaverTarget = .imagesOnly
+    @State private var queued = false
+    @State private var errorMessage: String? = nil
+
+    private let settings = SettingsStore(suiteName: PiksCoreInfo.appGroupIdentifier)
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if loading {
+                        ProgressView("Preparing shared media...")
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                    } else if items.isEmpty {
+                        Text(errorMessage ?? "No supported photos or videos found.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 40)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(items) { item in
+                                    ZStack(alignment: .bottomTrailing) {
+                                        if let img = item.thumbnail {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                        } else {
+                                            Color.secondary.opacity(0.2)
+                                            Image(systemName: item.mediaType == "video" ? "video.fill" : "photo")
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if item.mediaType == "video" {
+                                            Image(systemName: "play.fill")
+                                                .font(.caption2)
+                                                .foregroundStyle(.white)
+                                                .padding(4)
+                                                .background(.black.opacity(0.65))
+                                                .clipShape(Circle())
+                                                .padding(4)
+                                        }
+                                    }
+                                    .frame(width: 76, height: 76)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
+                        }
+
+                        Text("\(items.count) item\(items.count == 1 ? "" : "s") · \(FormatUtils.formatBytes(items.reduce(0) { $0 + $1.fileSize }))")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Picker("Quality", selection: $uploadQuality) {
+                                Text("Storage Saver").tag(UploadQuality.storageSaver)
+                                Text("Original").tag(UploadQuality.original)
+                            }
+                            .pickerStyle(.segmented)
+
+                            if uploadQuality == .storageSaver {
+                                Picker("Compress", selection: $saverTarget) {
+                                    Text("Photos only").tag(StorageSaverTarget.imagesOnly)
+                                    Text("Videos only").tag(StorageSaverTarget.videosOnly)
+                                    Text("Both").tag(StorageSaverTarget.both)
+                                }
+                                .pickerStyle(.segmented)
+                            }
+
+                            Toggle("Encrypt with Vault (PIKS1)", isOn: $encrypt)
+                                .font(.subheadline)
+                        }
+                        .padding(12)
+                        .background(Color(.secondarySystemBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+
+                        if let err = errorMessage {
+                            Text(err).font(.caption).foregroundStyle(.red)
+                        }
+
+                        if queued {
+                            Label("Queued for Piks upload!", systemImage: "checkmark.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.green)
+                        }
+
+                        Button {
+                            enqueueIntoSharedContainer()
+                        } label: {
+                            HStack {
+                                Image(systemName: "arrow.up.circle.fill")
+                                Text("Queue Upload to Piks")
+                                    .fontWeight(.semibold)
+                            }
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color(red: 0x44 / 255.0, green: 0x8A / 255.0, blue: 1.0))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("Share to Piks")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { onDismiss() }
+                }
+            }
+            .task {
+                uploadQuality = settings.backupSettings.uploadQuality
+                saverTarget = settings.backupSettings.storageSaverTarget
+                encrypt = settings.backupSettings.encryptAutoBackup
+                await loadSharedAttachments()
+            }
+        }
+    }
+
+    private func sharedStagingDirectory() -> URL {
+        if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier) {
+            let dir = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            return dir
+        }
+        let fallback = FileManager.default.temporaryDirectory.appendingPathComponent("SharedInbox", isDirectory: true)
+        try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        return fallback
+    }
+
+    private func loadSharedAttachments() async {
+        defer { loading = false }
+        guard let inputItems = extensionContext?.inputItems as? [NSExtensionItem] else { return }
+
+        let stagingDir = sharedStagingDirectory()
+        var loaded: [SharedPreviewItem] = []
+
+        for extItem in inputItems {
+            for provider in extItem.attachments ?? [] {
+                if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                    if let url = await loadFileCopy(provider: provider, typeIdentifier: UTType.movie.identifier, stagingDir: stagingDir, fallbackExt: "mp4") {
+                        let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                        let thumb = await generateVideoThumb(url: url)
+                        loaded.append(SharedPreviewItem(
+                            fileURL: url,
+                            filename: url.lastPathComponent,
+                            mimeType: url.pathExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4",
+                            mediaType: "video",
+                            fileSize: max(1, sz),
+                            thumbnail: thumb
+                        ))
+                    }
+                } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                    if let url = await loadFileCopy(provider: provider, typeIdentifier: UTType.image.identifier, stagingDir: stagingDir, fallbackExt: "jpg") {
+                        let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                        let thumb = UIImage(contentsOfFile: url.path)
+                        loaded.append(SharedPreviewItem(
+                            fileURL: url,
+                            filename: url.lastPathComponent,
+                            mimeType: url.pathExtension.lowercased() == "png" ? "image/png" : "image/jpeg",
+                            mediaType: "photo",
+                            fileSize: max(1, sz),
+                            thumbnail: thumb
+                        ))
+                    }
+                }
+            }
+        }
+        items = loaded
+    }
+
+    private func loadFileCopy(
+        provider: NSItemProvider,
+        typeIdentifier: String,
+        stagingDir: URL,
+        fallbackExt: String
+    ) async -> URL? {
+        await withCheckedContinuation { cont in
+            provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
+                guard let url else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let ext = url.pathExtension.isEmpty ? fallbackExt : url.pathExtension
+                let base = (url.lastPathComponent as NSString).deletingPathExtension
+                let dest = stagingDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+                do {
+                    try FileManager.default.copyItem(at: url, to: dest)
+                    cont.resume(returning: dest)
+                } catch {
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private func generateVideoThumb(url: URL) async -> UIImage? {
+        let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 200, height: 200)
+        if let (cg, _) = try? await gen.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)) {
+            return UIImage(cgImage: cg)
+        }
+        return nil
+    }
+
+    private func enqueueIntoSharedContainer() {
+        let tempCfg = BackupSettings(uploadQuality: uploadQuality, storageSaverTarget: saverTarget)
+        do {
+            let db = try PiksDatabase(dbURL: PiksDatabase.defaultURL())
+            let tasks = items.map { item in
+                UploadTaskEntity(
+                    uriString: item.fileURL.absoluteString,
+                    displayName: item.filename,
+                    mimeType: item.mimeType,
+                    mediaType: item.mediaType,
+                    fileSize: item.fileSize,
+                    encrypt: encrypt,
+                    compress: tempCfg.shouldCompress(mediaType: item.mediaType),
+                    origin: UploadOrigin.share,
+                    isLocalCacheCopy: true
+                )
+            }
+            db.insertTasks(tasks)
+            queued = true
+            onOpenMainApp()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                onDismiss()
+            }
+        } catch {
+            errorMessage = "Could not queue upload: \(error.localizedDescription)"
+        }
     }
 }

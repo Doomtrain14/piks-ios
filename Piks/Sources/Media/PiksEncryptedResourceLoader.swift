@@ -158,7 +158,7 @@ public final class PiksEncryptedResourceLoader: NSObject, AVAssetResourceLoaderD
             loadingRequest.finishLoading()
         } catch {
             if !loadingRequest.isCancelled {
-                loadingRequest.finishLoading(withError: error)
+                loadingRequest.finishLoading(with: error)
             }
         }
     }

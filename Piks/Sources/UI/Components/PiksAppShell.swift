@@ -1,0 +1,584 @@
+import SwiftUI
+import PiksCore
+
+/// Main Piks navigation shell matching Android's PiksAppShell 1:1:
+/// - Slide-out navigation drawer with user avatar, storage quota bar, section badges, live Vault auto-lock countdown, theme toggle & logout
+/// - Top bar with animated Piks activity logo + live progress popup, interactive Search bar (Quick filters, Recent searches, Top tags), and Upload button
+/// - Offline / Server-Unreachable connectivity banner with Retry
+/// - Bottom navigation bar (Photos, Favorites, Albums, Places)
+public struct PiksAppShell<Content: View>: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+    let showBottomBar: Bool
+    let content: Content
+
+    @State private var drawerOpen = false
+    @State private var searchFocused = false
+    @State private var showActivityPopover = false
+    @State private var vaultCountdownText: String = "Unlocked"
+    @FocusState private var searchFieldFocused: Bool
+
+    public init(vm: PiksViewModel, showBottomBar: Bool = true, @ViewBuilder content: () -> Content) {
+        self.vm = vm
+        self.showBottomBar = showBottomBar
+        self.content = content()
+    }
+
+    private var hasActiveBackgroundTask: Bool {
+        vm.pendingUploadCount > 0 || vm.emptyTrashJob?.isRunning == true || vm.bulkTransferProgress != nil
+    }
+
+    public var body: some View {
+        ZStack(alignment: .leading) {
+            VStack(spacing: 0) {
+                topBar
+                if vm.offlineBannerState != "online" {
+                    offlineBanner
+                }
+                ZStack(alignment: .top) {
+                    content
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if searchFocused {
+                        searchSuggestionsPanel
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+                if showBottomBar && vm.selectedIds.isEmpty {
+                    bottomBar
+                }
+            }
+            .background(c.canvas)
+
+            // Slide-out Navigation Drawer overlay
+            if drawerOpen {
+                Color.black.opacity(0.45)
+                    .ignoresSafeArea()
+                    .onTapGesture { withAnimation(.easeOut(duration: 0.22)) { drawerOpen = false } }
+                    .transition(.opacity)
+
+                drawerSheet
+                    .frame(width: 292)
+                    .transition(.move(edge: .leading))
+            }
+        }
+        .animation(.easeOut(duration: 0.22), value: drawerOpen)
+        .animation(.easeOut(duration: 0.18), value: searchFocused)
+        .task(id: "\(vm.vault.status)_\(vm.vault.autoLockDeadlineEpochMs ?? 0)") {
+            while !Task.isCancelled && vm.vault.status == .unlocked {
+                if let dl = vm.vault.autoLockDeadlineEpochMs {
+                    let remMs = max(0, dl - Int64(Date().timeIntervalSince1970 * 1000))
+                    let mins = max(1, Int(ceil(Double(remMs) / 60_000.0)))
+                    vaultCountdownText = "Unlocked · \(mins)m"
+                } else {
+                    vaultCountdownText = "Unlocked"
+                }
+                try? await Task.sleep(nanoseconds: 15_000_000_000)
+            }
+        }
+    }
+
+    // MARK: - Top Bar
+
+    private var topBar: some View {
+        HStack(spacing: 8) {
+            Button {
+                withAnimation(.easeOut(duration: 0.22)) { drawerOpen = true }
+            } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                if hasActiveBackgroundTask {
+                    showActivityPopover.toggle()
+                } else {
+                    vm.navigate(to: .photos)
+                }
+            } label: {
+                PiksShutterLogo(size: 24, animating: hasActiveBackgroundTask)
+            }
+            .buttonStyle(.plain)
+            .popover(isPresented: $showActivityPopover) {
+                activityPopupContent
+                    .presentationCompactAdaptation(.popover)
+            }
+
+            // Search bar
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14))
+                    .foregroundStyle(c.muted)
+                TextField("Search photos, tags, places...", text: Binding(
+                    get: { vm.searchQuery },
+                    set: { vm.setSearchQuery($0) }
+                ))
+                .font(.piks(13.5))
+                .foregroundStyle(c.ink)
+                .focused($searchFieldFocused)
+                .submitLabel(.search)
+                .onChange(of: searchFieldFocused) { _, focused in
+                    searchFocused = focused
+                }
+                if !vm.searchQuery.isEmpty {
+                    Button {
+                        vm.setSearchQuery("")
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 14))
+                            .foregroundStyle(c.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 38)
+            .background(c.surfaceSubtle)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
+
+            // Upload button with badge
+            Button {
+                vm.showUploadSheet = true
+            } label: {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 24))
+                        .foregroundStyle(c.accent)
+                    if vm.pendingUploadCount > 0 {
+                        Text("\(min(99, vm.pendingUploadCount))")
+                            .font(.piks(9.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(c.danger)
+                            .clipShape(Capsule())
+                            .offset(x: 5, y: -4)
+                    }
+                }
+                .frame(width: 34, height: 34)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(c.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(c.border).frame(height: 1)
+        }
+    }
+
+    private var offlineBanner: some View {
+        HStack(spacing: 8) {
+            Image(systemName: vm.offlineBannerState == "offline" ? "wifi.slash" : "exclamationmark.icloud")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(c.warning)
+            Text(vm.offlineBannerState == "offline" ? "You're offline — showing cached data" : "Server unreachable")
+                .font(.piks(12.5, weight: .medium))
+                .foregroundStyle(c.ink)
+            Spacer()
+            Button("Retry") {
+                Task { await vm.retryConnection() }
+            }
+            .font(.piks(12, weight: .bold))
+            .foregroundStyle(c.accent)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(c.warningSoft)
+    }
+
+    private var searchSuggestionsPanel: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Quick filters")
+                .font(.piks(11.5, weight: .semibold))
+                .foregroundStyle(c.muted)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    quickFilterChip(label: "Photos", icon: "photo", active: vm.typeFilter == "photo") {
+                        vm.applyQuickSearchFilter("photo")
+                        searchFieldFocused = false
+                    }
+                    quickFilterChip(label: "Videos", icon: "video", active: vm.typeFilter == "video") {
+                        vm.applyQuickSearchFilter("video")
+                        searchFieldFocused = false
+                    }
+                    quickFilterChip(label: "Favorites", icon: "heart", active: vm.section == .favorites) {
+                        vm.applyQuickSearchFilter("favorite")
+                        searchFieldFocused = false
+                    }
+                    quickFilterChip(label: "Encrypted", icon: "lock.shield", active: vm.encFilter == "true") {
+                        vm.applyQuickSearchFilter("encrypted")
+                        searchFieldFocused = false
+                    }
+                }
+            }
+
+            if !vm.settings.recentSearches.isEmpty {
+                HStack {
+                    Text("Recent searches")
+                        .font(.piks(11.5, weight: .semibold))
+                        .foregroundStyle(c.muted)
+                    Spacer()
+                    Button("Clear") { vm.settings.clearRecentSearches() }
+                        .font(.piks(11.5, weight: .semibold))
+                        .foregroundStyle(c.accent)
+                }
+                FlowChipsView(items: vm.settings.recentSearches) { q in
+                    HStack(spacing: 4) {
+                        Button {
+                            vm.setSearchQuery(q)
+                            searchFieldFocused = false
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "clock.arrow.circlepath").font(.system(size: 11))
+                                Text(q).font(.piks(12, weight: .medium))
+                            }
+                            .foregroundStyle(c.ink)
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            vm.settings.removeRecentSearch(q)
+                        } label: {
+                            Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(c.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(c.surfaceSubtle)
+                    .clipShape(Capsule())
+                }
+            }
+
+            if !vm.topTags.isEmpty {
+                Text("Top tags")
+                    .font(.piks(11.5, weight: .semibold))
+                    .foregroundStyle(c.muted)
+                FlowChipsView(items: vm.topTags) { tag in
+                    Button {
+                        vm.setSearchQuery(tag)
+                        searchFieldFocused = false
+                    } label: {
+                        Text("#\(tag)")
+                            .font(.piks(12, weight: .semibold))
+                            .foregroundStyle(c.accentInk)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(c.accentSoft)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(c.surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(c.borderStrong).frame(height: 1) }
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 4)
+    }
+
+    private func quickFilterChip(label: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 12))
+                Text(label).font(.piks(12.5, weight: .semibold))
+            }
+            .foregroundStyle(active ? .white : c.ink)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 6)
+            .background(active ? c.accent : c.surfaceSubtle)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var activityPopupContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Background Activity")
+                .font(.piks(14, weight: .bold))
+                .foregroundStyle(c.ink)
+
+            if vm.pendingUploadCount > 0 {
+                Button {
+                    showActivityPopover = false
+                    vm.showUploadSheet = true
+                } label: {
+                    HStack {
+                        Image(systemName: "arrow.up.circle.fill").foregroundStyle(c.accent)
+                        Text("\(vm.pendingUploadCount) upload\(vm.pendingUploadCount == 1 ? "" : "s") in progress")
+                            .font(.piks(13, weight: .medium))
+                            .foregroundStyle(c.ink)
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.muted)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
+            if let job = vm.emptyTrashJob, job.isRunning {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Emptying Trash: \(job.deleted)/\(job.total) (\(job.progressPct)%)")
+                        .font(.piks(12.5, weight: .semibold))
+                        .foregroundStyle(c.danger)
+                    ProgressView(value: Double(job.progressPct), total: 100)
+                        .tint(c.danger)
+                    Text("Freed \(FormatUtils.formatBytes(job.freedBytes))")
+                        .font(.piks(11.5))
+                        .foregroundStyle(c.muted)
+                }
+            }
+
+            if let bulk = vm.bulkTransferProgress {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(bulk.label): \(bulk.processed)/\(bulk.total)")
+                        .font(.piks(12.5, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                    ProgressView(value: Double(bulk.progressPct), total: 100)
+                        .tint(c.accent)
+                    if let fn = bulk.currentFileName {
+                        Text(fn).font(.piks(11)).foregroundStyle(c.muted).lineLimit(1)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 260)
+        .background(c.surface)
+    }
+
+    // MARK: - Bottom Bar
+
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            bottomTab(.photos, label: "Photos", icon: "photo.on.rectangle.angled")
+            bottomTab(.favorites, label: "Favorites", icon: "heart")
+            bottomTab(.albums, label: "Albums", icon: "rectangle.stack")
+            bottomTab(.places, label: "Places", icon: "map")
+        }
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        .background(c.surface)
+        .overlay(alignment: .top) { Rectangle().fill(c.border).frame(height: 1) }
+    }
+
+    private func bottomTab(_ target: NavSection, label: String, icon: String) -> some View {
+        let active = vm.section == target
+        return Button {
+            vm.navigate(to: target)
+        } label: {
+            VStack(spacing: 3) {
+                Image(systemName: active ? "\(icon).fill" : icon)
+                    .font(.system(size: 18, weight: active ? .semibold : .regular))
+                Text(label)
+                    .font(.piks(11, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(active ? c.accent : c.muted)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Slide-out Navigation Drawer
+
+    private var drawerSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    // Brand + Version header
+                    HStack(spacing: 10) {
+                        PiksShutterLogo(size: 28, animating: hasActiveBackgroundTask)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Piks")
+                                .font(.piks(18, weight: .bold))
+                                .foregroundStyle(c.ink)
+                            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1")")
+                                .font(.piks(11))
+                                .foregroundStyle(c.subtle)
+                        }
+                        Spacer()
+                        Button {
+                            vm.toggleLightDarkTheme()
+                        } label: {
+                            Image(systemName: c.isDark ? "sun.max.fill" : "moon.fill")
+                                .font(.system(size: 16))
+                                .foregroundStyle(c.muted)
+                                .frame(width: 34, height: 34)
+                                .background(c.surfaceSubtle)
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.top, 8)
+
+                    // User card + Storage quota bar
+                    if let u = vm.user {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                PiksAvatarView(
+                                    userId: u.id,
+                                    displayName: u.displayName,
+                                    hasAvatar: u.hasAvatar,
+                                    avatarVersion: u.avatarUpdatedAt,
+                                    prefetcher: vm.container.prefetcher,
+                                    size: 40
+                                )
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(u.displayName)
+                                        .font(.piks(14, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                        .lineLimit(1)
+                                    Text("@\(u.username)")
+                                        .font(.piks(11.5))
+                                        .foregroundStyle(c.muted)
+                                }
+                            }
+                            if u.quotaBytes > 0 {
+                                let ratio = min(1.0, Double(u.usedBytes) / Double(max(1, u.quotaBytes)))
+                                ProgressView(value: ratio)
+                                    .tint(ratio > 0.9 ? c.danger : c.accent)
+                                Text("\(FormatUtils.formatBytes(u.usedBytes)) of \(FormatUtils.formatBytes(u.quotaBytes))")
+                                    .font(.piks(11))
+                                    .foregroundStyle(c.muted)
+                            } else {
+                                Text("\(FormatUtils.formatBytes(u.usedBytes)) used")
+                                    .font(.piks(11))
+                                    .foregroundStyle(c.muted)
+                            }
+                        }
+                        .padding(12)
+                        .background(c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    // Live Vault button with Auto-Lock countdown
+                    Button {
+                        withAnimation { drawerOpen = false }
+                        vm.handleVaultAction()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: vaultIconName)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(vaultTint)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Encryption Vault")
+                                    .font(.piks(13, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                Text(vaultStatusLabel)
+                                    .font(.piks(11.5, weight: .medium))
+                                    .foregroundStyle(vaultTint)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption)
+                                .foregroundStyle(c.subtle)
+                        }
+                        .padding(12)
+                        .background(vaultTint.opacity(0.12))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().background(c.border)
+
+                    // Library section
+                    drawerItem(.photos, label: "Photos", icon: "photo.on.rectangle.angled")
+                    drawerItem(.favorites, label: "Favorites", icon: "heart")
+                    drawerItem(.albums, label: "Albums", icon: "rectangle.stack", badge: vm.albums.count + vm.sharedAlbums.count)
+                    drawerItem(.places, label: "Places", icon: "map")
+                    drawerItem(.trash, label: "Trash", icon: "trash", badge: vm.user?.trashCount ?? 0)
+
+                    Divider().background(c.border)
+
+                    drawerItem(.backup, label: "Auto Backup", icon: "icloud.and.arrow.up", badge: vm.pendingUploadCount)
+                    drawerItem(.settings, label: "Settings", icon: "gearshape")
+                    if vm.user?.isAdmin == true {
+                        drawerItem(.admin, label: "Admin Dashboard", icon: "shield.lefthalf.filled")
+                    }
+                }
+                .padding(16)
+            }
+
+            Divider().background(c.border)
+            Button {
+                withAnimation { drawerOpen = false }
+                Task { await vm.logout() }
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "rectangle.portrait.and.arrow.right")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Sign Out")
+                        .font(.piks(13.5, weight: .semibold))
+                    Spacer()
+                }
+                .foregroundStyle(c.danger)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+            }
+            .buttonStyle(.plain)
+        }
+        .background(c.surface)
+        .overlay(alignment: .trailing) { Rectangle().fill(c.borderStrong).frame(width: 1) }
+    }
+
+    private func drawerItem(_ target: NavSection, label: String, icon: String, badge: Int = 0) -> some View {
+        let active = vm.section == target
+        return Button {
+            vm.navigate(to: target)
+            withAnimation(.easeOut(duration: 0.22)) { drawerOpen = false }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .frame(width: 22)
+                Text(label)
+                    .font(.piks(14, weight: active ? .semibold : .medium))
+                Spacer()
+                if badge > 0 {
+                    Text("\(badge)")
+                        .font(.piks(11.5, weight: .bold))
+                        .foregroundStyle(active ? .white : c.muted)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(active ? c.accent : c.surfaceSubtle)
+                        .clipShape(Capsule())
+                }
+            }
+            .foregroundStyle(active ? c.accent : c.ink)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(active ? c.accentSoft : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var vaultIconName: String {
+        switch vm.vault.status {
+        case .unlocked: return "lock.open.fill"
+        case .locked: return "lock.fill"
+        case .notSetup: return "shield.slash"
+        case .loading: return "hourglass"
+        }
+    }
+
+    private var vaultTint: Color {
+        switch vm.vault.status {
+        case .unlocked: return c.success
+        case .locked: return c.warning
+        case .notSetup, .loading: return c.muted
+        }
+    }
+
+    private var vaultStatusLabel: String {
+        switch vm.vault.status {
+        case .unlocked: return vaultCountdownText
+        case .locked: return "Locked · Tap to unlock"
+        case .notSetup: return "Not configured · Set up"
+        case .loading: return "Checking..."
+        }
+    }
+}

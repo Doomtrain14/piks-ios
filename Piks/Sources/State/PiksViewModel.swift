@@ -1,0 +1,1398 @@
+import Foundation
+import Observation
+import Network
+import SwiftUI
+import Photos
+import PiksCore
+
+public enum NavSection: String, CaseIterable, Sendable {
+    case photos
+    case favorites
+    case albums
+    case places
+    case trash
+    case settings
+    case backup
+    case admin
+}
+
+public struct DownloadProgressState: Equatable, Sendable {
+    public let mediaId: String
+    public let stage: String
+    public let percent: Int?
+}
+
+public struct BulkTransferProgress: Equatable, Sendable {
+    public let label: String
+    public let processed: Int
+    public let total: Int
+    public let currentFileName: String?
+    public let isShare: Bool
+
+    public var progressPct: Int {
+        total > 0 ? min(100, max(0, (processed * 100) / total)) : 0
+    }
+}
+
+public struct PasswordPromptRequest: Identifiable {
+    public let id = UUID()
+    public let title: String
+    public let description: String
+    public let confirmLabel: String
+    public let onVerify: (String) async throws -> Void
+}
+
+public struct InitialSetupConfig: Sendable {
+    public let encryptByDefault: Bool
+    public let autoBackupEnabled: Bool
+    public let wifiOnly: Bool
+    public let includeVideos: Bool
+    public let encryptAutoBackup: Bool
+    public let uploadQuality: UploadQuality
+    public let storageSaverTarget: StorageSaverTarget
+    public let appLockEnabled: Bool
+    public let appLockPin: String?
+    public let biometricEnabled: Bool
+    public let linkVaultUnlock: Bool
+    public let biometricVaultUnlock: Bool
+}
+
+@Observable
+@MainActor
+public final class PiksViewModel {
+    public let container: AppContainer
+
+    // Boot & Auth
+    public var booting = true
+    public var serverUrl = ""
+    public var serverConnected = false
+    public var serverConnecting = false
+    public var serverError: String? = nil
+    public var setupStatus: SetupStatusResponse? = nil
+    public var authSubmitting = false
+    public var authError: String? = nil
+    public var user: UserProfile? = nil
+    public var showInitialSetupWizard = false
+
+    // App Lock
+    public var isAppLocked = false
+
+    // Navigation & Filtering
+    public var section: NavSection = .photos
+    public var selectedAlbumId: String? = nil
+    public var searchQuery: String = ""
+    public var typeFilter: String = "all" // all | photo | video
+    public var encFilter: String = "all"  // all | true | false
+    public var dateFrom: String = ""
+    public var dateTo: String = ""
+
+    // Media & Albums
+    public var items: [MediaItem] = []
+    public var nextCursor: String? = nil
+    public var totalCount: Int = 0
+    public var loadingMedia = false
+    public var refreshing = false
+    public var albums: [AlbumSummary] = []
+    public var sharedAlbums: [AlbumSummary] = []
+    public var selectedIds: Set<String> = []
+
+    // Modals & Overlays
+    public var lightboxIndex: Int? = nil
+    public var customLightboxItems: [MediaItem]? = nil
+    public var editingMedia: MediaItem? = nil
+    public var activeDownload: DownloadProgressState? = nil
+    public var emptyTrashJob: EmptyTrashJobStatus? = nil
+    public var bulkTransferProgress: BulkTransferProgress? = nil
+    public var activeToast: ToastBannerState? = nil
+    public var isOnline = true
+    public var serverUnreachable = false
+    public var showUploadSheet = false
+    public var showVaultSetup = false
+    public var showVaultUnlock = false
+    public var showRotatePassphrase = false
+    public var albumPickerTargetIds: [String]? = nil
+    public var shareAlbumTarget: AlbumSummary? = nil
+    public var sharingActivityURLs: [URL]? = nil
+    public var pendingSharedFileURLs: [URL] = []
+
+    // Memories & Places
+    public var memories: [MemoryYearGroup] = []
+    public var placesItems: [MediaItem] = []
+    public var placesLoading = false
+
+    // Password Confirmation
+    public var passwordPrompt: PasswordPromptRequest? = nil
+    public var passwordPromptError: String? = nil
+    public var passwordPromptSubmitting = false
+
+    // Upload Queue & Backup
+    public var uploadQueue: [UploadTaskEntity] = []
+    public var pendingUploadCount: Int = 0
+    public var backedUpCount: Int = 0
+    public var savedBackupFolders: [BackupFolderEntity] = []
+    public var deviceFolders: [DeviceMediaFolder] = []
+    public var loadingFolders = false
+    public var localCleanupScan = LocalCleanupScanResult()
+    public var scanningLocalCleanup = false
+    public var localCleanupProgress: LocalCleanupProgress? = nil
+    public var localCleanupSummary: LocalCleanupSummary? = nil
+    public var uploadingAvatar = false
+    public var cacheStats = MediaCacheStats()
+
+    // Admin
+    public var adminOverview: AdminOverview? = nil
+    public var adminUsers: [AdminUserSummary] = []
+    public var adminStorage: StorageHealthInfo? = nil
+    public var adminSettings: SystemSettings? = nil
+    public var adminLoading = false
+
+    private let pathMonitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "com.piks.ios.vm.net")
+    private var emptyTrashPollTask: Task<Void, Never>? = nil
+    private var searchDebounceTask: Task<Void, Never>? = nil
+    private var toastSeq: Int64 = 0
+
+    public var settings: SettingsStore { container.settingsStore }
+    public var vault: VaultManager { container.vaultManager }
+
+    public var offlineBannerState: String {
+        if !isOnline { return "offline" }
+        if serverUnreachable { return "unreachable" }
+        return "online"
+    }
+
+    public var selectedAlbum: AlbumSummary? {
+        guard let aid = selectedAlbumId else { return nil }
+        return albums.first(where: { $0.id == aid }) ?? sharedAlbums.first(where: { $0.id == aid })
+    }
+
+    public var topTags: [String] {
+        var counts: [String: Int] = [:]
+        for item in items {
+            let itemTags = item.isEncrypted ? (vault.getCachedMetadata(mediaId: item.id)?.tags ?? item.tags) : item.tags
+            for t in itemTags where !t.isEmpty {
+                counts[t, default: 0] += 1
+            }
+        }
+        return counts.sorted { $0.value > $1.value }.prefix(12).map(\.key)
+    }
+
+    public var sortedAlbums: [AlbumSummary] {
+        sortAlbums(albums)
+    }
+
+    public var sortedSharedAlbums: [AlbumSummary] {
+        sortAlbums(sharedAlbums)
+    }
+
+    public var backupDiagnosticBanner: BackupDiagnosticBanner? {
+        let pausedVault = uploadQueue.filter { $0.status == UploadTaskStatus.pausedVaultLocked }.count
+        let failed = uploadQueue.filter { $0.status == UploadTaskStatus.failed }.count
+        let enabledFolders = savedBackupFolders.filter(\.enabled).count
+        return container.backupCoordinator.evaluateDiagnosticBanner(
+            pendingCount: pendingUploadCount,
+            pausedVaultCount: pausedVault,
+            failedCount: failed,
+            enabledFolderCount: enabledFolders
+        )
+    }
+
+    public init(container: AppContainer) {
+        self.container = container
+        self.serverUrl = container.settingsStore.serverUrl
+        self.isAppLocked = container.settingsStore.appLockSettings.enabled && container.appLockManager.hasPin()
+
+        container.database.onChange = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refreshLocalDbSnapshots()
+            }
+        }
+        container.onUploadCompletedRefresh = { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.refreshMediaAndProfileAfterUpload()
+            }
+        }
+
+        startConnectivityMonitoring()
+        refreshLocalDbSnapshots()
+        refreshCacheStats()
+    }
+
+    // MARK: - Boot & Lifecycle
+
+    public func boot() async {
+        booting = true
+        defer { booting = false }
+
+        let savedUrl = settings.serverUrl
+        serverUrl = savedUrl
+        if savedUrl.isEmpty {
+            serverConnected = false
+            return
+        }
+
+        do {
+            _ = try await container.api.getHealth(overrideBaseUrl: savedUrl)
+            serverConnected = true
+            serverUnreachable = false
+            setupStatus = try? await container.api.getSetupStatus(overrideBaseUrl: savedUrl)
+            if container.cookieStore.hasSessionCookie() {
+                let me = try await container.api.me()
+                await onAuthenticated(me)
+            }
+        } catch let err as ApiException where err.status == 401 {
+            serverConnected = true
+            container.cookieStore.clear()
+            user = nil
+        } catch {
+            serverConnected = false
+            serverError = error.localizedDescription
+            container.diagnostics.log("Boot", "Server connect error: \(error.localizedDescription)")
+        }
+    }
+
+    public func onAppForegrounded() {
+        let lockCfg = settings.appLockSettings
+        if lockCfg.enabled && container.appLockManager.hasPin() && container.appLockManager.shouldLockOnForeground(timeoutSeconds: lockCfg.timeoutSeconds) {
+            isAppLocked = true
+        }
+        if settings.backupSettings.autoBackupEnabled && user != nil {
+            container.mediaScanner.startObserving()
+            Task.detached(priority: .utility) { [container] in
+                _ = container.backupCoordinator.scanAndEnqueueAutoBackup(triggerUpload: true)
+            }
+        }
+        checkIncomingSharedInbox()
+        if user != nil {
+            Task { await checkActiveEmptyTrashJob() }
+        }
+    }
+
+    public func onAppBackgrounded() {
+        container.appLockManager.onAppBackgrounded()
+        container.backupCoordinator.scheduleBackgroundTasks()
+    }
+
+    public func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == PiksCoreInfo.urlScheme else { return }
+        switch url.host?.lowercased() {
+        case "upload-queue", "share":
+            checkIncomingSharedInbox()
+            showUploadSheet = true
+        case "vault-unlock":
+            showVaultUnlock = true
+        default:
+            break
+        }
+    }
+
+    public func checkIncomingSharedInbox() {
+        guard let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier) else {
+            return
+        }
+        let inbox = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
+        guard let files = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil), !files.isEmpty else {
+            return
+        }
+        pendingSharedFileURLs = files.filter { !$0.lastPathComponent.hasPrefix(".") }
+        if !pendingSharedFileURLs.isEmpty && user != nil && !showInitialSetupWizard {
+            showUploadSheet = true
+        }
+    }
+
+    // MARK: - Auth & Server Connection
+
+    public func connectServer(_ rawUrl: String) async {
+        let normalized = SettingsStore.normalizeServerUrl(rawUrl)
+        guard !normalized.isEmpty else {
+            serverError = "Enter your Piks server URL"
+            return
+        }
+        serverConnecting = true
+        serverError = nil
+        defer { serverConnecting = false }
+
+        do {
+            _ = try await container.api.getHealth(overrideBaseUrl: normalized)
+            settings.setServerUrl(normalized)
+            serverUrl = normalized
+            serverConnected = true
+            serverUnreachable = false
+            setupStatus = try? await container.api.getSetupStatus(overrideBaseUrl: normalized)
+            container.diagnostics.log("Auth", "Connected to \(normalized)")
+        } catch {
+            serverConnected = false
+            serverError = "Could not reach Piks server: \(error.localizedDescription)"
+        }
+    }
+
+    public func disconnectServer() {
+        serverConnected = false
+        setupStatus = nil
+        authError = nil
+        serverError = nil
+    }
+
+    public func login(username: String, password: String) async {
+        authSubmitting = true
+        authError = nil
+        defer { authSubmitting = false }
+        do {
+            let profile = try await container.api.login(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+            await onAuthenticated(profile)
+        } catch {
+            authError = error.localizedDescription
+        }
+    }
+
+    public func register(username: String, displayName: String, password: String) async {
+        authSubmitting = true
+        authError = nil
+        defer { authSubmitting = false }
+        do {
+            let profile = try await container.api.register(
+                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+                displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: password
+            )
+            await onAuthenticated(profile)
+        } catch {
+            authError = error.localizedDescription
+        }
+    }
+
+    public func logout() async {
+        try? await container.api.logout()
+        container.cookieStore.clear()
+        container.vaultManager.resetOnLogout()
+        container.prefetcher.clearMemoryCaches()
+        container.mediaCache.clearVault()
+        container.mediaScanner.stopObserving()
+        emptyTrashPollTask?.cancel()
+
+        user = nil
+        items = []
+        albums = []
+        sharedAlbums = []
+        selectedIds = []
+        memories = []
+        placesItems = []
+        lightboxIndex = nil
+        customLightboxItems = nil
+        selectedAlbumId = nil
+        section = .photos
+        showInitialSetupWizard = false
+        isAppLocked = false
+        showToast("Signed out")
+    }
+
+    private func onAuthenticated(_ profile: UserProfile) async {
+        let accountKey = "\(settings.serverUrl)|\(profile.id)"
+        let prevKey = settings.getLastAccountKey()
+        if !prevKey.isEmpty && prevKey != accountKey {
+            container.database.clearAllOnAccountSwitch()
+            container.mediaCache.clearAll()
+        }
+        settings.setLastAccountKey(accountKey)
+
+        // Apply server-synced appearance & grid preferences
+        settings.setThemeMode(ThemeMode.fromKey(profile.themePreference))
+        settings.setAccentColorHex(profile.accentColor)
+        settings.setGridDensity(GridDensity.fromKey(profile.gridDensity))
+        settings.setGridAspect(GridAspect.fromKey(profile.gridAspect))
+        settings.setGridSpacing(GridSpacing.fromKey(profile.gridSpacing))
+        settings.setRoundedGridCorners(profile.roundedGridCorners)
+        settings.setMapTheme(ThemeMode.fromKey(profile.mapTheme))
+
+        user = profile
+        serverUnreachable = false
+
+        // Guided Initial Setup Wizard check (synced with server setupWizardCompleted)
+        if let serverCompleted = profile.setupWizardCompleted {
+            showInitialSetupWizard = !serverCompleted
+        } else {
+            showInitialSetupWizard = !settings.hasCompletedOnboarding(accountKey: accountKey)
+        }
+
+        await vault.refreshFromServer(autoLockMins: profile.autoLockMinutes)
+        await loadAlbums()
+        await loadMedia(reset: true)
+        await loadMemories()
+        await checkActiveEmptyTrashJob()
+
+        if settings.backupSettings.autoBackupEnabled {
+            container.mediaScanner.startObserving()
+            container.backupCoordinator.triggerQueueProcessing()
+        }
+        checkIncomingSharedInbox()
+    }
+
+    // MARK: - Initial Setup Wizard
+
+    public func completeInitialSetup(_ config: InitialSetupConfig) async {
+        settings.updateBackupSettings { b in
+            b.autoBackupEnabled = config.autoBackupEnabled
+            b.wifiOnly = config.wifiOnly
+            b.includeVideos = config.includeVideos
+            b.encryptAutoBackup = config.encryptAutoBackup
+            b.uploadQuality = config.uploadQuality
+            b.storageSaverTarget = config.storageSaverTarget
+        }
+
+        if config.appLockEnabled, let pin = config.appLockPin, (4...6).contains(pin.count) {
+            try? container.appLockManager.setPin(pin)
+            settings.updateAppLockSettings { a in
+                a.enabled = true
+                a.biometricEnabled = config.biometricEnabled
+                a.linkVaultUnlock = config.linkVaultUnlock
+            }
+            if config.linkVaultUnlock { vault.enableAppLockVaultLink() }
+        }
+        if config.biometricVaultUnlock {
+            vault.enableBiometricVaultUnlock()
+        }
+        if config.encryptAutoBackup {
+            vault.enableBackgroundKeyPersistence()
+        }
+
+        if let u = user {
+            let accountKey = "\(settings.serverUrl)|\(u.id)"
+            settings.markOnboardingCompleted(accountKey: accountKey)
+            if let updated = try? await container.api.updateProfile(
+                encryptByDefault: config.encryptByDefault,
+                setupWizardCompleted: true
+            ) {
+                user = updated
+            }
+        }
+        showInitialSetupWizard = false
+        if config.autoBackupEnabled {
+            await requestPhotosPermissionAndEnableDefaultFolders()
+        }
+        showToast("Setup complete")
+    }
+
+    public func skipInitialSetup() async {
+        if let u = user {
+            settings.markOnboardingCompleted(accountKey: "\(settings.serverUrl)|\(u.id)")
+            if let updated = try? await container.api.updateProfile(setupWizardCompleted: true) {
+                user = updated
+            }
+        }
+        showInitialSetupWizard = false
+    }
+
+    // MARK: - Navigation & Media Loading
+
+    public func navigate(to target: NavSection) {
+        if section != target {
+            selectedIds = []
+            if target != .albums { selectedAlbumId = nil }
+        }
+        section = target
+        switch target {
+        case .photos, .favorites, .trash:
+            Task { await loadMedia(reset: true) }
+        case .albums:
+            Task {
+                await loadAlbums()
+                if selectedAlbumId != nil { await loadMedia(reset: true) }
+            }
+        case .places:
+            Task { await loadPlaces() }
+        case .backup:
+            Task { await loadDeviceFolders() }
+        case .settings:
+            refreshCacheStats()
+        case .admin:
+            Task { await loadAdminDashboard() }
+        }
+    }
+
+    public func openAlbum(_ album: AlbumSummary) {
+        selectedAlbumId = album.id
+        section = .albums
+        selectedIds = []
+        Task {
+            if album.isShared || album.isSharedWithMe {
+                _ = await vault.resolveAlbumShareKey(album: album)
+            }
+            await loadMedia(reset: true)
+        }
+    }
+
+    public func closeAlbumDetail() {
+        selectedAlbumId = nil
+        selectedIds = []
+        Task { await loadAlbums() }
+    }
+
+    public func setSearchQuery(_ q: String) {
+        searchQuery = q
+        searchDebounceTask?.cancel()
+        searchDebounceTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 280_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.settings.recordRecentSearch(q)
+            }
+            await self.loadMedia(reset: true)
+        }
+    }
+
+    public func applyQuickSearchFilter(_ token: String) {
+        switch token {
+        case "photo":
+            typeFilter = (typeFilter == "photo") ? "all" : "photo"
+        case "video":
+            typeFilter = (typeFilter == "video") ? "all" : "video"
+        case "favorite":
+            navigate(to: .favorites)
+            return
+        case "encrypted":
+            encFilter = (encFilter == "true") ? "all" : "true"
+        default:
+            break
+        }
+        if section != .photos && section != .favorites && section != .albums {
+            section = .photos
+        }
+        Task { await loadMedia(reset: true) }
+    }
+
+    public func loadMedia(reset: Bool = false) async {
+        guard user != nil else { return }
+        if loadingMedia && !reset { return }
+        let cursor = reset ? nil : nextCursor
+        if !reset && cursor == nil { return }
+
+        loadingMedia = true
+        defer {
+            loadingMedia = false
+            refreshing = false
+        }
+
+        do {
+            let resp = try await container.api.listMedia(
+                cursor: cursor,
+                limit: 120,
+                type: typeFilter == "all" ? nil : typeFilter,
+                encrypted: encFilter == "all" ? nil : encFilter,
+                favorite: section == .favorites,
+                trash: section == .trash,
+                albumId: selectedAlbumId,
+                query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : searchQuery,
+                from: dateFrom.isEmpty ? nil : dateFrom,
+                to: dateTo.isEmpty ? nil : dateTo
+            )
+            serverUnreachable = false
+            if reset {
+                items = resp.items
+            } else {
+                let existing = Set(items.map(\.id))
+                items.append(contentsOf: resp.items.filter { !existing.contains($0.id) })
+            }
+            nextCursor = resp.nextCursor
+            totalCount = resp.totalCount
+
+            // Warm decrypted metadata in background for unlocked encrypted items
+            if vault.isUnlocked() {
+                let encryptedBatch = resp.items.filter(\.isEncrypted)
+                Task.detached(priority: .utility) { [vault] in
+                    for item in encryptedBatch {
+                        _ = await vault.getDecryptedMetadata(for: item)
+                    }
+                }
+            }
+        } catch let err as ApiException where err.status == 401 {
+            await logout()
+        } catch {
+            serverUnreachable = true
+            container.diagnostics.log("Media", "Load failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func retryConnection() async {
+        serverUnreachable = false
+        await loadMedia(reset: true)
+        await loadAlbums()
+        if let refreshed = try? await container.api.me() {
+            user = refreshed
+        }
+    }
+
+    // MARK: - Selection & Media Actions
+
+    public func toggleSelection(_ id: String) {
+        if selectedIds.contains(id) {
+            selectedIds.remove(id)
+        } else {
+            selectedIds.insert(id)
+        }
+    }
+
+    public func toggleSelectDay(itemIds: [String]) {
+        let allSelected = !itemIds.isEmpty && itemIds.allSatisfy { selectedIds.contains($0) }
+        if allSelected {
+            for id in itemIds { selectedIds.remove(id) }
+        } else {
+            for id in itemIds { selectedIds.insert(id) }
+        }
+    }
+
+    public func clearSelection() {
+        selectedIds = []
+    }
+
+    public func toggleFavorite(_ item: MediaItem) async {
+        let nextFav = !item.isFavorite
+        do {
+            let updated = try await container.api.updateMedia(id: item.id, isFavorite: nextFav)
+            replaceMediaItem(updated)
+            showToast(nextFav ? "Added to Favorites" : "Removed from Favorites")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func bulkFavoriteSelected() async {
+        let ids = Array(selectedIds)
+        guard !ids.isEmpty else { return }
+        do {
+            _ = try await container.api.bulkMediaAction(ids: ids, action: "favorite")
+            selectedIds = []
+            await loadMedia(reset: true)
+            showToast("Favorited \(ids.count) item\(ids.count == 1 ? "" : "s")")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func saveTags(for item: MediaItem, newTags: [String]) async {
+        settings.recordRecentTags(newTags)
+        do {
+            let updated: MediaItem
+            if item.isEncrypted, var fek = vault.unwrapItemFileKey(item) {
+                defer { fek.zeroOut() }
+                let existing = await vault.getDecryptedMetadata(for: item) ?? EncryptedMediaMetadata(
+                    filename: item.filename ?? "Encrypted",
+                    mimeType: item.mimeType ?? (item.isVideo ? "video/mp4" : "image/jpeg"),
+                    originalSize: item.sizeBytes
+                )
+                let nextMeta = EncryptedMediaMetadata(
+                    filename: existing.filename,
+                    mimeType: existing.mimeType,
+                    originalSize: existing.originalSize,
+                    durationSec: existing.durationSec,
+                    exif: existing.exif,
+                    tags: newTags,
+                    description: existing.description,
+                    uploadQuality: existing.uploadQuality,
+                    savedBytes: existing.savedBytes
+                )
+                let (encB64, ivB64) = try PiksCryptoEngine.encryptMetadata(fileKey: fek, metadata: nextMeta)
+                updated = try await container.api.updateMedia(
+                    id: item.id,
+                    encryptedMetadataB64: encB64,
+                    metadataIvB64: ivB64
+                )
+                vault.putCachedMetadata(mediaId: item.id, meta: nextMeta)
+            } else {
+                updated = try await container.api.updateMedia(id: item.id, tags: newTags)
+            }
+            replaceMediaItem(updated)
+            showToast("Tags saved")
+        } catch {
+            showToast("Failed to save tags: \(error.localizedDescription)")
+        }
+    }
+
+    public func bulkAddTags(ids: [String], newTags: [String]) async {
+        guard !ids.isEmpty else { return }
+        settings.recordRecentTags(newTags)
+        for id in ids {
+            if let item = items.first(where: { $0.id == id }) {
+                let current = item.isEncrypted ? (vault.getCachedMetadata(mediaId: item.id)?.tags ?? item.tags) : item.tags
+                var merged = current
+                for t in newTags where !merged.contains(where: { $0.caseInsensitiveCompare(t) == .orderedSame }) {
+                    merged.append(t)
+                }
+                await saveTags(for: item, newTags: merged)
+            }
+        }
+        selectedIds = []
+        showToast("Updated tags for \(ids.count) item\(ids.count == 1 ? "" : "s")")
+    }
+
+    public func moveToTrash(ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        do {
+            if ids.count == 1 {
+                _ = try await container.api.deleteMedia(id: ids[0], permanent: false)
+            } else {
+                _ = try await container.api.bulkMediaAction(ids: ids, action: "trash")
+            }
+            let idSet = Set(ids)
+            items.removeAll { idSet.contains($0.id) }
+            selectedIds.subtract(idSet)
+            if let idx = lightboxIndex, idx >= items.count {
+                lightboxIndex = items.isEmpty ? nil : items.count - 1
+            }
+            await refreshUserProfile()
+            showToast(
+                "Moved \(ids.count) item\(ids.count == 1 ? "" : "s") to Trash",
+                undoLabel: "Undo",
+                durationMs: 5000
+            ) { [weak self] in
+                Task { @MainActor [weak self] in
+                    await self?.restoreFromTrash(ids: ids)
+                }
+            }
+        } catch {
+            showToast("Delete failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func restoreFromTrash(ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        do {
+            _ = try await container.api.bulkMediaAction(ids: ids, action: "restore")
+            selectedIds = []
+            await loadMedia(reset: true)
+            await refreshUserProfile()
+            showToast("Restored \(ids.count) item\(ids.count == 1 ? "" : "s")")
+        } catch {
+            showToast("Restore failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func requestPermanentDelete(ids: [String]) {
+        guard !ids.isEmpty else { return }
+        passwordPromptError = nil
+        passwordPrompt = PasswordPromptRequest(
+            title: "Delete forever?",
+            description: "Permanently delete \(ids.count) item\(ids.count == 1 ? "" : "s")? This cannot be undone.",
+            confirmLabel: "Delete Forever"
+        ) { [weak self] password in
+            guard let self else { return }
+            if ids.count == 1 {
+                _ = try await self.container.api.deleteMedia(
+                    id: ids[0],
+                    permanent: true,
+                    password: password,
+                    vaultUnlocked: self.vault.isUnlocked()
+                )
+            } else {
+                _ = try await self.container.api.bulkMediaAction(
+                    ids: ids,
+                    action: "delete_permanent",
+                    password: password,
+                    vaultUnlocked: self.vault.isUnlocked()
+                )
+            }
+            self.selectedIds = []
+            await self.loadMedia(reset: true)
+            await self.refreshUserProfile()
+            self.showToast("Permanently deleted \(ids.count) item\(ids.count == 1 ? "" : "s")")
+        }
+    }
+
+    public func requestEmptyTrash() {
+        passwordPromptError = nil
+        passwordPrompt = PasswordPromptRequest(
+            title: "Empty Trash?",
+            description: "Permanently purge all items in Trash. Enter your account password to confirm.",
+            confirmLabel: "Empty Trash"
+        ) { [weak self] password in
+            guard let self else { return }
+            let job = try await self.container.api.startEmptyTrash(
+                password: password,
+                vaultUnlocked: self.vault.isUnlocked()
+            )
+            self.emptyTrashJob = job
+            self.startEmptyTrashPolling()
+        }
+    }
+
+    public func checkActiveEmptyTrashJob() async {
+        if let job = try? await container.api.getEmptyTrashStatus(), job.isRunning {
+            emptyTrashJob = job
+            startEmptyTrashPolling()
+        }
+    }
+
+    private func startEmptyTrashPolling() {
+        emptyTrashPollTask?.cancel()
+        emptyTrashPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                do {
+                    let status = try await self.container.api.getEmptyTrashStatus()
+                    self.emptyTrashJob = status
+                    if status == nil || status?.isRunning == false {
+                        await self.refreshUserProfile()
+                        if self.section == .trash { await self.loadMedia(reset: true) }
+                        if let st = status, st.status == "completed" {
+                            self.showToast("Trash emptied (\(st.deleted) deleted, \(FormatUtils.formatBytes(st.freedBytes)) freed)")
+                        }
+                        break
+                    }
+                } catch {
+                    break
+                }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+            }
+        }
+    }
+
+    // MARK: - Downloads & Multi-Share
+
+    public func downloadSingle(_ item: MediaItem) async {
+        activeDownload = DownloadProgressState(mediaId: item.id, stage: "Downloading", percent: 0)
+        defer { activeDownload = nil }
+        do {
+            try await container.downloader.saveToPhotoLibrary(item: item) { [weak self] stage, pct in
+                Task { @MainActor [weak self] in
+                    self?.activeDownload = DownloadProgressState(mediaId: item.id, stage: stage, percent: pct)
+                }
+            }
+            showToast("Saved to Photos")
+        } catch {
+            showToast("Save failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func shareItems(_ targetItems: [MediaItem]) async {
+        guard !targetItems.isEmpty else { return }
+        bulkTransferProgress = BulkTransferProgress(
+            label: "Preparing share",
+            processed: 0,
+            total: targetItems.count,
+            currentFileName: targetItems.first?.filename,
+            isShare: true
+        )
+        var urls: [URL] = []
+        for (idx, item) in targetItems.enumerated() {
+            bulkTransferProgress = BulkTransferProgress(
+                label: "Preparing share",
+                processed: idx,
+                total: targetItems.count,
+                currentFileName: item.filename ?? "Media \(idx + 1)",
+                isShare: true
+            )
+            if let prepared = try? await container.downloader.prepareLocalFile(for: item) {
+                urls.append(prepared.url)
+            }
+        }
+        bulkTransferProgress = nil
+        if !urls.isEmpty {
+            container.appLockManager.suppressNextLockOnce()
+            sharingActivityURLs = urls
+        } else {
+            showToast("Could not prepare media for sharing")
+        }
+    }
+
+    public func bulkSaveSelected() async {
+        let targets = items.filter { selectedIds.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        selectedIds = []
+        var savedCount = 0
+        for (idx, item) in targets.enumerated() {
+            bulkTransferProgress = BulkTransferProgress(
+                label: "Saving to Photos",
+                processed: idx,
+                total: targets.count,
+                currentFileName: item.filename ?? "Media \(idx + 1)",
+                isShare: false
+            )
+            do {
+                try await container.downloader.saveToPhotoLibrary(item: item)
+                savedCount += 1
+            } catch {
+                // Continue with remaining items
+            }
+        }
+        bulkTransferProgress = nil
+        showToast("Saved \(savedCount) of \(targets.count) to Photos")
+    }
+
+    // MARK: - Albums & E2EE Sharing
+
+    public func loadAlbums() async {
+        guard user != nil else { return }
+        do {
+            let resp = try await container.api.listAlbumsWithShared()
+            albums = resp.albums
+            sharedAlbums = resp.sharedAlbums
+        } catch {
+            container.diagnostics.log("Albums", "Load failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func createAlbum(name: String, description: String = "", mediaIds: [String] = []) async -> AlbumSummary? {
+        do {
+            let created = try await container.api.createAlbum(name: name, description: description, mediaIds: mediaIds)
+            await loadAlbums()
+            showToast("Created album \"\(created.name)\"")
+            return created
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    public func renameAlbum(id: String, name: String, description: String) async {
+        do {
+            _ = try await container.api.updateAlbum(id: id, name: name, description: description)
+            await loadAlbums()
+            showToast("Album updated")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func setAlbumCover(albumId: String, mediaId: String?, clear: Bool = false) async {
+        do {
+            _ = try await container.api.updateAlbum(id: albumId, coverMediaId: mediaId, clearCover: clear)
+            await loadAlbums()
+            showToast(clear ? "Album cover reset" : "Album cover updated")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func deleteAlbum(id: String) async {
+        do {
+            try await container.api.deleteAlbum(id: id)
+            if selectedAlbumId == id { selectedAlbumId = nil }
+            await loadAlbums()
+            showToast("Album deleted")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func leaveSharedAlbum(id: String) async {
+        do {
+            try await container.api.leaveSharedAlbum(albumId: id)
+            if selectedAlbumId == id { selectedAlbumId = nil }
+            await loadAlbums()
+            showToast("Left shared album")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func addItemsToAlbum(albumId: String, mediaIds: [String]) async {
+        guard !mediaIds.isEmpty else { return }
+        do {
+            var sharedKeys: [(String, String, String)] = []
+            let targetAlbum = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId })
+            if let targetAlbum, let ask = await vault.resolveAlbumShareKey(album: targetAlbum) {
+                for mid in mediaIds {
+                    if let item = items.first(where: { $0.id == mid }), item.isEncrypted,
+                       var fek = vault.unwrapItemFileKey(item) {
+                        defer { fek.zeroOut() }
+                        let (wf, wiv) = try PiksCryptoEngine.wrapFileKeyForAlbum(albumShareKey: ask, fileKey: fek)
+                        sharedKeys.append((mid, wf, wiv))
+                    }
+                }
+            }
+            _ = try await container.api.addAlbumItems(albumId: albumId, mediaIds: mediaIds, sharedKeys: sharedKeys)
+            selectedIds = []
+            albumPickerTargetIds = nil
+            await loadAlbums()
+            showToast("Added \(mediaIds.count) item\(mediaIds.count == 1 ? "" : "s") to album")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func removeItemsFromCurrentAlbum(mediaIds: [String]) async {
+        guard let aid = selectedAlbumId, !mediaIds.isEmpty else { return }
+        do {
+            _ = try await container.api.removeAlbumItems(albumId: aid, mediaIds: mediaIds)
+            let idSet = Set(mediaIds)
+            items.removeAll { idSet.contains($0.id) }
+            selectedIds.subtract(idSet)
+            await loadAlbums()
+            showToast("Removed from album")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Memories & Places
+
+    public func loadMemories() async {
+        guard user != nil else { return }
+        let comps = Calendar.current.dateComponents([.year, .month, .day], from: Date())
+        guard let y = comps.year, let m = comps.month, let d = comps.day else { return }
+        if let resp = try? await container.api.getMemories(month: m, day: d, year: y) {
+            memories = resp.years
+        }
+    }
+
+    public func loadPlaces() async {
+        guard user != nil else { return }
+        placesLoading = true
+        defer { placesLoading = false }
+        if let fetched = try? await container.api.getPlacesMedia() {
+            placesItems = fetched
+        }
+    }
+
+    public func resolvedGeotaggedMedia() -> [GeotaggedMedia] {
+        var result: [GeotaggedMedia] = []
+        var seen = Set<String>()
+        for item in placesItems + items {
+            guard seen.insert(item.id).inserted else { continue }
+            let exif = item.isEncrypted ? (vault.getCachedMetadata(mediaId: item.id)?.exif ?? item.exif) : item.exif
+            if let lat = exif?.latitude, let lng = exif?.longitude, PlaceClusterer.isValidCoordinate(lat: lat, lng: lng) {
+                result.append(GeotaggedMedia(item: item, latitude: lat, longitude: lng))
+            }
+        }
+        return result
+    }
+
+    // MARK: - Uploads, Backup & Local Cleanup
+
+    public func enqueueLocalFiles(
+        urls: [URL],
+        encrypt: Bool,
+        uploadQuality: UploadQuality,
+        storageSaverTarget: StorageSaverTarget,
+        albumId: String?,
+        origin: String = UploadOrigin.manual
+    ) {
+        let tempCfg = BackupSettings(uploadQuality: uploadQuality, storageSaverTarget: storageSaverTarget)
+        var tasks: [UploadTaskEntity] = []
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            let isVideo = ["mp4", "mov", "m4v", "mkv", "webm", "avi"].contains(ext)
+            let mediaType = isVideo ? "video" : "photo"
+            let mime = isVideo ? (ext == "mov" ? "video/quicktime" : "video/mp4") : (ext == "png" ? "image/png" : "image/jpeg")
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+            tasks.append(UploadTaskEntity(
+                uriString: url.absoluteString,
+                displayName: url.lastPathComponent,
+                mimeType: mime,
+                mediaType: mediaType,
+                fileSize: max(1, size),
+                encrypt: encrypt,
+                compress: tempCfg.shouldCompress(mediaType: mediaType),
+                albumId: albumId?.isEmpty == true ? nil : albumId,
+                origin: origin,
+                isLocalCacheCopy: true
+            ))
+        }
+        if !tasks.isEmpty {
+            container.database.insertTasks(tasks)
+            container.backupCoordinator.triggerQueueProcessing(force: true)
+            showToast("Queued \(tasks.count) upload\(tasks.count == 1 ? "" : "s")")
+        }
+    }
+
+    public func loadDeviceFolders() async {
+        loadingFolders = true
+        defer { loadingFolders = false }
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined {
+            _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        }
+        let discovered = await Task.detached(priority: .userInitiated) {
+            DeviceMediaScanner.discoverFolders()
+        }.value
+        deviceFolders = discovered
+
+        // Default-enable Recents if user has never configured folders
+        if savedBackupFolders.isEmpty, let recents = discovered.first {
+            container.database.upsertBackupFolder(BackupFolderEntity(
+                bucketId: recents.bucketId,
+                displayName: recents.displayName,
+                relativePath: recents.relativePath,
+                enabled: true
+            ))
+        }
+        refreshLocalDbSnapshots()
+    }
+
+    public func requestPhotosPermissionAndEnableDefaultFolders() async {
+        container.appLockManager.suppressNextLockOnce()
+        _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        await loadDeviceFolders()
+        container.mediaScanner.startObserving()
+        _ = container.backupCoordinator.scanAndEnqueueAutoBackup(triggerUpload: true)
+    }
+
+    public func toggleBackupFolder(_ folder: DeviceMediaFolder, enabled: Bool) {
+        container.database.upsertBackupFolder(BackupFolderEntity(
+            bucketId: folder.bucketId,
+            displayName: folder.displayName,
+            relativePath: folder.relativePath,
+            enabled: enabled
+        ))
+        refreshLocalDbSnapshots()
+    }
+
+    public func triggerManualBackupScan() {
+        Task.detached(priority: .userInitiated) { [container] in
+            let added = container.backupCoordinator.scanAndEnqueueAutoBackup(triggerUpload: true)
+            await MainActor.run { [weak self] in
+                self?.showToast(added > 0 ? "Queued \(added) new item\(added == 1 ? "" : "s")" : "Everything is backed up")
+            }
+        }
+    }
+
+    public func scanLocalCleanup() async {
+        scanningLocalCleanup = true
+        localCleanupSummary = nil
+        defer { scanningLocalCleanup = false }
+        localCleanupScan = await Task.detached(priority: .userInitiated) { [container] in
+            container.localSpaceCleaner.scanReclaimable()
+        }.value
+    }
+
+    public func runLocalCleanup() async {
+        let targets = localCleanupScan.items
+        guard !targets.isEmpty else { return }
+        container.appLockManager.suppressNextLockOnce()
+        localCleanupProgress = LocalCleanupProgress(processed: 0, total: targets.count, freedBytes: 0)
+        let summary = await container.localSpaceCleaner.deleteItems(targets) { [weak self] prog in
+            Task { @MainActor [weak self] in
+                self?.localCleanupProgress = prog
+            }
+        }
+        localCleanupProgress = nil
+        localCleanupSummary = summary
+        await scanLocalCleanup()
+        showToast("Freed \(FormatUtils.formatBytes(summary.freedBytes))")
+    }
+
+    // MARK: - Profile, Appearance & Vault
+
+    public func syncProfilePreferences() async {
+        guard user != nil else { return }
+        if let updated = try? await container.api.updateProfile(
+            themePreference: settings.themeMode.rawValue,
+            accentColor: settings.accentColorHex,
+            gridDensity: settings.gridDensity.rawValue,
+            gridAspect: settings.gridAspect.rawValue,
+            gridSpacing: settings.gridSpacing.rawValue,
+            roundedGridCorners: settings.roundedGridCorners,
+            mapTheme: settings.mapTheme.rawValue
+        ) {
+            user = updated
+        }
+    }
+
+    public func toggleLightDarkTheme() {
+        let next: ThemeMode = (settings.themeMode == .dark) ? .light : .dark
+        settings.setThemeMode(next)
+        Task { await syncProfilePreferences() }
+    }
+
+    public func updateDisplayName(_ name: String) async {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        do {
+            user = try await container.api.updateProfile(displayName: clean)
+            showToast("Display name updated")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func updateEncryptByDefault(_ enabled: Bool) async {
+        do {
+            user = try await container.api.updateProfile(encryptByDefault: enabled)
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func updateAutoLockMinutes(_ minutes: Int) async {
+        do {
+            user = try await container.api.updateProfile(autoLockMinutes: minutes)
+            vault.updateAutoLockMinutes(minutes)
+            showToast("Vault auto-lock updated")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func uploadAvatar(jpegData: Data) async {
+        uploadingAvatar = true
+        defer { uploadingAvatar = false }
+        do {
+            user = try await container.api.uploadAvatar(bytes: jpegData)
+            showToast("Profile avatar updated")
+        } catch {
+            showToast("Avatar upload failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func deleteAvatar() async {
+        do {
+            user = try await container.api.deleteAvatar()
+            showToast("Profile avatar removed")
+        } catch {
+            showToast("Failed: \(error.localizedDescription)")
+        }
+    }
+
+    public func changePassword(current: String, newPassword: String) async -> String? {
+        do {
+            try await container.api.changePassword(currentPassword: current, newPassword: newPassword)
+            showToast("Password changed")
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    public func handleVaultAction() {
+        switch vault.status {
+        case .notSetup: showVaultSetup = true
+        case .locked: showVaultUnlock = true
+        case .unlocked:
+            vault.lockVault()
+            showToast("Vault locked")
+        case .loading: break
+        }
+    }
+
+    public func onVaultUnlocked() {
+        let resumed = container.database.resumeVaultPaused()
+        if resumed > 0 {
+            container.backupCoordinator.triggerQueueProcessing(force: true)
+        }
+        Task {
+            await loadMedia(reset: true)
+            await loadAlbums()
+        }
+    }
+
+    public func unlockAppLockSuccess() {
+        container.appLockManager.playUnlockChime()
+        isAppLocked = false
+        if settings.appLockSettings.linkVaultUnlock {
+            if vault.unlockFromAppLockLink() {
+                onVaultUnlocked()
+            }
+        }
+    }
+
+    // MARK: - Admin
+
+    public func loadAdminDashboard() async {
+        guard user?.isAdmin == true else { return }
+        adminLoading = true
+        defer { adminLoading = false }
+        async let ov = try? container.api.adminGetOverview()
+        async let us = try? container.api.adminListUsers()
+        async let st = try? container.api.adminGetStorage()
+        async let cfg = try? container.api.adminGetSettings()
+        adminOverview = await ov
+        if let list = await us { adminUsers = list }
+        adminStorage = await st
+        adminSettings = await cfg
+    }
+
+    public func adminRetryStorageSync() async {
+        do {
+            let queued = try await container.api.adminRetrySync()
+            showToast("Queued \(queued) sync job\(queued == 1 ? "" : "s")")
+            await loadAdminDashboard()
+        } catch {
+            showToast("Retry sync failed: \(error.localizedDescription)")
+        }
+    }
+
+    // MARK: - Helpers
+
+    public func refreshCacheStats() {
+        cacheStats = container.mediaCache.stats()
+    }
+
+    public func clearMediaCache() {
+        container.mediaCache.clearAll()
+        container.prefetcher.clearMemoryCaches()
+        refreshCacheStats()
+        showToast("Media cache cleared")
+    }
+
+    public func showToast(
+        _ message: String,
+        undoLabel: String? = nil,
+        durationMs: Int64 = 3400,
+        onUndo: (() -> Void)? = nil
+    ) {
+        toastSeq += 1
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        activeToast = ToastBannerState(
+            id: toastSeq,
+            message: message,
+            undoLabel: undoLabel,
+            durationMs: durationMs,
+            expiresAtMs: now + durationMs,
+            onUndo: onUndo
+        )
+    }
+
+    public func refreshLocalDbSnapshots() {
+        uploadQueue = container.database.getAllTasks()
+        pendingUploadCount = container.database.getPendingCount()
+        backedUpCount = container.database.getBackedUpCount()
+        savedBackupFolders = container.database.getAllBackupFolders()
+    }
+
+    private func refreshUserProfile() async {
+        if let me = try? await container.api.me() {
+            user = me
+        }
+    }
+
+    private func refreshMediaAndProfileAfterUpload() async {
+        await refreshUserProfile()
+        if section == .photos || section == .albums {
+            await loadMedia(reset: true)
+        }
+    }
+
+    private func replaceMediaItem(_ updated: MediaItem) {
+        if let idx = items.firstIndex(where: { $0.id == updated.id }) {
+            items[idx] = updated
+        }
+        if section == .favorites && !updated.isFavorite {
+            items.removeAll { $0.id == updated.id }
+        }
+    }
+
+    private func sortAlbums(_ list: [AlbumSummary]) -> [AlbumSummary] {
+        switch settings.albumSortMode {
+        case .recent:
+            return list.sorted { $0.updatedAt > $1.updatedAt }
+        case .nameAsc:
+            return list.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case .mostItems:
+            return list.sorted { $0.itemCount > $1.itemCount }
+        }
+    }
+
+    private func startConnectivityMonitoring() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let online = (path.status == .satisfied)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let wasOffline = !self.isOnline
+                self.isOnline = online
+                if online && (wasOffline || self.serverUnreachable) && self.user != nil {
+                    await self.retryConnection()
+                }
+            }
+        }
+        pathMonitor.start(queue: monitorQueue)
+    }
+}

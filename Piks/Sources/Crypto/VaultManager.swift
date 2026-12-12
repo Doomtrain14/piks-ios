@@ -188,6 +188,17 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     @MainActor
+    public func setBundle(_ bundle: VaultKeyBundle?) {
+        self.bundle = bundle
+    }
+
+    public func installUnlockedMasterKey(_ mk: Data, bundle: VaultKeyBundle) {
+        setRamKeys(mk, notifyMeta: false)
+        tryUnwrapLocalShareKeypair(mk: mk, currentBundle: bundle)
+        scheduleShareKeypairBackfillIfNeeded(mk: mk, currentBundle: bundle)
+    }
+
+    @MainActor
     public func commitUnlockedState() {
         self.status = .unlocked
         scheduleAutoLock()

@@ -117,7 +117,7 @@ public struct VaultSetupSheet: View {
     }
 }
 
-// MARK: - Vault Unlock Sheet
+// MARK: - Vault Unlock Modal Overlay (Android AlertDialog parity, bypasses UIKit .sheet conflicts)
 
 public struct VaultUnlockSheet: View {
     @Environment(\.piksColors) private var c
@@ -137,82 +137,110 @@ public struct VaultUnlockSheet: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    PiksCard {
-                        if canBioUnlock {
-                            PiksSecondaryButton(
-                                title: "Unlock with \(vm.container.appLockManager.biometryDisplayName())",
-                                icon: vm.container.appLockManager.biometryDisplayName() == "Face ID" ? "faceid" : "touchid"
-                            ) {
-                                vm.submitVaultBiometricUnlock()
-                            }
-                        }
+        ZStack {
+            Color.black.opacity(0.55)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    if !vm.vaultUnlockSubmitting {
+                        vm.cancelVaultUnlock()
+                    }
+                }
 
-                        Picker("Mode", selection: $useRecoveryKey) {
-                            Text("Passphrase").tag(false)
-                            Text("Recovery Key").tag(true)
-                        }
-                        .pickerStyle(.segmented)
-                        .disabled(vm.vaultUnlockSubmitting)
-
-                        Text("Your Master Key stays in memory only and auto-locks automatically.")
-                            .font(.piks(12.5))
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(c.warning)
+                    Text("Unlock Encryption Vault")
+                        .font(.piks(17, weight: .bold))
+                        .foregroundStyle(c.ink)
+                    Spacer()
+                    Button {
+                        vm.cancelVaultUnlock()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(c.muted)
+                            .frame(width: 28, height: 28)
+                            .background(c.surfaceSubtle)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
 
-                        if useRecoveryKey {
-                            PiksTextField("XXXX-XXXX-XXXX-...", text: $recoveryKey, leadingIcon: "key")
-                                .onSubmit {
-                                    if !recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty {
-                                        submit()
-                                    }
-                                }
-                        } else {
-                            PiksPasswordField("Vault passphrase", text: $passphrase) {
-                                if !passphrase.isEmpty {
-                                    submit()
-                                }
-                            }
-                            if canEnrollBio {
-                                Toggle(
-                                    "Enable \(vm.container.appLockManager.biometryDisplayName()) unlock next time",
-                                    isOn: $enableBiometricsAfter
-                                )
-                                .font(.piks(13))
-                                .tint(c.accent)
-                                .disabled(vm.vaultUnlockSubmitting)
+                if canBioUnlock {
+                    PiksSecondaryButton(
+                        title: "Unlock with \(vm.container.appLockManager.biometryDisplayName())",
+                        icon: vm.container.appLockManager.biometryDisplayName() == "Face ID" ? "faceid" : "touchid"
+                    ) {
+                        vm.submitVaultBiometricUnlock()
+                    }
+                }
+
+                Picker("Mode", selection: $useRecoveryKey) {
+                    Text("Passphrase").tag(false)
+                    Text("Recovery Key").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .disabled(vm.vaultUnlockSubmitting)
+
+                Text("Your Master Key stays in memory only and auto-locks automatically.")
+                    .font(.piks(12.5))
+                    .foregroundStyle(c.muted)
+
+                if useRecoveryKey {
+                    PiksTextField("XXXX-XXXX-XXXX-...", text: $recoveryKey, leadingIcon: "key")
+                        .onSubmit {
+                            if !recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty {
+                                submit()
                             }
                         }
-
-                        if let err = vm.vaultUnlockError {
-                            Text(err).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.danger)
-                        }
-
-                        PiksPrimaryButton(
-                            title: vm.vaultUnlockSubmitting ? "Deriving Key…" : "Unlock Vault",
-                            icon: "lock.open.fill",
-                            loading: vm.vaultUnlockSubmitting,
-                            disabled: useRecoveryKey ? recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty : passphrase.isEmpty
-                        ) {
+                } else {
+                    PiksPasswordField("Vault passphrase", text: $passphrase) {
+                        if !passphrase.isEmpty {
                             submit()
                         }
                     }
-                }
-                .padding(16)
-            }
-            .background(c.canvas)
-            .navigationTitle("Unlock Vault")
-            .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(vm.vaultUnlockSubmitting)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        vm.activeSheet = nil
+                    if canEnrollBio {
+                        Toggle(
+                            "Enable \(vm.container.appLockManager.biometryDisplayName()) unlock next time",
+                            isOn: $enableBiometricsAfter
+                        )
+                        .font(.piks(13))
+                        .tint(c.accent)
+                        .disabled(vm.vaultUnlockSubmitting)
                     }
-                    .disabled(vm.vaultUnlockSubmitting)
+                }
+
+                if let err = vm.vaultUnlockError {
+                    Text(err)
+                        .font(.piks(12.5, weight: .semibold))
+                        .foregroundStyle(c.danger)
+                }
+
+                HStack(spacing: 10) {
+                    PiksSecondaryButton(title: "Cancel") {
+                        vm.cancelVaultUnlock()
+                    }
+                    .frame(maxWidth: 110)
+
+                    PiksPrimaryButton(
+                        title: vm.vaultUnlockSubmitting ? (vm.vaultUnlockStage ?? "Deriving Key…") : "Unlock",
+                        icon: "lock.open.fill",
+                        loading: vm.vaultUnlockSubmitting,
+                        disabled: useRecoveryKey ? recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty : passphrase.isEmpty
+                    ) {
+                        submit()
+                    }
                 }
             }
+            .padding(18)
+            .background(c.surfaceRaised)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.borderStrong, lineWidth: 1))
+            .shadow(color: .black.opacity(0.35), radius: 20, y: 8)
+            .padding(.horizontal, 20)
+            .frame(maxWidth: 420)
         }
     }
 

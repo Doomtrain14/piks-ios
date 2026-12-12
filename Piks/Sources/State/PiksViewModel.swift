@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import Network
 import SwiftUI
+import UIKit
 import Photos
 import PiksCore
 
@@ -122,10 +123,14 @@ public final class PiksViewModel {
     public var sharedAlbums: [AlbumSummary] = []
     public var selectedIds: Set<String> = []
 
-    // Modals & Overlays (single unified sheet avoids iOS multi-.sheet presentation conflicts)
+    // Modals & Overlays (single unified sheet avoids iOS multi-.sheet presentation conflicts;
+    // Vault unlock uses a direct zIndex(90) modal overlay above Gallery/Lightbox/Drawer)
     public var activeSheet: ActiveAppSheet? = nil
+    public var showVaultUnlockOverlay = false
     public var vaultUnlockSubmitting = false
+    public var vaultUnlockStage: String? = nil
     public var vaultUnlockError: String? = nil
+    private var vaultUnlockGeneration: Int = 0
 
     public var lightboxIndex: Int? = nil
     public var customLightboxItems: [MediaItem]? = nil
@@ -147,14 +152,15 @@ public final class PiksViewModel {
         set { if newValue { activeSheet = .vaultSetup } else if showVaultSetup { activeSheet = nil } }
     }
     public var showVaultUnlock: Bool {
-        get { if case .vaultUnlock = activeSheet { return true }; return false }
+        get { showVaultUnlockOverlay }
         set {
             if newValue {
                 vaultUnlockError = nil
                 vaultUnlockSubmitting = false
-                activeSheet = .vaultUnlock
-            } else if showVaultUnlock {
-                activeSheet = nil
+                vaultUnlockStage = nil
+                showVaultUnlockOverlay = true
+            } else {
+                showVaultUnlockOverlay = false
             }
         }
     }
@@ -1449,6 +1455,14 @@ public final class PiksViewModel {
         }
     }
 
+    public func cancelVaultUnlock() {
+        vaultUnlockGeneration += 1
+        vaultUnlockSubmitting = false
+        vaultUnlockStage = nil
+        vaultUnlockError = nil
+        showVaultUnlockOverlay = false
+    }
+
     public func submitVaultUnlock(
         useRecoveryKey: Bool,
         passphrase: String,
@@ -1456,36 +1470,98 @@ public final class PiksViewModel {
         enableBiometricsAfter: Bool
     ) {
         guard !vaultUnlockSubmitting else { return }
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+
+        vaultUnlockGeneration += 1
+        let gen = vaultUnlockGeneration
         vaultUnlockSubmitting = true
         vaultUnlockError = nil
+        vaultUnlockStage = "Checking vault…"
         container.diagnostics.log("Vault", "Unlock requested (recovery=\(useRecoveryKey), section=\(section.rawValue))")
 
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                // Step 1: Derive KEK & unwrap MK completely off MainActor without triggering gallery redraws yet
-                if useRecoveryKey {
-                    try await self.vault.unlockWithRecoveryKey(recoveryKey, deferStatusBroadcast: true)
-                } else {
-                    try await self.vault.unlockWithPassphrase(passphrase, deferStatusBroadcast: true)
+        let deriveAndUnlock: (VaultKeyBundle) -> Void = { [weak self] bundle in
+            guard let self, self.vaultUnlockGeneration == gen else { return }
+            self.vaultUnlockStage = "Deriving key…"
+            let kp = bundle.kdfParams
+            self.container.diagnostics.log("Vault", "GCD Argon2id start (m=\(kp.memoryKiB)KiB, t=\(kp.timeCost), p=\(kp.parallelism))")
+
+            DispatchQueue.global(qos: .userInitiated).async {
+                let t0 = Date()
+                do {
+                    let mk: Data
+                    if useRecoveryKey {
+                        mk = try PiksCryptoEngine.unwrapMasterKeyWithRecovery(bundle: bundle, recoveryKeyText: recoveryKey)
+                    } else {
+                        mk = try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: bundle, passphrase: passphrase)
+                    }
+                    let ms = Int(Date().timeIntervalSince(t0) * 1000)
+                    self.vault.installUnlockedMasterKey(mk, bundle: bundle)
+                    DispatchQueue.main.async {
+                        guard self.vaultUnlockGeneration == gen else { return }
+                        self.container.diagnostics.log("Vault", "Unlocked in \(ms)ms from \(self.section.rawValue)")
+                        self.vaultUnlockSubmitting = false
+                        self.vaultUnlockStage = nil
+                        self.showVaultUnlockOverlay = false
+
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                            self.vault.commitUnlockedState()
+                            self.onVaultUnlocked(enableBiometrics: !useRecoveryKey && enableBiometricsAfter)
+                            self.showToast("Vault unlocked")
+                        }
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        guard self.vaultUnlockGeneration == gen else { return }
+                        self.vaultUnlockSubmitting = false
+                        self.vaultUnlockStage = nil
+                        self.vaultUnlockError = error.localizedDescription
+                        self.container.diagnostics.log("Vault", "Unlock failed: \(error.localizedDescription)")
+                    }
                 }
-                let enrollBio = !useRecoveryKey && enableBiometricsAfter
-
-                // Step 2: Dismiss sheet cleanly BEFORE flipping vault.status = .unlocked
-                self.vaultUnlockSubmitting = false
-                self.activeSheet = nil
-
-                // Step 3: Let the iOS sheet dismiss transition settle, then broadcast unlocked state
-                try? await Task.sleep(nanoseconds: 220_000_000)
-                self.vault.commitUnlockedState()
-                self.onVaultUnlocked(enableBiometrics: enrollBio)
-                self.showToast("Vault unlocked")
-            } catch {
-                self.vaultUnlockSubmitting = false
-                self.vaultUnlockError = error.localizedDescription
-                self.container.diagnostics.log("Vault", "Unlock failed: \(error.localizedDescription)")
             }
         }
+
+        if let cached = vault.bundle {
+            deriveAndUnlock(cached)
+            return
+        }
+
+        // Fetch bundle directly via URLSession callback (independent of Swift cooperative pool) with 12s timeout
+        vaultUnlockStage = "Fetching vault key…"
+        let root = container.api.baseUrl()
+        guard let url = URL(string: "\(root)/api/vault/key-bundle") else {
+            vaultUnlockSubmitting = false
+            vaultUnlockStage = nil
+            vaultUnlockError = "Server URL is not configured"
+            return
+        }
+        var req = URLRequest(url: url, timeoutInterval: 12)
+        req.httpMethod = "GET"
+        if let cookie = container.cookieStore.cookieHeader(for: url) {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
+        container.api.session.dataTask(with: req) { [weak self] data, response, error in
+            DispatchQueue.main.async {
+                guard let self, self.vaultUnlockGeneration == gen else { return }
+                if let error {
+                    self.vaultUnlockSubmitting = false
+                    self.vaultUnlockStage = nil
+                    self.vaultUnlockError = error.localizedDescription
+                    return
+                }
+                guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                      let data,
+                      let decoded = try? JSONDecoder().decode(VaultBundleResponse.self, from: data),
+                      let fetched = decoded.bundle else {
+                    self.vaultUnlockSubmitting = false
+                    self.vaultUnlockStage = nil
+                    self.vaultUnlockError = "Vault key bundle not available from server"
+                    return
+                }
+                self.vault.setBundle(fetched)
+                deriveAndUnlock(fetched)
+            }
+        }.resume()
     }
 
     public func submitVaultBiometricUnlock() {
@@ -1497,7 +1573,7 @@ public final class PiksViewModel {
             let ok = await self.vault.unlockFromBiometricVault()
             if ok {
                 self.container.appLockManager.playUnlockChime()
-                self.activeSheet = nil
+                self.showVaultUnlockOverlay = false
                 self.onVaultUnlocked()
                 self.showToast("Vault unlocked")
             } else {

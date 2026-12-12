@@ -18,25 +18,38 @@ def draw_rounded_blade(
     radii: tuple[float, float, float, float],
     color: tuple[int, int, int, int],
 ) -> None:
-    """Draw a rectangle with independent corner radii (tl, tr, br, bl)."""
+    """Draw a rectangle with independent corner radii (tl, tr, br, bl) and zero corner artifacts."""
     tl, tr, br, bl = radii
-    # Draw base boxes + corner circles for crisp 4x supersampled rendering
-    draw.rectangle([x0 + max(tl, bl), y0, x1 - max(tr, br), y1], fill=color)
-    draw.rectangle([x0, y0 + max(tl, tr), x1, y1 - max(bl, br)], fill=color)
-    # Fill inner gaps between different corner radii
-    draw.rectangle([x0 + tl, y0, x0 + max(tl, bl), y0 + max(tl, tr)], fill=color)
-    draw.rectangle([x1 - max(tr, br), y0, x1 - tr, y0 + max(tl, tr)], fill=color)
-    draw.rectangle([x0 + bl, y1 - max(bl, br), x0 + max(tl, bl), y1], fill=color)
-    draw.rectangle([x1 - max(tr, br), y1 - max(bl, br), x1 - br, y1], fill=color)
-
+    # Center horizontal & vertical bands plus each corner's exact inner quadrant
+    # 1. Start with a solid polygon covering the octagon formed by cutting off only the 4 corner squares
+    pts = [
+        (x0 + tl, y0),
+        (x1 - tr, y0),
+        (x1, y0 + tr),
+        (x1, y1 - br),
+        (x1 - br, y1),
+        (x0 + bl, y1),
+        (x0, y1 - bl),
+        (x0, y0 + tl),
+    ]
+    draw.polygon(pts, fill=color)
+    # 2. Fill the 4 exact quarter-circle arcs (plus 1px overlap into the polygon to avoid hairline seams)
     if tl > 0:
         draw.pieslice([x0, y0, x0 + 2 * tl, y0 + 2 * tl], 180, 270, fill=color)
+        draw.rectangle([x0 + tl, y0, x0 + tl + 1, y0 + tl], fill=color)
+        draw.rectangle([x0, y0 + tl, x0 + tl, y0 + tl + 1], fill=color)
     if tr > 0:
         draw.pieslice([x1 - 2 * tr, y0, x1, y0 + 2 * tr], 270, 360, fill=color)
+        draw.rectangle([x1 - tr - 1, y0, x1 - tr, y0 + tr], fill=color)
+        draw.rectangle([x1 - tr, y0 + tr, x1, y0 + tr + 1], fill=color)
     if br > 0:
         draw.pieslice([x1 - 2 * br, y1 - 2 * br, x1, y1], 0, 90, fill=color)
+        draw.rectangle([x1 - br - 1, y1 - br, x1 - br, y1], fill=color)
+        draw.rectangle([x1 - br, y1 - br - 1, x1, y1 - br], fill=color)
     if bl > 0:
         draw.pieslice([x0, y1 - 2 * bl, x0 + 2 * bl, y1], 90, 180, fill=color)
+        draw.rectangle([x0 + bl, y1 - bl, x0 + bl + 1, y1], fill=color)
+        draw.rectangle([x0, y1 - bl - 1, x0 + bl, y1 - bl], fill=color)
 
 
 def generate_icon(size: int = 1024) -> Image.Image:

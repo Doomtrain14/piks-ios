@@ -508,12 +508,10 @@ public struct PiksAppShell<Content: View>: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
 
-                    // Live Vault button with Auto-Lock countdown (closes drawer smoothly before opening sheet)
+                    // Live Vault button with Auto-Lock countdown
                     Button {
                         closeDrawer()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                            vm.handleVaultAction()
-                        }
+                        vm.handleVaultAction()
                     } label: {
                         HStack(spacing: 10) {
                             Image(systemName: vaultIconName)

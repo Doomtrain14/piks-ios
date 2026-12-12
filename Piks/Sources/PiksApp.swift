@@ -105,6 +105,13 @@ private struct PiksRootView: View {
                 .zIndex(80)
             }
 
+            // Vault Unlock centered modal overlay (above Gallery, Drawer, and Lightbox)
+            if vm.showVaultUnlockOverlay {
+                VaultUnlockSheet(vm: vm)
+                    .transition(.opacity)
+                    .zIndex(90)
+            }
+
             // App Lock Overlay (highest z-index)
             if !vm.booting && minSplashDone && vm.isAppLocked && vm.user != nil {
                 AppLockScreen(vm: vm)
@@ -118,6 +125,7 @@ private struct PiksRootView: View {
         .animation(.easeInOut(duration: 0.25), value: vm.booting || !minSplashDone)
         .animation(.easeInOut(duration: 0.2), value: vm.lightboxIndex != nil)
         .animation(.easeInOut(duration: 0.2), value: vm.activeToast?.id)
+        .animation(.easeInOut(duration: 0.18), value: vm.showVaultUnlockOverlay)
         .animation(.easeInOut(duration: 0.2), value: vm.isAppLocked)
         .task {
             // Give the 1.35s 3-stage logo morph animation a full clean moment to play (matching Android)

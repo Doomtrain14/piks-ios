@@ -85,9 +85,8 @@ public enum Piks1Format {
             withUnsafeBytes(of: csBE) { src in
                 for i in 0..<4 { ptr[6 + i] = src[i] }
             }
-            header.noncePrefix.withUnsafeBytes { np in
-                for i in 0..<noncePrefixSize { ptr[10 + i] = np[i] }
-            }
+            let npArr = Array(header.noncePrefix)
+            for i in 0..<noncePrefixSize { ptr[10 + i] = npArr[i] }
             let szBE = UInt64(header.plaintextSize).bigEndian
             withUnsafeBytes(of: szBE) { src in
                 for i in 0..<8 { ptr[18 + i] = src[i] }

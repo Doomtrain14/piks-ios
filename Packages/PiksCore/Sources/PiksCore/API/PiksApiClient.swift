@@ -431,33 +431,31 @@ public final class PiksApiClient: @unchecked Sendable {
 
     public func getDirectMediaUrl(mediaId: String) async -> String? {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        directUrlLock.lock()
-        if let cached = directUrlCache[mediaId], nowMs < cached.expiresAtMs - 60_000 {
-            directUrlLock.unlock()
+        if let cached = directUrlLock.withLock({ directUrlCache[mediaId] }),
+           nowMs < cached.expiresAtMs - 60_000 {
             return cached.url
         }
-        directUrlLock.unlock()
 
         do {
             let parsed: DirectMediaUrlResponse = try await requestJSON(
                 method: "GET",
                 path: "/api/media/\(encodeSegment(mediaId))/direct-url"
             )
-            directUrlLock.lock()
-            defer { directUrlLock.unlock() }
-            if let direct = parsed.url, !direct.isEmpty {
-                let expMs = parseIso8601Ms(parsed.expiresAt) ?? (nowMs + 12 * 60_000)
-                if directUrlCache.count > 128 { directUrlCache.removeAll() }
-                directUrlCache[mediaId] = CachedDirectUrl(url: direct, expiresAtMs: expMs)
-                return direct
-            } else {
-                directUrlCache[mediaId] = CachedDirectUrl(url: nil, expiresAtMs: nowMs + 90_000)
-                return nil
+            return directUrlLock.withLock {
+                if let direct = parsed.url, !direct.isEmpty {
+                    let expMs = parseIso8601Ms(parsed.expiresAt) ?? (nowMs + 12 * 60_000)
+                    if directUrlCache.count > 128 { directUrlCache.removeAll() }
+                    directUrlCache[mediaId] = CachedDirectUrl(url: direct, expiresAtMs: expMs)
+                    return direct
+                } else {
+                    directUrlCache[mediaId] = CachedDirectUrl(url: nil, expiresAtMs: nowMs + 90_000)
+                    return nil
+                }
             }
         } catch {
-            directUrlLock.lock()
-            directUrlCache[mediaId] = CachedDirectUrl(url: nil, expiresAtMs: nowMs + 90_000)
-            directUrlLock.unlock()
+            directUrlLock.withLock {
+                directUrlCache[mediaId] = CachedDirectUrl(url: nil, expiresAtMs: nowMs + 90_000)
+            }
             return nil
         }
     }

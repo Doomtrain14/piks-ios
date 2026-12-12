@@ -136,6 +136,97 @@ public final class MediaPrefetcher: @unchecked Sendable {
         return await task.value
     }
 
+    /// Loads an album cover thumbnail by media ID, fetching full `MediaItem` key metadata via
+    /// `GET /api/media/:id` when an encrypted cover is not yet cached locally.
+    public func loadAlbumCover(coverMediaId: String, isEncrypted: Bool, maxPixelSize: Int = 420) async -> UIImage? {
+        let ramCache = isEncrypted ? vaultThumbRamCache : thumbRamCache
+        if isEncrypted && !vault.isUnlocked() {
+            return nil
+        }
+        if let hit = ramCache.object(forKey: coverMediaId as NSString) {
+            return hit
+        }
+
+        let existing: Task<UIImage?, Never>? = inflightLock.withLock { inflightThumbs[coverMediaId] }
+        if let existing { return await existing.value }
+
+        let task = Task<UIImage?, Never>(priority: .userInitiated) { [weak self] in
+            guard let self else { return nil }
+            defer {
+                self.inflightLock.withLock { _ = self.inflightThumbs.removeValue(forKey: coverMediaId) }
+            }
+            await self.thumbConcurrency.wait()
+            defer { Task { await self.thumbConcurrency.signal() } }
+
+            if isEncrypted && !self.vault.isUnlocked() {
+                return nil
+            }
+
+            let key = PiksMediaCache.photoThumbKey(coverMediaId)
+            if let diskImg: UIImage = await self.runOnDecodeQueue({
+                if let diskBytes = self.cache.get(key: key, vault: isEncrypted) {
+                    return Self.decodeImage(from: diskBytes, maxPixelSize: maxPixelSize)
+                }
+                if isEncrypted, let ramThumb = self.vault.getCachedDecryptedThumb(mediaId: coverMediaId) {
+                    return Self.decodeImage(from: ramThumb, maxPixelSize: maxPixelSize)
+                }
+                return nil
+            }) {
+                if !isEncrypted || self.vault.isUnlocked() {
+                    ramCache.setObject(diskImg, forKey: coverMediaId as NSString)
+                }
+                return diskImg
+            }
+
+            do {
+                if !isEncrypted {
+                    let rawBytes = try await self.api.fetchBytes(url: self.api.mediaThumbUrl(mediaId: coverMediaId))
+                    guard !rawBytes.isEmpty else { return nil }
+                    let decoded: UIImage? = await self.runOnDecodeQueue {
+                        self.cache.putAsync(key: key, bytes: rawBytes, vault: false)
+                        return Self.decodeImage(from: rawBytes, maxPixelSize: maxPixelSize)
+                    }
+                    if let decoded {
+                        ramCache.setObject(decoded, forKey: coverMediaId as NSString)
+                    }
+                    return decoded
+                }
+
+                // Fetch full MediaItem so encryptedFileKeyB64 / sharedEncryptedFileKeyB64 are populated
+                let fullItem = try await self.api.getMedia(id: coverMediaId)
+                // Never download a full video blob just for an album cover thumbnail
+                if fullItem.isVideo && !fullItem.hasThumb {
+                    return nil
+                }
+                let url = fullItem.hasThumb
+                    ? self.api.mediaThumbUrl(mediaId: fullItem.id)
+                    : self.api.mediaBlobUrl(mediaId: fullItem.id)
+                let rawBytes = try await self.api.fetchBytes(url: url)
+                guard !rawBytes.isEmpty else { return nil }
+
+                let decoded: UIImage? = await self.runOnDecodeQueue {
+                    guard var fek = self.vault.unwrapItemFileKey(fullItem) else { return nil }
+                    defer { fek.zeroOut() }
+                    guard let plainBytes = try? PiksCryptoEngine.decryptBufferPiks1(ciphertext: rawBytes, fileKey: fek) else {
+                        return nil
+                    }
+                    self.vault.putCachedDecryptedThumb(mediaId: coverMediaId, bytes: plainBytes)
+                    self.cache.putAsync(key: key, bytes: plainBytes, vault: true)
+                    return Self.decodeImage(from: plainBytes, maxPixelSize: maxPixelSize)
+                }
+                if let decoded, self.vault.isUnlocked() {
+                    ramCache.setObject(decoded, forKey: coverMediaId as NSString)
+                }
+                return decoded
+            } catch {
+                return nil
+            }
+        }
+
+        inflightLock.withLock { inflightThumbs[coverMediaId] = task }
+        return await task.value
+    }
+
     public func loadFullImage(for item: MediaItem, maxPixelSize: Int = 2400) async -> UIImage? {
         guard !item.isVideo else { return await loadThumbnail(for: item, maxPixelSize: 800) }
         let ramCache = item.isEncrypted ? vaultFullRamCache : fullRamCache

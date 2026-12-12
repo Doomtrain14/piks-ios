@@ -31,7 +31,7 @@ public final class AppLockManager: @unchecked Sendable {
     }
 
     public func setPin(_ pin: String) throws {
-        guard (4...6).contains(pin.count), pin.allSatisfy(\.isNumber) else {
+        guard PinHasher.isValidPin(pin) else {
             throw NSError(domain: "AppLockManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "PIN must be 4 to 6 digits"])
         }
         keychain.putString(PinHasher.hashPin(pin), forKey: Self.keyPinHash)

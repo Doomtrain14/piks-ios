@@ -20,9 +20,14 @@ public struct InitialSetupWizardScreen: View {
     @State private var storageSaverTarget: StorageSaverTarget = .imagesOnly
     @State private var appLockEnabled = false
     @State private var appLockPin = ""
+    @State private var confirmAppLockPin = ""
     @State private var biometricEnabled = false
     @State private var linkVaultUnlock = false
     @State private var biometricVaultUnlock = false
+
+    private var hasActiveAppLock: Bool {
+        vm.settings.appLockSettings.enabled && vm.container.appLockManager.hasPin()
+    }
 
     private let stepTitles = ["Encryption Vault", "Auto Backup", "Upload Quality", "App Lock"]
 
@@ -85,7 +90,7 @@ public struct InitialSetupWizardScreen: View {
                     PiksPrimaryButton(
                         title: "Finish Setup",
                         icon: "checkmark.circle.fill",
-                        disabled: appLockEnabled && !(4...6).contains(appLockPin.count)
+                        disabled: !hasActiveAppLock && appLockEnabled && (!PinHasher.isValidPin(appLockPin) || appLockPin != confirmAppLockPin)
                     ) {
                         Task {
                             await vm.completeInitialSetup(InitialSetupConfig(
@@ -96,8 +101,8 @@ public struct InitialSetupWizardScreen: View {
                                 encryptAutoBackup: encryptAutoBackup,
                                 uploadQuality: uploadQuality,
                                 storageSaverTarget: storageSaverTarget,
-                                appLockEnabled: appLockEnabled,
-                                appLockPin: appLockEnabled ? appLockPin : nil,
+                                appLockEnabled: hasActiveAppLock ? true : appLockEnabled,
+                                appLockPin: (!hasActiveAppLock && appLockEnabled) ? appLockPin : nil,
                                 biometricEnabled: biometricEnabled,
                                 linkVaultUnlock: linkVaultUnlock,
                                 biometricVaultUnlock: biometricVaultUnlock
@@ -111,6 +116,12 @@ public struct InitialSetupWizardScreen: View {
             .overlay(alignment: .top) { Rectangle().fill(c.border).frame(height: 1) }
         }
         .background(c.canvas.ignoresSafeArea())
+        .onAppear {
+            if hasActiveAppLock {
+                biometricEnabled = vm.settings.appLockSettings.biometricEnabled
+                linkVaultUnlock = vm.settings.appLockSettings.linkVaultUnlock
+            }
+        }
     }
 
     private var vaultStep: some View {
@@ -202,12 +213,10 @@ public struct InitialSetupWizardScreen: View {
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
 
-            Toggle("Enable App Lock", isOn: $appLockEnabled)
-                .font(.piks(14, weight: .semibold))
-                .tint(c.accent)
-
-            if appLockEnabled {
-                PiksTextField("Choose 4–6 digit PIN", text: $appLockPin, keyboard: .numberPad, leadingIcon: "lock")
+            if hasActiveAppLock {
+                Text("App Lock is already enabled with a saved PIN. To change or disable your PIN, go to Settings → App Lock.")
+                    .font(.piks(12.5))
+                    .foregroundStyle(c.muted)
                 if vm.container.appLockManager.canUseBiometrics() {
                     Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)
                         .font(.piks(13.5)).tint(c.accent)
@@ -215,6 +224,28 @@ public struct InitialSetupWizardScreen: View {
                 if vm.vault.isUnlocked() {
                     Toggle("Also unlock Vault on App Lock unlock", isOn: $linkVaultUnlock)
                         .font(.piks(13.5)).tint(c.accent)
+                }
+            } else {
+                Toggle("Enable App Lock", isOn: $appLockEnabled)
+                    .font(.piks(14, weight: .semibold))
+                    .tint(c.accent)
+
+                if appLockEnabled {
+                    PiksPinField("Choose 4–6 digit PIN", text: $appLockPin)
+                    PiksPinField("Confirm PIN", text: $confirmAppLockPin)
+                    if !confirmAppLockPin.isEmpty && appLockPin != confirmAppLockPin {
+                        Text("PINs do not match")
+                            .font(.piks(12))
+                            .foregroundStyle(c.danger)
+                    }
+                    if vm.container.appLockManager.canUseBiometrics() {
+                        Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)
+                            .font(.piks(13.5)).tint(c.accent)
+                    }
+                    if vm.vault.isUnlocked() {
+                        Toggle("Also unlock Vault on App Lock unlock", isOn: $linkVaultUnlock)
+                            .font(.piks(13.5)).tint(c.accent)
+                    }
                 }
             }
 

@@ -172,8 +172,7 @@ public struct UploadQueueSheet: View {
                     .foregroundStyle(c.accent)
                 Spacer()
                 Button("Discard") {
-                    for u in vm.pendingSharedFileURLs { try? FileManager.default.removeItem(at: u) }
-                    vm.pendingSharedFileURLs = []
+                    vm.discardIncomingSharedFiles()
                 }
                 .font(.piks(12.5, weight: .semibold))
                 .foregroundStyle(c.danger)
@@ -236,7 +235,7 @@ public struct UploadQueueSheet: View {
                         .font(.piks(13, weight: .semibold))
                         .foregroundStyle(c.ink)
                         .lineLimit(1)
-                    Text("\(statusText(task)) · \(FormatUtils.formatBytes(task.fileSize))\(task.encrypt ? " · E2EE" : "")\(task.compress ? " · Saver" : "")")
+                    Text("\(statusText(task))\(task.fileSize > 0 ? " · \(FormatUtils.formatBytes(task.fileSize))" : "")\(task.encrypt ? " · E2EE" : "")\(task.compress ? " · Saver" : "")")
                         .font(.piks(11.5))
                         .foregroundStyle(statusColor(task))
                 }

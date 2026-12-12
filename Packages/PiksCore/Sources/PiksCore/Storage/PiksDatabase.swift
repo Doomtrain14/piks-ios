@@ -353,6 +353,34 @@ public final class PiksDatabase: @unchecked Sendable {
         return false
     }
 
+    /// Returns canonical local file paths referenced by any non-finished task in `upload_queue`
+    /// so shared-inbox scanning and discard actions never double-enqueue or delete queued files.
+    public func getTrackedLocalFilePaths() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "SELECT uriString FROM upload_queue WHERE status NOT IN ('DONE','DUPLICATE','CANCELLED');"
+        var stmt: OpaquePointer?
+        var paths = Set<String>()
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let raw = colText(stmt!, 0), !raw.isEmpty else { continue }
+                let fileURL: URL?
+                if let parsed = URL(string: raw), parsed.isFileURL {
+                    fileURL = parsed
+                } else if raw.hasPrefix("/") {
+                    fileURL = URL(fileURLWithPath: raw)
+                } else {
+                    fileURL = nil
+                }
+                if let fileURL {
+                    paths.insert(fileURL.resolvingSymlinksInPath().standardizedFileURL.path)
+                }
+            }
+        }
+        return paths
+    }
+
     @discardableResult
     public func insertTask(_ task: UploadTaskEntity) -> Int64 {
         lock.lock()

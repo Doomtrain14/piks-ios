@@ -135,7 +135,6 @@ public final class DeviceMediaScanner: NSObject, PHPhotoLibraryChangeObserver, @
                 let filename = primary?.originalFilename ?? (asset.mediaType == .video ? "video.mp4" : "photo.jpg")
                 let mime = primary.flatMap { UTType($0.uniformTypeIdentifier)?.preferredMIMEType }
                     ?? (asset.mediaType == .video ? "video/mp4" : "image/jpeg")
-                let size = (primary?.value(forKey: "fileSize") as? Int64) ?? 1024
                 let modSec = Int64((asset.modificationDate ?? asset.creationDate ?? Date()).timeIntervalSince1970)
 
                 results.append(ScannedDeviceAsset(
@@ -143,7 +142,7 @@ public final class DeviceMediaScanner: NSObject, PHPhotoLibraryChangeObserver, @
                     displayName: filename,
                     mimeType: mime,
                     mediaType: asset.mediaType == .video ? "video" : "photo",
-                    fileSize: max(1, size),
+                    fileSize: 0,
                     dateModifiedSec: modSec
                 ))
             }

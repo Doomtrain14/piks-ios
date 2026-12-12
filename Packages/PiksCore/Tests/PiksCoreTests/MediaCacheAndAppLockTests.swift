@@ -32,6 +32,42 @@ final class MediaCacheAndAppLockTests: XCTestCase {
         XCTAssertFalse(PinHasher.verifyPin("2580", storedRecord: "malformed"))
     }
 
+    func testPinSanitizationAndValidationRejectsNonDigitsAndNonAscii() {
+        XCTAssertEqual(PinHasher.sanitizePinInput("12a3-4b5678"), "123456")
+        XCTAssertEqual(PinHasher.sanitizePinInput("١٢٣٤"), "")
+        XCTAssertTrue(PinHasher.isValidPin("2580"))
+        XCTAssertTrue(PinHasher.isValidPin("123456"))
+        XCTAssertFalse(PinHasher.isValidPin("123"))
+        XCTAssertFalse(PinHasher.isValidPin("1234567"))
+        XCTAssertFalse(PinHasher.isValidPin("12a4"))
+        XCTAssertFalse(PinHasher.isValidPin("١٢٣٤"))
+    }
+
+    func testTrackedLocalFilePathsExcludesFinishedTasks() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("piks_tracked_test_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let queuedFile = dir.appendingPathComponent("queued.jpg")
+        let failedFile = dir.appendingPathComponent("failed.jpg")
+        let doneFile = dir.appendingPathComponent("done.jpg")
+        for f in [queuedFile, failedFile, doneFile] {
+            try Data([1, 2, 3]).write(to: f)
+        }
+
+        let db = try PiksDatabase(dbURL: dir.appendingPathComponent("db.sqlite"))
+        db.insertTasks([
+            UploadTaskEntity(uriString: queuedFile.absoluteString, displayName: "queued.jpg", mimeType: "image/jpeg", mediaType: "photo", fileSize: 3, status: UploadTaskStatus.queued),
+            UploadTaskEntity(uriString: failedFile.absoluteString, displayName: "failed.jpg", mimeType: "image/jpeg", mediaType: "photo", fileSize: 3, status: UploadTaskStatus.failed),
+            UploadTaskEntity(uriString: doneFile.absoluteString, displayName: "done.jpg", mimeType: "image/jpeg", mediaType: "photo", fileSize: 3, status: UploadTaskStatus.done),
+        ])
+
+        let tracked = db.getTrackedLocalFilePaths()
+        XCTAssertTrue(tracked.contains(queuedFile.resolvingSymlinksInPath().standardizedFileURL.path))
+        XCTAssertTrue(tracked.contains(failedFile.resolvingSymlinksInPath().standardizedFileURL.path))
+        XCTAssertFalse(tracked.contains(doneFile.resolvingSymlinksInPath().standardizedFileURL.path))
+    }
+
     func testDatabaseQueueOrderingAndCrud() throws {
         let dbURL = FileManager.default.temporaryDirectory.appendingPathComponent("piks_db_test_\(UUID().uuidString).sqlite")
         defer { try? FileManager.default.removeItem(at: dbURL) }

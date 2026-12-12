@@ -115,4 +115,51 @@ final class StorageSaverAndPlacesTests: XCTestCase {
             XCTAssertFalse(FormatUtils.formatDayHeader(day).isEmpty)
         }
     }
+
+    func testLocalCleanupPolicyRejectsEditedOrSizeChangedAssets() {
+        // Exact unmodified match is safe to delete
+        XCTAssertTrue(LocalCleanupPolicy.isSafeToDelete(
+            recordedFileSize: 4_000_000,
+            recordedDateModifiedSec: 1_700_000_000,
+            backedUpAtMs: 1_700_000_100_000,
+            currentFileSize: 4_000_000,
+            currentDateModifiedSec: 1_700_000_000
+        ))
+
+        // Modified timestamp changed after backup -> reject
+        XCTAssertFalse(LocalCleanupPolicy.isSafeToDelete(
+            recordedFileSize: 4_000_000,
+            recordedDateModifiedSec: 1_700_000_000,
+            backedUpAtMs: 1_700_000_100_000,
+            currentFileSize: 4_000_000,
+            currentDateModifiedSec: 1_700_000_500
+        ))
+
+        // File size changed in-place -> reject
+        XCTAssertFalse(LocalCleanupPolicy.isSafeToDelete(
+            recordedFileSize: 4_000_000,
+            recordedDateModifiedSec: 1_700_000_000,
+            backedUpAtMs: 1_700_000_100_000,
+            currentFileSize: 4_250_000,
+            currentDateModifiedSec: 1_700_000_000
+        ))
+
+        // Missing modification date when backup recorded one -> reject
+        XCTAssertFalse(LocalCleanupPolicy.isSafeToDelete(
+            recordedFileSize: 4_000_000,
+            recordedDateModifiedSec: 1_700_000_000,
+            backedUpAtMs: 1_700_000_100_000,
+            currentFileSize: 4_000_000,
+            currentDateModifiedSec: nil
+        ))
+
+        // Legacy row (dateModifiedSec == 0) edited after backedUpAtMs -> reject
+        XCTAssertFalse(LocalCleanupPolicy.isSafeToDelete(
+            recordedFileSize: 4_000_000,
+            recordedDateModifiedSec: 0,
+            backedUpAtMs: 1_700_000_100_000,
+            currentFileSize: 4_000_000,
+            currentDateModifiedSec: 1_700_000_500
+        ))
+    }
 }

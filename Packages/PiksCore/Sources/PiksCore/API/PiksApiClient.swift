@@ -577,6 +577,107 @@ public final class PiksApiClient: @unchecked Sendable {
         )
     }
 
+    /// Streams media directly to `destinationURL` on disk without buffering the file in RAM.
+    /// Uses direct presigned URL when available (without leaking session cookies) and falls back
+    /// to the authenticated Piks server URL on failure.
+    public func downloadFileWithProgressDirect(
+        mediaId: String,
+        fallbackUrl: String,
+        destinationURL: URL,
+        expectedTotalBytes: Int64 = -1,
+        onProgress: @escaping @Sendable (_ bytesRead: Int64, _ totalBytes: Int64) -> Void
+    ) async throws {
+        if let direct = await getDirectMediaUrl(mediaId: mediaId) {
+            do {
+                try await executeDownloadToFile(
+                    client: directSession,
+                    attachAuthCookies: false,
+                    url: direct,
+                    destinationURL: destinationURL,
+                    expectedTotalBytes: expectedTotalBytes,
+                    onProgress: onProgress
+                )
+                return
+            } catch {
+                invalidateDirectMediaUrl(mediaId: mediaId)
+                try? FileManager.default.removeItem(at: destinationURL)
+            }
+        }
+        try await executeDownloadToFile(
+            client: session,
+            attachAuthCookies: true,
+            url: fallbackUrl,
+            destinationURL: destinationURL,
+            expectedTotalBytes: expectedTotalBytes,
+            onProgress: onProgress
+        )
+    }
+
+    public func downloadFileWithProgress(
+        url: String,
+        destinationURL: URL,
+        expectedTotalBytes: Int64 = -1,
+        onProgress: @escaping @Sendable (_ bytesRead: Int64, _ totalBytes: Int64) -> Void
+    ) async throws {
+        try await executeDownloadToFile(
+            client: session,
+            attachAuthCookies: true,
+            url: url,
+            destinationURL: destinationURL,
+            expectedTotalBytes: expectedTotalBytes,
+            onProgress: onProgress
+        )
+    }
+
+    private func executeDownloadToFile(
+        client: URLSession,
+        attachAuthCookies: Bool,
+        url: String,
+        destinationURL: URL,
+        expectedTotalBytes: Int64,
+        onProgress: @escaping @Sendable (_ bytesRead: Int64, _ totalBytes: Int64) -> Void
+    ) async throws {
+        guard let u = URL(string: url) else {
+            throw ApiException(status: 0, message: "Invalid download URL")
+        }
+        var req = URLRequest(url: u)
+        req.httpMethod = "GET"
+        if attachAuthCookies { attachCookies(to: &req) }
+
+        let delegate = StreamingDownloadProgressDelegate(
+            expectedTotalBytes: expectedTotalBytes,
+            onProgress: onProgress
+        )
+        let (tempURL, response) = try await client.download(for: req, delegate: delegate)
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw ApiException(status: 0, message: "Invalid HTTP response")
+        }
+        if attachAuthCookies { cookieStore.saveFromResponse(http, url: u) }
+        guard (200...299).contains(http.statusCode) else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw ApiException(status: http.statusCode, message: "HTTP \(http.statusCode) downloading media")
+        }
+
+        let fm = FileManager.default
+        try fm.createDirectory(at: destinationURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destinationURL.path) {
+            try fm.removeItem(at: destinationURL)
+        }
+        do {
+            try fm.moveItem(at: tempURL, to: destinationURL)
+        } catch {
+            try? fm.removeItem(at: tempURL)
+            try? fm.removeItem(at: destinationURL)
+            throw error
+        }
+
+        let finalSize = (try? fm.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64)
+            ?? (http.expectedContentLength > 0 ? http.expectedContentLength : max(0, expectedTotalBytes))
+        let total = http.expectedContentLength > 0 ? http.expectedContentLength : (finalSize > 0 ? finalSize : expectedTotalBytes)
+        onProgress(finalSize, total > 0 ? total : finalSize)
+    }
+
     private func executeBytesWithProgress(
         client: URLSession,
         attachAuthCookies: Bool,
@@ -1089,5 +1190,37 @@ public final class PiksApiClient: @unchecked Sendable {
         f2.formatOptions = [.withInternetDateTime]
         if let d = f2.date(from: raw) { return Int64(d.timeIntervalSince1970 * 1000) }
         return nil
+    }
+}
+
+private final class StreamingDownloadProgressDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
+    private let expectedTotalBytes: Int64
+    private let onProgress: @Sendable (_ bytesRead: Int64, _ totalBytes: Int64) -> Void
+
+    init(
+        expectedTotalBytes: Int64,
+        onProgress: @escaping @Sendable (_ bytesRead: Int64, _ totalBytes: Int64) -> Void
+    ) {
+        self.expectedTotalBytes = expectedTotalBytes
+        self.onProgress = onProgress
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didWriteData bytesWritten: Int64,
+        totalBytesWritten: Int64,
+        totalBytesExpectedToWrite: Int64
+    ) {
+        let total = totalBytesExpectedToWrite > 0 ? totalBytesExpectedToWrite : expectedTotalBytes
+        onProgress(totalBytesWritten, total)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        downloadTask: URLSessionDownloadTask,
+        didFinishDownloadingTo location: URL
+    ) {
+        // Handled by URLSession.download(for:delegate:) async return value.
     }
 }

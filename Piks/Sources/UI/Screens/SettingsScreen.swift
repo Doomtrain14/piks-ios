@@ -17,8 +17,15 @@ public struct SettingsScreen: View {
     @State private var newPw = ""
     @State private var pwError: String? = nil
 
-    // App Lock PIN setup sheet
-    @State private var showPinSetup = false
+    // App Lock PIN sheet (setup, change with current PIN check, or disable with current PIN check)
+    private enum PinSheetMode: Identifiable {
+        case setup
+        case change
+        case disableVerify
+        var id: Self { self }
+    }
+    @State private var pinSheetMode: PinSheetMode? = nil
+    @State private var currentPin = ""
     @State private var newPin = ""
     @State private var confirmPin = ""
     @State private var pinError: String? = nil
@@ -51,7 +58,7 @@ public struct SettingsScreen: View {
             vm.refreshCacheStats()
         }
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
-        .sheet(isPresented: $showPinSetup) { pinSetupSheet }
+        .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
         .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
         .alert("Sign Out?", isPresented: $showSignOutConfirm) {
             Button("Cancel", role: .cancel) {}
@@ -413,13 +420,11 @@ public struct SettingsScreen: View {
             Toggle("Require PIN to open Piks", isOn: Binding(
                 get: { lockCfg.enabled },
                 set: { enable in
+                    currentPin = ""; newPin = ""; confirmPin = ""; pinError = nil
                     if enable {
-                        if vm.container.appLockManager.hasPin() {
-                            vm.settings.updateAppLockSettings { $0.enabled = true }
-                        } else {
-                            newPin = ""; confirmPin = ""; pinError = nil
-                            showPinSetup = true
-                        }
+                        pinSheetMode = .setup
+                    } else if vm.container.appLockManager.hasPin() {
+                        pinSheetMode = .disableVerify
                     } else {
                         vm.settings.updateAppLockSettings {
                             $0.enabled = false
@@ -435,8 +440,8 @@ public struct SettingsScreen: View {
             if lockCfg.enabled {
                 HStack(spacing: 8) {
                     PiksSecondaryButton(title: "Change PIN", icon: "number.square") {
-                        newPin = ""; confirmPin = ""; pinError = nil
-                        showPinSetup = true
+                        currentPin = ""; newPin = ""; confirmPin = ""; pinError = nil
+                        pinSheetMode = vm.container.appLockManager.hasPin() ? .change : .setup
                     }
                     PiksSecondaryButton(title: "Lock Now", icon: "lock.fill") {
                         vm.lockAppNow()
@@ -573,22 +578,83 @@ public struct SettingsScreen: View {
         }
     }
 
-    private var pinSetupSheet: some View {
-        NavigationStack {
+    private func pinActionSheet(mode: PinSheetMode) -> some View {
+        let title: String = switch mode {
+        case .setup: "Set App Lock PIN"
+        case .change: "Change App Lock PIN"
+        case .disableVerify: "Disable App Lock"
+        }
+        let subtitle: String = switch mode {
+        case .setup: "Set a 4–6 digit PIN to lock Piks."
+        case .change: "Verify your current PIN before setting a new 4–6 digit PIN."
+        case .disableVerify: "Enter your current PIN to disable App Lock."
+        }
+        let actionTitle: String = switch mode {
+        case .setup: "Enable Lock"
+        case .change: "Save PIN"
+        case .disableVerify: "Disable Lock"
+        }
+        let canSubmit: Bool = switch mode {
+        case .setup:
+            PinHasher.isValidPin(newPin) && newPin == confirmPin
+        case .change:
+            PinHasher.isValidPin(currentPin) && PinHasher.isValidPin(newPin) && newPin == confirmPin
+        case .disableVerify:
+            PinHasher.isValidPin(currentPin)
+        }
+
+        return NavigationStack {
             VStack(spacing: 14) {
                 PiksCard {
-                    Text("Set a 4–6 digit PIN to lock Piks.").font(.piks(13)).foregroundStyle(c.muted)
-                    PiksTextField("New PIN (4–6 digits)", text: $newPin, keyboard: .numberPad, leadingIcon: "lock")
-                    PiksTextField("Confirm PIN", text: $confirmPin, keyboard: .numberPad, leadingIcon: "lock")
+                    Text(subtitle).font(.piks(13)).foregroundStyle(c.muted)
+                    if mode == .change || mode == .disableVerify {
+                        PiksPinField("Current PIN", text: $currentPin)
+                            .onChange(of: currentPin) { _, _ in pinError = nil }
+                    }
+                    if mode == .setup || mode == .change {
+                        PiksPinField("New PIN (4–6 digits)", text: $newPin)
+                            .onChange(of: newPin) { _, _ in pinError = nil }
+                        PiksPinField("Confirm PIN", text: $confirmPin)
+                            .onChange(of: confirmPin) { _, _ in pinError = nil }
+                    }
                     if let pinError {
                         Text(pinError).font(.piks(12.5)).foregroundStyle(c.danger)
                     }
-                    PiksPrimaryButton(title: "Save PIN", disabled: !(4...6).contains(newPin.count) || newPin != confirmPin) {
+                    PiksPrimaryButton(
+                        title: actionTitle,
+                        danger: mode == .disableVerify,
+                        disabled: !canSubmit
+                    ) {
+                        if mode == .change || mode == .disableVerify {
+                            guard vm.container.appLockManager.verifyPin(currentPin) else {
+                                pinError = "Current PIN is incorrect"
+                                return
+                            }
+                        }
+                        if mode == .disableVerify {
+                            vm.settings.updateAppLockSettings {
+                                $0.enabled = false
+                                $0.linkVaultUnlock = false
+                            }
+                            vm.vault.disableAppLockVaultLink()
+                            vm.container.appLockManager.clearPin()
+                            vm.showToast("App Lock disabled")
+                            pinSheetMode = nil
+                            return
+                        }
+                        guard PinHasher.isValidPin(newPin) else {
+                            pinError = "PIN must be 4 to 6 digits"
+                            return
+                        }
+                        guard newPin == confirmPin else {
+                            pinError = "PINs do not match"
+                            return
+                        }
                         do {
                             try vm.container.appLockManager.setPin(newPin)
                             vm.settings.updateAppLockSettings { $0.enabled = true }
-                            vm.showToast("App Lock PIN saved")
-                            showPinSetup = false
+                            vm.showToast(mode == .change ? "App Lock PIN updated" : "App Lock PIN saved")
+                            pinSheetMode = nil
                         } catch {
                             pinError = error.localizedDescription
                         }
@@ -598,10 +664,12 @@ public struct SettingsScreen: View {
             }
             .padding(16)
             .background(c.canvas)
-            .navigationTitle("App Lock PIN")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showPinSetup = false } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { pinSheetMode = nil }
+                }
             }
         }
     }

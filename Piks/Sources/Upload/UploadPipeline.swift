@@ -96,7 +96,7 @@ public final class UploadPipeline: @unchecked Sendable {
                     contentHash: contentHash,
                     errorMessage: "Already in library"
                 )
-                recordBackedUp(task: task, contentHash: contentHash, serverMediaId: dup.id)
+                recordBackedUp(task: task, contentHash: contentHash, serverMediaId: dup.id, actualSize: actualSize)
                 cleanupCacheCopy(task)
                 return .duplicate(existingId: dup.id)
             }
@@ -194,7 +194,7 @@ public final class UploadPipeline: @unchecked Sendable {
                 originalSizeBytes: actualSize,
                 uploadedSizeBytes: uploadSize
             ))
-            recordBackedUp(task: task, contentHash: contentHash, serverMediaId: mediaId)
+            recordBackedUp(task: task, contentHash: contentHash, serverMediaId: mediaId, actualSize: actualSize)
             cleanupCacheCopy(task)
             onProgress(100, "Uploaded")
             return .uploaded(mediaId: mediaId)
@@ -439,14 +439,16 @@ public final class UploadPipeline: @unchecked Sendable {
         return nil
     }
 
-    private func recordBackedUp(task: UploadTaskEntity, contentHash: String, serverMediaId: String) {
+    private func recordBackedUp(task: UploadTaskEntity, contentHash: String, serverMediaId: String, actualSize: Int64) {
         guard let assetId = task.assetLocalId, !assetId.isEmpty else { return }
+        let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetId], options: nil).firstObject
+        let modSec = (asset?.modificationDate ?? asset?.creationDate).map { Int64($0.timeIntervalSince1970) } ?? task.dateModifiedSec
         db.upsertBackedUp(BackedUpMediaEntity(
             assetLocalId: assetId,
             contentHash: contentHash,
             serverMediaId: serverMediaId,
-            fileSize: task.fileSize,
-            dateModifiedSec: task.dateModifiedSec
+            fileSize: actualSize > 0 ? actualSize : task.fileSize,
+            dateModifiedSec: modSec
         ))
     }
 

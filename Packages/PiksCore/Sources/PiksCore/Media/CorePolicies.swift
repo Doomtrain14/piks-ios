@@ -76,6 +76,33 @@ public enum StorageSaverPolicy {
     }
 }
 
+// MARK: - Local Space Cleanup Safety Policy
+
+public enum LocalCleanupPolicy {
+    /// Returns true only when a local PhotoKit asset is verified unmodified since its recorded backup.
+    /// Prevents deleting locally edited photos or videos that have not been re-backed-up.
+    public static func isSafeToDelete(
+        recordedFileSize: Int64,
+        recordedDateModifiedSec: Int64,
+        backedUpAtMs: Int64,
+        currentFileSize: Int64?,
+        currentDateModifiedSec: Int64?
+    ) -> Bool {
+        if recordedDateModifiedSec > 0 {
+            guard let curMod = currentDateModifiedSec, curMod > 0 else { return false }
+            if curMod != recordedDateModifiedSec { return false }
+        }
+        if backedUpAtMs > 0, let curMod = currentDateModifiedSec, curMod > 0 {
+            let backedUpSec = backedUpAtMs / 1000
+            if curMod > backedUpSec + 1 { return false }
+        }
+        if recordedFileSize > 0, let curSize = currentFileSize, curSize > 0 {
+            if curSize != recordedFileSize { return false }
+        }
+        return true
+    }
+}
+
 // MARK: - Place Clustering
 
 public struct GeotaggedMedia: Equatable, Sendable {

@@ -303,6 +303,79 @@ public struct PiksPasswordField: View {
     }
 }
 
+/// Masked numeric PIN field (4–6 ASCII digits only) for App Lock setup, change, and verification.
+public struct PiksPinField: View {
+    @Environment(\.piksColors) private var c
+    let placeholder: String
+    @Binding var text: String
+    var leadingIcon: String? = "lock"
+    var onSubmitAction: (() -> Void)? = nil
+    @State private var revealed = false
+
+    public init(
+        _ placeholder: String,
+        text: Binding<String>,
+        leadingIcon: String? = "lock",
+        onSubmit: (() -> Void)? = nil
+    ) {
+        self.placeholder = placeholder
+        self._text = text
+        self.leadingIcon = leadingIcon
+        self.onSubmitAction = onSubmit
+    }
+
+    public var body: some View {
+        HStack(spacing: 8) {
+            if let icon = leadingIcon {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(c.muted)
+            }
+            if revealed {
+                TextField(placeholder, text: $text)
+                    .font(.piks(15, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                    .keyboardType(.numberPad)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { onSubmitAction?() }
+            } else {
+                SecureField(placeholder, text: $text)
+                    .font(.piks(16, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                    .keyboardType(.numberPad)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { onSubmitAction?() }
+            }
+            Button {
+                revealed.toggle()
+            } label: {
+                Image(systemName: revealed ? "eye.slash" : "eye")
+                    .font(.system(size: 14))
+                    .foregroundStyle(c.muted)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 42)
+        .background(c.surfaceSubtle)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(c.borderStrong, lineWidth: 1)
+        )
+        .onChange(of: text) { _, updated in
+            let sanitized = PinHasher.sanitizePinInput(updated)
+            if sanitized != updated {
+                text = sanitized
+            }
+        }
+    }
+}
+
 // MARK: - Buttons & Cards
 
 public struct PiksPrimaryButton: View {
@@ -485,6 +558,68 @@ public struct PiksMediaThumbView: View {
             }
             loaded = false
             uiImage = await prefetcher.loadThumbnail(for: item, maxPixelSize: maxPixelSize)
+            loaded = true
+        }
+    }
+}
+
+public struct PiksAlbumCoverView: View {
+    @Environment(\.piksColors) private var c
+    let coverMediaId: String
+    let isEncrypted: Bool
+    let prefetcher: MediaPrefetcher
+    let vaultUnlocked: Bool
+    var shareKeyVersion: Int64 = 0
+    var maxPixelSize: Int = 420
+
+    @State private var uiImage: UIImage?
+    @State private var loaded = false
+
+    public var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                c.surfaceSubtle
+                if isEncrypted && !vaultUnlocked {
+                    VStack(spacing: 4) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                        Text("Locked")
+                            .font(.piks(10, weight: .semibold))
+                            .foregroundStyle(c.subtle)
+                    }
+                } else if let uiImage {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .clipped()
+                } else if !loaded {
+                    ShimmerBlock()
+                } else {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.system(size: 24))
+                        .foregroundStyle(c.subtle)
+                }
+            }
+        }
+        .task(id: "\(coverMediaId)_\(vaultUnlocked)_\(shareKeyVersion)") {
+            if isEncrypted && !vaultUnlocked {
+                uiImage = nil
+                loaded = true
+                return
+            }
+            if let cached = prefetcher.cachedThumbnail(mediaId: coverMediaId, isEncrypted: isEncrypted) {
+                uiImage = cached
+                loaded = true
+                return
+            }
+            loaded = false
+            uiImage = await prefetcher.loadAlbumCover(
+                coverMediaId: coverMediaId,
+                isEncrypted: isEncrypted,
+                maxPixelSize: maxPixelSize
+            )
             loaded = true
         }
     }

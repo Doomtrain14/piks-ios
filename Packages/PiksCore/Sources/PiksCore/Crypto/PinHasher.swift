@@ -5,6 +5,18 @@ import CommonCrypto
 public enum PinHasher {
     private static let iterations: UInt32 = 100_000
     private static let keyLengthBytes: Int = 32
+    public static let minPinLength: Int = 4
+    public static let maxPinLength: Int = 6
+
+    /// Filters any raw text input down to at most `maxPinLength` ASCII digits (`0`–`9`).
+    public static func sanitizePinInput(_ raw: String) -> String {
+        String(raw.filter { $0.isASCII && $0.isNumber }.prefix(maxPinLength))
+    }
+
+    /// Returns true iff `pin` consists strictly of 4 to 6 ASCII digits (`0`–`9`).
+    public static func isValidPin(_ pin: String) -> Bool {
+        (minPinLength...maxPinLength).contains(pin.count) && pin.allSatisfy { $0.isASCII && $0.isNumber }
+    }
 
     public static func hashPin(_ pin: String, salt: Data = PiksCryptoEngine.randomBytes(16)) -> String {
         let derived = derive(pin: pin, salt: salt)

@@ -31,6 +31,7 @@ public final class MediaDownloader: @unchecked Sendable {
 
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("piks_exports", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        pruneOldExports(in: dir)
         let destURL = dir.appendingPathComponent("\(UUID().uuidString)_\(safeName)")
 
         onProgress("Downloading", 0)
@@ -42,9 +43,13 @@ public final class MediaDownloader: @unchecked Sendable {
             }
             defer { fek.zeroOut() }
 
-            let rawBytes = try await api.fetchBytesWithProgressDirect(
+            let encTmp = dir.appendingPathComponent("enc_\(UUID().uuidString).piks1")
+            defer { try? FileManager.default.removeItem(at: encTmp) }
+
+            try await api.downloadFileWithProgressDirect(
                 mediaId: item.id,
                 fallbackUrl: blobUrl,
+                destinationURL: encTmp,
                 expectedTotalBytes: item.encryptedSizeBytes ?? item.sizeBytes
             ) { read, total in
                 if total > 0 {
@@ -52,29 +57,41 @@ public final class MediaDownloader: @unchecked Sendable {
                     onProgress("Downloading", pct)
                 }
             }
-            onProgress("Decrypting", nil)
-            let encTmp = dir.appendingPathComponent("enc_\(UUID().uuidString).piks1")
-            try rawBytes.write(to: encTmp)
-            defer { try? FileManager.default.removeItem(at: encTmp) }
 
-            _ = try PiksCryptoEngine.decryptStreamPiks1(inputURL: encTmp, outputURL: destURL, fileKey: fek) { written, total in
-                if total > 0 {
-                    let pct = 85 + Int((written * 15) / total)
-                    onProgress("Decrypting", min(100, pct))
-                }
+            onProgress("Decrypting", 85)
+            let keyCopy = Data(fek)
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    var localKey = keyCopy
+                    defer { localKey.zeroOut() }
+                    _ = try PiksCryptoEngine.decryptStreamPiks1(inputURL: encTmp, outputURL: destURL, fileKey: localKey) { written, total in
+                        if total > 0 {
+                            let pct = 85 + Int((written * 15) / total)
+                            onProgress("Decrypting", min(100, pct))
+                        }
+                    }
+                }.value
+            } catch {
+                try? FileManager.default.removeItem(at: destURL)
+                throw error
             }
         } else {
-            let rawBytes = try await api.fetchBytesWithProgressDirect(
-                mediaId: item.id,
-                fallbackUrl: blobUrl,
-                expectedTotalBytes: item.sizeBytes
-            ) { read, total in
-                if total > 0 {
-                    let pct = Int(min(100, (read * 100) / total))
-                    onProgress("Downloading", pct)
+            do {
+                try await api.downloadFileWithProgressDirect(
+                    mediaId: item.id,
+                    fallbackUrl: blobUrl,
+                    destinationURL: destURL,
+                    expectedTotalBytes: item.sizeBytes
+                ) { read, total in
+                    if total > 0 {
+                        let pct = Int(min(100, (read * 100) / total))
+                        onProgress("Downloading", pct)
+                    }
                 }
+            } catch {
+                try? FileManager.default.removeItem(at: destURL)
+                throw error
             }
-            try rawBytes.write(to: destURL)
         }
 
         return PreparedShareFile(url: destURL, filename: safeName, mimeType: mime)
@@ -107,5 +124,28 @@ public final class MediaDownloader: @unchecked Sendable {
         let cleaned = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
         if cleaned.contains(".") { return cleaned }
         return "\(cleaned).\(isVideo ? "mp4" : "jpg")"
+    }
+
+    private func pruneOldExports(in dir: URL) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        let sorted = urls.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da > db
+        }
+        let cutoff = Date().addingTimeInterval(-30 * 60)
+        for (idx, fileURL) in sorted.enumerated() {
+            let mod = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if idx >= 5 || mod < cutoff {
+                try? fm.removeItem(at: fileURL)
+            }
+        }
     }
 }

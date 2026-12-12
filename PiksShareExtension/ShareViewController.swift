@@ -61,6 +61,7 @@ private struct ShareExtensionRootView: View {
     @State private var selectedAlbumId: String = ""
     @State private var queued = false
     @State private var errorMessage: String? = nil
+    @State private var stagingSessionDir: URL? = nil
 
     private let settings = SettingsStore(suiteName: PiksCoreInfo.appGroupIdentifier)
 
@@ -163,15 +164,16 @@ private struct ShareExtensionRootView: View {
                         } label: {
                             HStack {
                                 Image(systemName: "arrow.up.circle.fill")
-                                Text("Queue Upload to Piks")
+                                Text(queued ? "Queued" : "Queue Upload to Piks")
                                     .fontWeight(.semibold)
                             }
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(Color(red: 0x44 / 255.0, green: 0x8A / 255.0, blue: 1.0))
+                            .background(Color(red: 0x44 / 255.0, green: 0x8A / 255.0, blue: 1.0).opacity(queued ? 0.6 : 1.0))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
+                        .disabled(queued)
                         .buttonStyle(.plain)
                     }
                 }
@@ -181,7 +183,10 @@ private struct ShareExtensionRootView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { onDismiss() }
+                    Button("Cancel") {
+                        cleanupStagingIfNotQueued()
+                        onDismiss()
+                    }
                 }
             }
             .task {
@@ -190,18 +195,39 @@ private struct ShareExtensionRootView: View {
                 encrypt = settings.backupSettings.encryptAutoBackup
                 await loadSharedAttachments()
             }
+            .onDisappear {
+                cleanupStagingIfNotQueued()
+            }
         }
     }
 
+    private func appGroupRootDirectory() -> URL {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier)
+            ?? FileManager.default.temporaryDirectory
+    }
+
     private func sharedStagingDirectory() -> URL {
-        if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier) {
-            let dir = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
-            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            return dir
+        if let existing = stagingSessionDir {
+            return existing
         }
-        let fallback = FileManager.default.temporaryDirectory.appendingPathComponent("SharedInbox", isDirectory: true)
-        try? FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
-        return fallback
+        let dir = appGroupRootDirectory()
+            .appendingPathComponent("SharedStaging", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        stagingSessionDir = dir
+        return dir
+    }
+
+    private func sharedQueuedDirectory() -> URL {
+        let dir = appGroupRootDirectory().appendingPathComponent("SharedQueued", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func cleanupStagingIfNotQueued() {
+        guard !queued, let dir = stagingSessionDir else { return }
+        try? FileManager.default.removeItem(at: dir)
+        stagingSessionDir = nil
     }
 
     private func loadSharedAttachments() async {
@@ -281,12 +307,27 @@ private struct ShareExtensionRootView: View {
     }
 
     private func enqueueIntoSharedContainer() {
+        guard !queued else { return }
         let tempCfg = BackupSettings(uploadQuality: uploadQuality, storageSaverTarget: saverTarget)
+        let queuedDir = sharedQueuedDirectory()
+        var movedURLs: [URL] = []
         do {
             let db = try PiksDatabase(dbURL: PiksDatabase.defaultURL())
-            let tasks = items.map { item in
-                UploadTaskEntity(
-                    uriString: item.fileURL.absoluteString,
+            var tasks: [UploadTaskEntity] = []
+            for item in items {
+                let destURL = queuedDir.appendingPathComponent(item.fileURL.lastPathComponent)
+                let finalURL: URL
+                if FileManager.default.fileExists(atPath: destURL.path) {
+                    let ext = item.fileURL.pathExtension
+                    let base = (item.fileURL.lastPathComponent as NSString).deletingPathExtension
+                    finalURL = queuedDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+                } else {
+                    finalURL = destURL
+                }
+                try FileManager.default.moveItem(at: item.fileURL, to: finalURL)
+                movedURLs.append(finalURL)
+                tasks.append(UploadTaskEntity(
+                    uriString: finalURL.absoluteString,
                     displayName: item.filename,
                     mimeType: item.mimeType,
                     mediaType: item.mediaType,
@@ -296,15 +337,20 @@ private struct ShareExtensionRootView: View {
                     albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId,
                     origin: UploadOrigin.share,
                     isLocalCacheCopy: true
-                )
+                ))
             }
             db.insertTasks(tasks)
             queued = true
+            if let staging = stagingSessionDir {
+                try? FileManager.default.removeItem(at: staging)
+                stagingSessionDir = nil
+            }
             onOpenMainApp()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 onDismiss()
             }
         } catch {
+            for moved in movedURLs { try? FileManager.default.removeItem(at: moved) }
             errorMessage = "Could not queue upload: \(error.localizedDescription)"
         }
     }

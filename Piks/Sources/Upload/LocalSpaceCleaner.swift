@@ -1,5 +1,6 @@
 import Foundation
 import Photos
+import AVFoundation
 import PiksCore
 
 public struct ReclaimableLocalItem: Equatable, Identifiable, Sendable {
@@ -41,7 +42,7 @@ public final class LocalSpaceCleaner: @unchecked Sendable {
         self.db = db
     }
 
-    public func scanReclaimable() -> LocalCleanupScanResult {
+    public func scanReclaimable() async -> LocalCleanupScanResult {
         let entries = db.getAllBackedUpEntries()
         guard !entries.isEmpty else { return LocalCleanupScanResult() }
 
@@ -49,18 +50,76 @@ public final class LocalSpaceCleaner: @unchecked Sendable {
         let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.assetLocalId, $0) })
         let fetched = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
 
-        var items: [ReclaimableLocalItem] = []
-        var totalBytes: Int64 = 0
+        var candidates: [(asset: PHAsset, entry: BackedUpMediaEntity)] = []
         fetched.enumerateObjects { asset, _, _ in
             if let entry = byId[asset.localIdentifier] {
-                let resources = PHAssetResource.assetResources(for: asset)
-                let name = resources.first?.originalFilename ?? asset.localIdentifier
-                let sz = (resources.first?.value(forKey: "fileSize") as? Int64) ?? entry.fileSize
-                items.append(ReclaimableLocalItem(assetLocalId: asset.localIdentifier, displayName: name, sizeBytes: max(0, sz)))
-                totalBytes += max(0, sz)
+                candidates.append((asset, entry))
             }
         }
+
+        var items: [ReclaimableLocalItem] = []
+        var totalBytes: Int64 = 0
+        for (asset, entry) in candidates {
+            let currentModDate = asset.modificationDate ?? asset.creationDate
+            let currentModSec = currentModDate.map { Int64($0.timeIntervalSince1970) }
+
+            // Fast timestamp check before querying PhotoKit editing input for local file size
+            guard LocalCleanupPolicy.isSafeToDelete(
+                recordedFileSize: entry.fileSize,
+                recordedDateModifiedSec: entry.dateModifiedSec,
+                backedUpAtMs: entry.backedUpAtMs,
+                currentFileSize: nil,
+                currentDateModifiedSec: currentModSec
+            ) else {
+                continue
+            }
+
+            let currentFileSize = await resolvePublicLocalFileSize(for: asset)
+            guard LocalCleanupPolicy.isSafeToDelete(
+                recordedFileSize: entry.fileSize,
+                recordedDateModifiedSec: entry.dateModifiedSec,
+                backedUpAtMs: entry.backedUpAtMs,
+                currentFileSize: currentFileSize,
+                currentDateModifiedSec: currentModSec
+            ) else {
+                continue
+            }
+
+            let resources = PHAssetResource.assetResources(for: asset)
+            let name = resources.first?.originalFilename ?? asset.localIdentifier
+            let displaySize = max(0, currentFileSize ?? entry.fileSize)
+            items.append(ReclaimableLocalItem(assetLocalId: asset.localIdentifier, displayName: name, sizeBytes: displaySize))
+            totalBytes += displaySize
+        }
         return LocalCleanupScanResult(items: items, totalReclaimableBytes: totalBytes, scannedCount: entries.count)
+    }
+
+    /// Resolves the asset's current local file size using only public PhotoKit & Foundation APIs
+    /// (no private KVC `value(forKey: "fileSize")`). Returns nil if the asset is not stored locally.
+    private func resolvePublicLocalFileSize(for asset: PHAsset) async -> Int64? {
+        await withCheckedContinuation { cont in
+            let options = PHContentEditingInputRequestOptions()
+            options.isNetworkAccessAllowed = false
+            options.canHandleAdjustmentData = { _ in false }
+            asset.requestContentEditingInput(with: options) { input, _ in
+                let fileURL: URL?
+                if let imgURL = input?.fullSizeImageURL {
+                    fileURL = imgURL
+                } else if let avURLAsset = input?.audiovisualAsset as? AVURLAsset {
+                    fileURL = avURLAsset.url
+                } else {
+                    fileURL = nil
+                }
+                if let url = fileURL,
+                   let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
+                   let size = values.fileSize,
+                   size > 0 {
+                    cont.resume(returning: Int64(size))
+                } else {
+                    cont.resume(returning: nil)
+                }
+            }
+        }
     }
 
     public func deleteItems(

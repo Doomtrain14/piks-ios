@@ -381,8 +381,12 @@ public final class PiksViewModel {
                 _ = container.backupCoordinator.scanAndEnqueueAutoBackup(triggerUpload: true)
             }
         }
+        refreshLocalDbSnapshots()
         checkIncomingSharedInbox()
         if user != nil {
+            if container.database.getPendingCount() > 0 {
+                container.backupCoordinator.triggerQueueProcessing(force: true)
+            }
             Task { await checkActiveEmptyTrashJob() }
         }
     }
@@ -396,7 +400,11 @@ public final class PiksViewModel {
         guard url.scheme?.lowercased() == PiksCoreInfo.urlScheme else { return }
         switch url.host?.lowercased() {
         case "upload-queue", "share":
+            refreshLocalDbSnapshots()
             checkIncomingSharedInbox()
+            if user != nil && container.database.getPendingCount() > 0 {
+                container.backupCoordinator.triggerQueueProcessing(force: true)
+            }
             showUploadSheet = true
         case "vault-unlock":
             showVaultUnlock = true
@@ -407,16 +415,35 @@ public final class PiksViewModel {
 
     public func checkIncomingSharedInbox() {
         guard let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier) else {
+            pendingSharedFileURLs = []
             return
         }
         let inbox = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
         guard let files = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil), !files.isEmpty else {
+            pendingSharedFileURLs = []
             return
         }
-        pendingSharedFileURLs = files.filter { !$0.lastPathComponent.hasPrefix(".") }
+        // Exclude any file already tracked in upload_queue so Share Extension tasks are never double-enqueued or deleted.
+        let trackedPaths = container.database.getTrackedLocalFilePaths()
+        pendingSharedFileURLs = files.filter { url in
+            guard !url.lastPathComponent.hasPrefix(".") else { return false }
+            let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
+            return !trackedPaths.contains(canonical)
+        }
         if !pendingSharedFileURLs.isEmpty && user != nil && !showInitialSetupWizard {
             showUploadSheet = true
         }
+    }
+
+    public func discardIncomingSharedFiles() {
+        let trackedPaths = container.database.getTrackedLocalFilePaths()
+        for url in pendingSharedFileURLs {
+            let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
+            if !trackedPaths.contains(canonical) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        pendingSharedFileURLs = []
     }
 
     // MARK: - Auth & Server Connection
@@ -558,7 +585,18 @@ public final class PiksViewModel {
             b.storageSaverTarget = config.storageSaverTarget
         }
 
-        if config.appLockEnabled, let pin = config.appLockPin, (4...6).contains(pin.count) {
+        let alreadyHasActivePin = settings.appLockSettings.enabled && container.appLockManager.hasPin()
+        if alreadyHasActivePin {
+            settings.updateAppLockSettings { a in
+                a.biometricEnabled = config.biometricEnabled
+                a.linkVaultUnlock = config.linkVaultUnlock
+            }
+            if config.linkVaultUnlock {
+                vault.enableAppLockVaultLink()
+            } else {
+                vault.disableAppLockVaultLink()
+            }
+        } else if config.appLockEnabled, let pin = config.appLockPin, PinHasher.isValidPin(pin) {
             try? container.appLockManager.setPin(pin)
             settings.updateAppLockSettings { a in
                 a.enabled = true
@@ -867,30 +905,92 @@ public final class PiksViewModel {
 
     public func moveToTrash(ids: [String]) async {
         guard !ids.isEmpty else { return }
+        let idSet = Set(ids)
+        let knownItems = items + (customLightboxItems ?? []) + placesItems + memories.flatMap(\.items)
+        var encryptedIds = Set<String>()
+        for item in knownItems where idSet.contains(item.id) && item.isEncrypted {
+            encryptedIds.insert(item.id)
+        }
+        let encryptedCount = encryptedIds.count
+        let unlocked = vault.isUnlocked()
+
+        if encryptedCount > 0 && !unlocked {
+            passwordPromptError = nil
+            let title = ids.count == 1 ? "Move encrypted item to Trash?" : "Move \(ids.count) items to Trash?"
+            let description = ids.count == 1
+                ? "This item is protected by zero-knowledge encryption. Enter your account password to move it to Trash."
+                : "\(encryptedCount) encrypted item\(encryptedCount == 1 ? "" : "s") included. Enter your account password to move to Trash."
+            passwordPrompt = PasswordPromptRequest(
+                title: title,
+                description: description,
+                confirmLabel: "Move to Trash"
+            ) { [weak self] password in
+                guard let self else { return }
+                if ids.count == 1 {
+                    _ = try await self.container.api.deleteMedia(
+                        id: ids[0],
+                        permanent: false,
+                        password: password
+                    )
+                } else {
+                    _ = try await self.container.api.bulkMediaAction(
+                        ids: ids,
+                        action: "trash",
+                        password: password
+                    )
+                }
+                await self.applyMovedToTrash(ids: ids)
+            }
+            return
+        }
+
         do {
             if ids.count == 1 {
-                _ = try await container.api.deleteMedia(id: ids[0], permanent: false)
+                _ = try await container.api.deleteMedia(
+                    id: ids[0],
+                    permanent: false,
+                    vaultUnlocked: unlocked
+                )
             } else {
-                _ = try await container.api.bulkMediaAction(ids: ids, action: "trash")
+                _ = try await container.api.bulkMediaAction(
+                    ids: ids,
+                    action: "trash",
+                    vaultUnlocked: unlocked
+                )
             }
-            let idSet = Set(ids)
-            items.removeAll { idSet.contains($0.id) }
-            selectedIds.subtract(idSet)
-            if let idx = lightboxIndex, idx >= items.count {
-                lightboxIndex = items.isEmpty ? nil : items.count - 1
-            }
-            await refreshUserProfile()
-            showToast(
-                "Moved \(ids.count) item\(ids.count == 1 ? "" : "s") to Trash",
-                undoLabel: "Undo",
-                durationMs: 5000
-            ) { [weak self] in
-                Task { @MainActor [weak self] in
-                    await self?.restoreFromTrash(ids: ids)
-                }
-            }
+            await applyMovedToTrash(ids: ids)
         } catch {
             showToast("Delete failed: \(error.localizedDescription)")
+        }
+    }
+
+    private func applyMovedToTrash(ids: [String]) async {
+        let idSet = Set(ids)
+        items.removeAll { idSet.contains($0.id) }
+        if let custom = customLightboxItems {
+            let filtered = custom.filter { !idSet.contains($0.id) }
+            customLightboxItems = filtered.isEmpty ? nil : filtered
+        }
+        placesItems.removeAll { idSet.contains($0.id) }
+        memories = memories.compactMap { group in
+            let filtered = group.items.filter { !idSet.contains($0.id) }
+            return filtered.isEmpty ? nil : MemoryYearGroup(year: group.year, yearsAgo: group.yearsAgo, items: filtered)
+        }
+        selectedIds.subtract(idSet)
+        let activeList = customLightboxItems ?? items
+        if let idx = lightboxIndex, idx >= activeList.count {
+            lightboxIndex = activeList.isEmpty ? nil : activeList.count - 1
+        }
+        await refreshUserProfile()
+        await loadAlbums()
+        showToast(
+            "Moved \(ids.count) item\(ids.count == 1 ? "" : "s") to Trash",
+            undoLabel: "Undo",
+            durationMs: 5000
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                await self?.restoreFromTrash(ids: ids)
+            }
         }
     }
 
@@ -1067,6 +1167,19 @@ public final class PiksViewModel {
             albums = resp.albums
             sharedAlbums = resp.sharedAlbums
             settings.saveCachedAlbumChoices(resp.albums)
+            if vault.isUnlocked() {
+                let allAlbums = resp.albums + resp.sharedAlbums
+                let withAsk = allAlbums.filter {
+                    ($0.ownerWrappedAskB64 != nil && !$0.ownerWrappedAskB64!.isEmpty) || $0.recipientWrappedAsk != nil
+                }
+                if !withAsk.isEmpty {
+                    Task.detached(priority: .utility) { [vault] in
+                        for album in withAsk {
+                            _ = await vault.resolveAlbumShareKey(album: album)
+                        }
+                    }
+                }
+            }
         } catch {
             container.diagnostics.log("Albums", "Load failed: \(error.localizedDescription)")
         }
@@ -1292,7 +1405,7 @@ public final class PiksViewModel {
         localCleanupSummary = nil
         defer { scanningLocalCleanup = false }
         localCleanupScan = await Task.detached(priority: .userInitiated) { [container] in
-            container.localSpaceCleaner.scanReclaimable()
+            await container.localSpaceCleaner.scanReclaimable()
         }.value
     }
 

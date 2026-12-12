@@ -144,15 +144,12 @@ public struct AlbumsScreen: View {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .topTrailing) {
                     if let coverId = album.coverMediaId {
-                        let coverItem = MediaItem(
-                            id: coverId,
+                        PiksAlbumCoverView(
+                            coverMediaId: coverId,
                             isEncrypted: album.coverIsEncrypted,
-                            hasThumb: true
-                        )
-                        PiksMediaThumbView(
-                            item: coverItem,
                             prefetcher: vm.container.prefetcher,
                             vaultUnlocked: vm.vault.isUnlocked(),
+                            shareKeyVersion: vm.vault.shareKeyVersion,
                             maxPixelSize: 420
                         )
                         .aspectRatio(1, contentMode: .fit)

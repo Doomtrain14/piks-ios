@@ -930,7 +930,245 @@ public struct PiksToastBanner: View {
     }
 }
 
-// MARK: - Tag Editor Sheet (Quick Tagging & Bulk Tagging)
+// MARK: - Smart Tag Editor (PiksTagEditorSection + TagEditorSheet, matches Android TagEditorComponents.kt 1:1)
+
+public enum PiksTagContextSuggestions {
+    public static let starterTags: [String] = [
+        "family",
+        "travel",
+        "friends",
+        "food",
+        "nature",
+        "pets",
+        "work",
+        "receipts",
+        "memories",
+        "favorites",
+    ]
+
+    public static func forItem(
+        _ item: MediaItem,
+        decryptedMeta: EncryptedMediaMetadata? = nil,
+        placeName: String? = nil
+    ) -> [String] {
+        var out: [String] = []
+        let exif = item.isEncrypted ? decryptedMeta?.exif : item.exif
+
+        if let rawPlace = placeName ?? item.placeName {
+            let primary = rawPlace.split(separator: ",").first.map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) } ?? ""
+            if primary.count >= 2 && primary.count <= 28 {
+                out.append(primary)
+            }
+        }
+
+        let year = String(item.takenAt.prefix(4))
+        if year.count == 4 && year.allSatisfy(\.isNumber) {
+            out.append(year)
+        }
+
+        if let model = exif?.cameraModel?.trimmingCharacters(in: .whitespacesAndNewlines),
+           model.count >= 2 && model.count <= 32 {
+            out.append(model)
+        }
+
+        if item.isVideo {
+            out.append("video")
+        }
+
+        return out
+    }
+}
+
+/// Shared smart tagging UI with live filtering, recently used tags, 10 starter tags, and context-aware suggestions.
+public struct PiksTagEditorSection: View {
+    @Environment(\.piksColors) private var c
+
+    public let currentTags: [String]
+    public let recentTags: [String]
+    public let libraryTags: [String]
+    public var contextSuggestions: [String] = []
+    public var placeholder: String = "Add a tag (e.g. travel)"
+    public let onAddTag: (String) -> Void
+    public var onRemoveTag: ((String) -> Void)? = nil
+
+    @State private var inputText: String = ""
+
+    public init(
+        currentTags: [String],
+        recentTags: [String],
+        libraryTags: [String],
+        contextSuggestions: [String] = [],
+        placeholder: String = "Add a tag (e.g. travel)",
+        onAddTag: @escaping (String) -> Void,
+        onRemoveTag: ((String) -> Void)? = nil
+    ) {
+        self.currentTags = currentTags
+        self.recentTags = recentTags
+        self.libraryTags = libraryTags
+        self.contextSuggestions = contextSuggestions
+        self.placeholder = placeholder
+        self.onAddTag = onAddTag
+        self.onRemoveTag = onRemoveTag
+    }
+
+    private var query: String {
+        inputText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private var currentLower: Set<String> {
+        Set(currentTags.map { $0.lowercased() })
+    }
+
+    private var filteredRecent: [String] {
+        recentTags
+            .filter { !currentLower.contains($0.lowercased()) }
+            .filter { query.isEmpty || $0.lowercased().contains(query) }
+            .prefix(8)
+            .map { $0 }
+    }
+
+    private var filteredSuggestions: [String] {
+        let recentLower = Set(filteredRecent.map { $0.lowercased() })
+        var seen = Set<String>()
+        var merged: [String] = []
+
+        func appendCandidate(_ raw: String, minLen: Int = 1, maxLen: Int = 32) {
+            let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard clean.count >= minLen && clean.count <= maxLen else { return }
+            let key = clean.lowercased()
+            guard !seen.contains(key) else { return }
+            seen.insert(key)
+            merged.append(clean)
+        }
+
+        for tag in contextSuggestions { appendCandidate(tag, minLen: 2, maxLen: 32) }
+        for tag in libraryTags { appendCandidate(tag, minLen: 1, maxLen: 32) }
+        for tag in PiksTagContextSuggestions.starterTags { appendCandidate(tag, minLen: 1, maxLen: 32) }
+
+        return merged
+            .filter { !currentLower.contains($0.lowercased()) && !recentLower.contains($0.lowercased()) }
+            .filter { query.isEmpty || $0.lowercased().contains(query) }
+            .prefix(10)
+            .map { $0 }
+    }
+
+    private func submitInput() {
+        let clean = inputText
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "#"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, !currentLower.contains(clean.lowercased()) else { return }
+        PiksHaptics.tap()
+        onAddTag(clean)
+        inputText = ""
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !currentTags.isEmpty {
+                FlowChipsView(items: currentTags) { tag in
+                    HStack(spacing: 4) {
+                        Text("#\(tag)")
+                            .font(.piks(12.5, weight: .semibold))
+                        if let onRemoveTag {
+                            Button {
+                                PiksHaptics.tap()
+                                onRemoveTag(tag)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10.5, weight: .bold))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Remove \(tag)")
+                        }
+                    }
+                    .foregroundStyle(c.accentInk)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(c.accentSoft)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(c.accent.opacity(0.28), lineWidth: 1))
+                }
+            }
+
+            HStack(spacing: 8) {
+                PiksTextField(placeholder, text: $inputText, leadingIcon: "tag")
+                    .onSubmit { submitInput() }
+                let canAdd = !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Button {
+                    submitInput()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(canAdd ? .white : c.subtle)
+                        .frame(width: 42, height: 42)
+                        .background(canAdd ? c.accent : c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(.plain)
+                .disabled(!canAdd)
+                .accessibilityLabel("Add tag")
+            }
+
+            if !filteredRecent.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                        Text("Recently used")
+                            .font(.piks(11.5, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                    }
+                    FlowChipsView(items: filteredRecent) { tag in
+                        suggestionPill(label: tag, highlighted: true)
+                    }
+                }
+            }
+
+            if !filteredSuggestions.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "tag")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                        Text("Suggested")
+                            .font(.piks(11.5, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                    }
+                    FlowChipsView(items: filteredSuggestions) { tag in
+                        suggestionPill(label: tag, highlighted: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private func suggestionPill(label: String, highlighted: Bool) -> some View {
+        Button {
+            PiksHaptics.tap()
+            onAddTag(label)
+            inputText = ""
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "plus")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(highlighted ? c.accent : c.muted)
+                Text(label)
+                    .font(.piks(12, weight: .medium))
+                    .foregroundStyle(highlighted ? c.accentInk : c.ink)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(highlighted ? c.accentSoft : c.surfaceSubtle)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule().stroke(highlighted ? c.accent.opacity(0.28) : c.border, lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+}
 
 public struct TagEditorSheet: View {
     @Environment(\.piksColors) private var c
@@ -940,22 +1178,24 @@ public struct TagEditorSheet: View {
     let initialTags: [String]
     let recentTags: [String]
     let suggestedTags: [String]
+    let contextSuggestions: [String]
     let onSave: ([String]) -> Void
 
     @State private var tags: [String] = []
-    @State private var inputText: String = ""
 
     public init(
         title: String,
         initialTags: [String],
         recentTags: [String],
         suggestedTags: [String],
+        contextSuggestions: [String] = [],
         onSave: @escaping ([String]) -> Void
     ) {
         self.title = title
         self.initialTags = initialTags
         self.recentTags = recentTags
         self.suggestedTags = suggestedTags
+        self.contextSuggestions = contextSuggestions
         self.onSave = onSave
         self._tags = State(initialValue: initialTags)
     }
@@ -963,93 +1203,20 @@ public struct TagEditorSheet: View {
     public var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack(spacing: 8) {
-                        PiksTextField("Add a tag...", text: $inputText, leadingIcon: "tag")
-                            .onSubmit { addTag(inputText) }
-                        Button {
-                            addTag(inputText)
-                        } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 42, height: 42)
-                                .background(c.accent)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                PiksTagEditorSection(
+                    currentTags: tags,
+                    recentTags: recentTags,
+                    libraryTags: suggestedTags,
+                    contextSuggestions: contextSuggestions,
+                    onAddTag: { tag in
+                        if !tags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) {
+                            tags.append(tag)
                         }
-                        .buttonStyle(.plain)
+                    },
+                    onRemoveTag: { tag in
+                        tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
                     }
-
-                    if !tags.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Applied tags")
-                                .font(.piks(12, weight: .semibold))
-                                .foregroundStyle(c.muted)
-                            FlowChipsView(items: tags) { tag in
-                                HStack(spacing: 4) {
-                                    Text("#\(tag)")
-                                        .font(.piks(12.5, weight: .semibold))
-                                    Button {
-                                        tags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
-                                    } label: {
-                                        Image(systemName: "xmark.circle.fill")
-                                            .font(.system(size: 13))
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                                .foregroundStyle(c.accentInk)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(c.accentSoft)
-                                .clipShape(Capsule())
-                            }
-                        }
-                    }
-
-                    if !recentTags.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Recently used")
-                                .font(.piks(12, weight: .semibold))
-                                .foregroundStyle(c.muted)
-                            FlowChipsView(items: recentTags.filter { r in !tags.contains { $0.caseInsensitiveCompare(r) == .orderedSame } }) { tag in
-                                Button {
-                                    addTag(tag)
-                                } label: {
-                                    Text("+ \(tag)")
-                                        .font(.piks(12, weight: .medium))
-                                        .foregroundStyle(c.ink)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(c.surfaceSubtle)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-
-                    if !suggestedTags.isEmpty {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Suggested")
-                                .font(.piks(12, weight: .semibold))
-                                .foregroundStyle(c.muted)
-                            FlowChipsView(items: suggestedTags.filter { s in !tags.contains { $0.caseInsensitiveCompare(s) == .orderedSame } }) { tag in
-                                Button {
-                                    addTag(tag)
-                                } label: {
-                                    Text("+ \(tag)")
-                                        .font(.piks(12, weight: .medium))
-                                        .foregroundStyle(c.muted)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(c.surfaceSubtle)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
+                )
                 .padding(16)
             }
             .background(c.canvas)
@@ -1061,9 +1228,6 @@ public struct TagEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
-                        if !inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            addTag(inputText)
-                        }
                         onSave(tags)
                         dismiss()
                     }
@@ -1071,15 +1235,6 @@ public struct TagEditorSheet: View {
                 }
             }
         }
-    }
-
-    private func addTag(_ raw: String) {
-        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "#"))
-        guard !clean.isEmpty else { return }
-        if !tags.contains(where: { $0.caseInsensitiveCompare(clean) == .orderedSame }) {
-            tags.append(clean)
-        }
-        inputText = ""
     }
 }
 

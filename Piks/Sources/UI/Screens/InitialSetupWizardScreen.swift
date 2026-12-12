@@ -16,17 +16,27 @@ public struct InitialSetupWizardScreen: View {
     @State private var wifiOnly = true
     @State private var includeVideos = true
     @State private var encryptAutoBackup = false
+    @State private var encryptAutoBackupTouched = false
     @State private var uploadQuality: UploadQuality = .storageSaver
     @State private var storageSaverTarget: StorageSaverTarget = .imagesOnly
     @State private var appLockEnabled = false
     @State private var appLockPin = ""
     @State private var confirmAppLockPin = ""
     @State private var biometricEnabled = false
-    @State private var linkVaultUnlock = false
+    @State private var linkVaultUnlock = true
     @State private var biometricVaultUnlock = false
+    @State private var stepError: String? = nil
+
+    private var hasExistingPin: Bool {
+        vm.container.appLockManager.hasPin()
+    }
 
     private var hasActiveAppLock: Bool {
-        vm.settings.appLockSettings.enabled && vm.container.appLockManager.hasPin()
+        vm.settings.appLockSettings.enabled && hasExistingPin
+    }
+
+    private var vaultRelevant: Bool {
+        encryptByDefault || vm.vault.status != .notSetup
     }
 
     private let stepTitles = ["Encryption Vault", "Auto Backup", "Upload Quality", "App Lock"]
@@ -42,6 +52,7 @@ public struct InitialSetupWizardScreen: View {
                         .foregroundStyle(c.ink)
                     Spacer()
                     Button("Skip") {
+                        PiksHaptics.tap()
                         Task { await vm.skipInitialSetup() }
                     }
                     .font(.piks(13, weight: .semibold))
@@ -65,12 +76,26 @@ public struct InitialSetupWizardScreen: View {
             .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
 
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 14) {
                     switch step {
                     case 0: vaultStep
                     case 1: backupStep
                     case 2: qualityStep
                     default: appLockStep
+                    }
+
+                    if let err = stepError, !err.isEmpty {
+                        Text(err)
+                            .font(.piks(12.5, weight: .medium))
+                            .foregroundStyle(c.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(12)
+                            .background(c.dangerSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(c.danger.opacity(0.25), lineWidth: 1)
+                            )
                     }
                 }
                 .padding(16)
@@ -79,19 +104,41 @@ public struct InitialSetupWizardScreen: View {
             HStack(spacing: 10) {
                 if step > 0 {
                     PiksSecondaryButton(title: "Back", icon: "chevron.left") {
-                        withAnimation { step -= 1 }
+                        PiksHaptics.tap()
+                        stepError = nil
+                        withAnimation(.easeInOut(duration: 0.2)) { step -= 1 }
                     }
                 }
                 if step < 3 {
                     PiksPrimaryButton(title: "Continue", icon: "chevron.right") {
-                        withAnimation { step += 1 }
+                        PiksHaptics.tap()
+                        if step == 0 && encryptByDefault && vm.vault.status == .notSetup {
+                            stepError = "Set up your Encryption Vault first, or turn off default encryption to continue."
+                            PiksHaptics.error()
+                            return
+                        }
+                        stepError = nil
+                        withAnimation(.easeInOut(duration: 0.2)) { step += 1 }
                     }
                 } else {
                     PiksPrimaryButton(
                         title: "Finish Setup",
-                        icon: "checkmark.circle.fill",
-                        disabled: !hasActiveAppLock && appLockEnabled && (!PinHasher.isValidPin(appLockPin) || appLockPin != confirmAppLockPin)
+                        icon: "checkmark.circle.fill"
                     ) {
+                        PiksHaptics.tap()
+                        if !hasExistingPin && appLockEnabled {
+                            if !PinHasher.isValidPin(appLockPin) {
+                                stepError = "App Lock PIN must be 4 to 6 digits."
+                                PiksHaptics.error()
+                                return
+                            }
+                            if appLockPin != confirmAppLockPin {
+                                stepError = "PINs do not match."
+                                PiksHaptics.error()
+                                return
+                            }
+                        }
+                        stepError = nil
                         Task {
                             await vm.completeInitialSetup(InitialSetupConfig(
                                 encryptByDefault: encryptByDefault,
@@ -102,7 +149,7 @@ public struct InitialSetupWizardScreen: View {
                                 uploadQuality: uploadQuality,
                                 storageSaverTarget: storageSaverTarget,
                                 appLockEnabled: hasActiveAppLock ? true : appLockEnabled,
-                                appLockPin: (!hasActiveAppLock && appLockEnabled) ? appLockPin : nil,
+                                appLockPin: (!hasExistingPin && appLockEnabled) ? appLockPin : nil,
                                 biometricEnabled: biometricEnabled,
                                 linkVaultUnlock: linkVaultUnlock,
                                 biometricVaultUnlock: biometricVaultUnlock
@@ -117,9 +164,25 @@ public struct InitialSetupWizardScreen: View {
         }
         .background(c.canvas.ignoresSafeArea())
         .onAppear {
+            encryptByDefault = vm.user?.encryptByDefault ?? false
+            encryptAutoBackup = encryptByDefault
+            biometricEnabled = vm.container.appLockManager.canUseBiometrics()
+            biometricVaultUnlock = vm.container.appLockManager.canUseBiometrics()
             if hasActiveAppLock {
+                appLockEnabled = true
                 biometricEnabled = vm.settings.appLockSettings.biometricEnabled
                 linkVaultUnlock = vm.settings.appLockSettings.linkVaultUnlock
+            }
+        }
+        .onChange(of: encryptByDefault) { _, enabled in
+            stepError = nil
+            if !encryptAutoBackupTouched {
+                encryptAutoBackup = enabled
+            }
+        }
+        .onChange(of: vm.vault.status) { _, st in
+            if st == .unlocked {
+                stepError = nil
             }
         }
     }
@@ -133,12 +196,18 @@ public struct InitialSetupWizardScreen: View {
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
 
+            Toggle("Encrypt new uploads by default", isOn: $encryptByDefault)
+                .font(.piks(14, weight: .medium))
+                .tint(c.accent)
+
             if vm.vault.status == .notSetup {
                 PiksPrimaryButton(title: "Set Up Vault Now", icon: "key.fill") {
+                    PiksHaptics.tap()
                     vm.showVaultSetup = true
                 }
             } else if vm.vault.status == .locked {
                 PiksSecondaryButton(title: "Unlock Existing Vault", icon: "lock.open") {
+                    PiksHaptics.tap()
                     vm.showVaultUnlock = true
                 }
             } else {
@@ -146,11 +215,6 @@ public struct InitialSetupWizardScreen: View {
                     .font(.piks(13.5, weight: .semibold))
                     .foregroundStyle(c.success)
             }
-
-            Toggle("Encrypt new uploads by default", isOn: $encryptByDefault)
-                .font(.piks(14, weight: .medium))
-                .tint(c.accent)
-                .disabled(vm.vault.status == .notSetup)
         }
     }
 
@@ -171,8 +235,16 @@ public struct InitialSetupWizardScreen: View {
                 Divider().background(c.border)
                 Toggle("Wi-Fi only", isOn: $wifiOnly).font(.piks(13.5)).tint(c.accent)
                 Toggle("Include videos", isOn: $includeVideos).font(.piks(13.5)).tint(c.accent)
-                if vm.vault.status != .notSetup {
-                    Toggle("Encrypt backed-up media", isOn: $encryptAutoBackup).font(.piks(13.5)).tint(c.accent)
+                if vaultRelevant {
+                    Toggle("Encrypt backed-up media", isOn: Binding(
+                        get: { encryptAutoBackup },
+                        set: { v in
+                            encryptAutoBackupTouched = true
+                            encryptAutoBackup = v
+                        }
+                    ))
+                    .font(.piks(13.5))
+                    .tint(c.accent)
                 }
             }
         }
@@ -187,19 +259,20 @@ public struct InitialSetupWizardScreen: View {
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
 
-            Picker("Quality", selection: $uploadQuality) {
-                Text("Storage Saver").tag(UploadQuality.storageSaver)
-                Text("Original").tag(UploadQuality.original)
-            }
-            .pickerStyle(.segmented)
+            PiksSegmentedBar(
+                options: [(UploadQuality.storageSaver, "Storage Saver"), (UploadQuality.original, "Original")],
+                selected: uploadQuality
+            ) { uploadQuality = $0 }
 
             if uploadQuality == .storageSaver {
-                Picker("Compress", selection: $storageSaverTarget) {
-                    Text("Photos only").tag(StorageSaverTarget.imagesOnly)
-                    Text("Videos only").tag(StorageSaverTarget.videosOnly)
-                    Text("Both").tag(StorageSaverTarget.both)
-                }
-                .pickerStyle(.segmented)
+                PiksSegmentedBar(
+                    options: [
+                        (StorageSaverTarget.imagesOnly, "Photos only"),
+                        (StorageSaverTarget.videosOnly, "Videos only"),
+                        (StorageSaverTarget.both, "Both"),
+                    ],
+                    selected: storageSaverTarget
+                ) { storageSaverTarget = $0 }
             }
         }
     }
@@ -226,17 +299,31 @@ public struct InitialSetupWizardScreen: View {
                         .font(.piks(13.5)).tint(c.accent)
                 }
             } else {
-                Toggle("Enable App Lock", isOn: $appLockEnabled)
-                    .font(.piks(14, weight: .semibold))
-                    .tint(c.accent)
+                Toggle("Enable App Lock", isOn: Binding(
+                    get: { appLockEnabled },
+                    set: { v in
+                        appLockEnabled = v
+                        stepError = nil
+                    }
+                ))
+                .font(.piks(14, weight: .semibold))
+                .tint(c.accent)
 
                 if appLockEnabled {
-                    PiksPinField("Choose 4–6 digit PIN", text: $appLockPin)
-                    PiksPinField("Confirm PIN", text: $confirmAppLockPin)
-                    if !confirmAppLockPin.isEmpty && appLockPin != confirmAppLockPin {
-                        Text("PINs do not match")
-                            .font(.piks(12))
-                            .foregroundStyle(c.danger)
+                    if hasExistingPin {
+                        Label("Existing App Lock PIN will be reused", systemImage: "checkmark.circle.fill")
+                            .font(.piks(12.5, weight: .medium))
+                            .foregroundStyle(c.success)
+                    } else {
+                        PiksPinField("Choose 4–6 digit PIN", text: $appLockPin)
+                            .onChange(of: appLockPin) { _, _ in stepError = nil }
+                        PiksPinField("Confirm PIN", text: $confirmAppLockPin)
+                            .onChange(of: confirmAppLockPin) { _, _ in stepError = nil }
+                        if !confirmAppLockPin.isEmpty && appLockPin != confirmAppLockPin {
+                            Text("PINs do not match")
+                                .font(.piks(12))
+                                .foregroundStyle(c.danger)
+                        }
                     }
                     if vm.container.appLockManager.canUseBiometrics() {
                         Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)

@@ -30,6 +30,7 @@ public struct ShareAlbumSheet: View {
     @State private var linkAllowDownload = true
     @State private var linkIncludeEncrypted = false
     @State private var latestCreatedUrl: String? = nil
+    @State private var showRotateKeyConfirm = false
 
     public var body: some View {
         NavigationStack {
@@ -201,6 +202,14 @@ public struct ShareAlbumSheet: View {
                 await reloadShares()
                 searchResults = (try? await vm.container.api.searchShareableUsers(query: "")) ?? []
             }
+            .alert("Rotate Album Share Key?", isPresented: $showRotateKeyConfirm) {
+                Button("Cancel", role: .cancel) {}
+                Button("Rotate Key", role: .destructive) {
+                    Task { await syncOrRotateKeys(rotate: true) }
+                }
+            } message: {
+                Text("Rotating generates a new zero-knowledge Album Share Key and re-wraps keys for current Piks recipients. Any existing public #k= share links for encrypted items will stop working and must be re-shared.")
+            }
         }
     }
 
@@ -220,10 +229,12 @@ public struct ShareAlbumSheet: View {
             }
             HStack(spacing: 8) {
                 PiksSecondaryButton(title: "Sync Keys", icon: "arrow.triangle.2.circlepath") {
+                    PiksHaptics.tap()
                     Task { await syncOrRotateKeys(rotate: false) }
                 }
                 PiksSecondaryButton(title: "Rotate Key", icon: "key.radiowaves.forward") {
-                    Task { await syncOrRotateKeys(rotate: true) }
+                    PiksHaptics.tap()
+                    showRotateKeyConfirm = true
                 }
             }
             .disabled(!vm.vault.isUnlocked() || busy)

@@ -464,6 +464,7 @@ private struct AdminManageUserSheet: View {
     @State private var setupWizardCompleted: Bool
     @State private var newPassword = ""
     @State private var busy = false
+    @State private var showDeleteUserConfirm = false
 
     init(vm: PiksViewModel, targetUser: AdminUserSummary) {
         self.vm = vm
@@ -551,16 +552,8 @@ private struct AdminManageUserSheet: View {
                         }
                         if !isSelf {
                             PiksSecondaryButton(title: "Delete User Account", icon: "trash", danger: true) {
-                                Task {
-                                    do {
-                                        try await vm.container.api.adminDeleteUser(id: targetUser.id)
-                                        await vm.loadAdminDashboard()
-                                        vm.showToast("Deleted @\(targetUser.username)")
-                                        dismiss()
-                                    } catch {
-                                        vm.showToast("Delete failed: \(error.localizedDescription)")
-                                    }
-                                }
+                                PiksHaptics.tap()
+                                showDeleteUserConfirm = true
                             }
                         }
                     }
@@ -568,6 +561,23 @@ private struct AdminManageUserSheet: View {
                 .padding(14)
             }
             .background(c.canvas)
+            .alert("Delete @\(targetUser.username)?", isPresented: $showDeleteUserConfirm) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete Account", role: .destructive) {
+                    Task {
+                        do {
+                            try await vm.container.api.adminDeleteUser(id: targetUser.id)
+                            await vm.loadAdminDashboard()
+                            vm.showToast("Deleted @\(targetUser.username)")
+                            dismiss()
+                        } catch {
+                            vm.showToast("Delete failed: \(error.localizedDescription)")
+                        }
+                    }
+                }
+            } message: {
+                Text("This permanently deletes @\(targetUser.username), their uploaded media, albums, and active sessions. This action cannot be undone.")
+            }
             .navigationTitle("Manage User")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }

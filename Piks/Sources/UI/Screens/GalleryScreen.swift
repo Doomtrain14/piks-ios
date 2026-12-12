@@ -4,9 +4,25 @@ import PiksCore
 private struct DayGroup: Identifiable {
     let id: String
     let date: Date
+    let ym: String
     let title: String
     let monthLabel: String
     let items: [MediaItem]
+}
+
+private struct TimelineMonthAnchor: Identifiable, Equatable {
+    let ym: String
+    let shortLabel: String
+    let fullLabel: String
+    let dayGroupId: String
+    var id: String { ym }
+}
+
+private struct GalleryTileFramesKey: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
 }
 
 /// High-FPS SwiftUI photo & video timeline matching Android's GalleryScreen 1:1.
@@ -18,10 +34,28 @@ public struct GalleryScreen: View {
     @State private var showAlbumCoverPicker = false
     @State private var showFilterSheet = false
     @State private var showLeaveSharedConfirm = false
+    @State private var showDeleteAlbumConfirm = false
     @State private var showEmptyTrashConfirm = false
-    @State private var pinchScale: CGFloat = 1.0
+
+    // Live mid-pinch zoom tracking
+    @State private var pinchLastStepScale: CGFloat = 1.0
+
+    // Long-press + drag range selection & edge auto-scroll state
+    @State private var tileFrames: [String: CGRect] = [:]
+    @State private var scrollViewportHeight: CGFloat = 600
+    @State private var dragAnchorIdx: Int? = nil
+    @State private var dragLastIdx: Int? = nil
+    @State private var dragBaseSelection: Set<String> = []
+    @State private var dragSelecting: Bool = true
+    @State private var dragAutoScrollDir: Int = 0 // -1 = up, 0 = none, 1 = down
+    @State private var suppressTapUntil: Date = .distantPast
+
+    // Auto-hiding Timeline Month Scrubber state
     @State private var scrubbingMonth: String? = nil
-    @State private var lastScrubbedGroupId: String? = nil
+    @State private var lastScrubbedAnchorId: String? = nil
+    @State private var visibleGroupIds: Set<String> = []
+    @State private var scrubberVisible: Bool = false
+    @State private var scrubberHideTask: Task<Void, Never>? = nil
 
     private var visibleItems: [MediaItem] {
         vm.displayedItems
@@ -30,6 +64,7 @@ public struct GalleryScreen: View {
     private var dayGroups: [DayGroup] {
         var order: [String] = []
         var grouped: [String: (Date, [MediaItem])] = [:]
+        let cal = Calendar.current
 
         for item in visibleItems {
             let day = FormatUtils.dayKey(fromIso: item.takenAt)
@@ -42,14 +77,48 @@ public struct GalleryScreen: View {
         }
         return order.compactMap { k in
             guard let (date, list) = grouped[k] else { return nil }
+            let comps = cal.dateComponents([.year, .month], from: date)
+            let ym = String(format: "%04d-%02d", comps.year ?? 0, comps.month ?? 0)
             return DayGroup(
                 id: k,
                 date: date,
+                ym: ym,
                 title: FormatUtils.formatDayHeader(date),
                 monthLabel: FormatUtils.formatMonthYear(date),
                 items: list
             )
         }
+    }
+
+    private var monthAnchors: [TimelineMonthAnchor] {
+        let cal = Calendar.current
+        let shortMonths = cal.shortMonthSymbols
+        var seen = Set<String>()
+        var anchors: [TimelineMonthAnchor] = []
+        for group in dayGroups {
+            guard !seen.contains(group.ym) else { continue }
+            seen.insert(group.ym)
+            let comps = cal.dateComponents([.year, .month], from: group.date)
+            let year = comps.year ?? 2026
+            let month = max(1, min(12, comps.month ?? 1))
+            let monText = shortMonths[month - 1]
+            let shortLabel = (month == 1 || anchors.isEmpty) ? "\(year)" : monText
+            let fullLabel = "\(monText) \(year)"
+            anchors.append(TimelineMonthAnchor(
+                ym: group.ym,
+                shortLabel: shortLabel,
+                fullLabel: fullLabel,
+                dayGroupId: group.id
+            ))
+        }
+        return anchors
+    }
+
+    private var activeMonthYm: String? {
+        if let firstVisible = dayGroups.first(where: { visibleGroupIds.contains($0.id) }) {
+            return firstVisible.ym
+        }
+        return monthAnchors.first?.ym
     }
 
     private var columns: [GridItem] {
@@ -102,6 +171,7 @@ public struct GalleryScreen: View {
                                         LazyVGrid(columns: columns, spacing: vm.settings.gridSpacing.points) {
                                             ForEach(group.items) { item in
                                                 mediaTile(item)
+                                                    .id("tile_\(item.id)")
                                                     .onAppear {
                                                         if item.id == vm.items.last?.id && vm.nextCursor != nil {
                                                             Task { await vm.loadMedia(reset: false) }
@@ -117,6 +187,14 @@ public struct GalleryScreen: View {
                                         .animation(.easeInOut(duration: 0.2), value: vm.settings.roundedGridCorners)
                                     } header: {
                                         dayHeader(group)
+                                            .onAppear {
+                                                visibleGroupIds.insert(group.id)
+                                                revealScrubberBriefly()
+                                            }
+                                            .onDisappear {
+                                                visibleGroupIds.remove(group.id)
+                                                revealScrubberBriefly()
+                                            }
                                     }
                                     .id(group.id)
                                 }
@@ -132,34 +210,68 @@ public struct GalleryScreen: View {
                             Spacer(minLength: vm.selectedIds.isEmpty ? 28 : 148)
                         }
                     }
+                    .coordinateSpace(name: "galleryScroll")
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { scrollViewportHeight = max(1, geo.size.height) }
+                                .onChange(of: geo.size.height) { _, h in scrollViewportHeight = max(1, h) }
+                        }
+                    )
+                    .onPreferenceChange(GalleryTileFramesKey.self) { frames in
+                        tileFrames = frames
+                    }
                     .refreshable {
                         vm.refreshing = true
                         await vm.loadMedia(reset: true)
                     }
                     .simultaneousGesture(
                         MagnificationGesture()
-                            .onChanged { val in pinchScale = val }
-                            .onEnded { val in
+                            .onChanged { val in
+                                let rel = val / max(0.01, pinchLastStepScale)
                                 let currentCols = vm.settings.gridDensity.columns
-                                if val > 1.24 && currentCols > 2 {
+                                if rel > 1.24 && currentCols > 2 {
+                                    pinchLastStepScale = val
                                     PiksHaptics.tap()
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
                                         vm.settings.setGridDensity(GridDensity.fromColumns(currentCols - 1))
                                     }
                                     Task { await vm.syncProfilePreferences() }
-                                } else if val < 0.78 && currentCols < 5 {
+                                } else if rel < 0.78 && currentCols < 5 {
+                                    pinchLastStepScale = val
                                     PiksHaptics.tap()
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
                                         vm.settings.setGridDensity(GridDensity.fromColumns(currentCols + 1))
                                     }
                                     Task { await vm.syncProfilePreferences() }
                                 }
-                                pinchScale = 1.0
+                            }
+                            .onEnded { _ in
+                                pinchLastStepScale = 1.0
                             }
                     )
+                    .task(id: dragAutoScrollDir) {
+                        guard dragAutoScrollDir != 0 else { return }
+                        while !Task.isCancelled && dragAutoScrollDir != 0 {
+                            guard let anchor = dragAnchorIdx else { break }
+                            let items = visibleItems
+                            guard !items.isEmpty else { break }
+                            let cur = dragLastIdx ?? anchor
+                            let step = max(1, vm.settings.gridDensity.columns)
+                            let nextIdx = min(items.count - 1, max(0, cur + dragAutoScrollDir * step))
+                            if nextIdx != cur {
+                                dragLastIdx = nextIdx
+                                applyDragRangeSelection(anchor: anchor, current: nextIdx, items: items)
+                                withAnimation(.linear(duration: 0.14)) {
+                                    proxy.scrollTo("tile_\(items[nextIdx].id)", anchor: dragAutoScrollDir > 0 ? .bottom : .top)
+                                }
+                            }
+                            try? await Task.sleep(nanoseconds: 145_000_000)
+                        }
+                    }
 
-                    // Right-edge Month Scrubber
-                    if dayGroups.count >= 4 {
+                    // Auto-hiding Right-Edge Timeline Month Scrubber Capsule (matches Android TimelineScrubberOverlay)
+                    if monthAnchors.count >= 2 && vm.selectedIds.isEmpty {
                         monthScrubber(proxy: proxy)
                     }
                 }
@@ -208,6 +320,20 @@ public struct GalleryScreen: View {
             }
         } message: {
             Text("You will lose access to \"\(vm.selectedAlbum?.name ?? "this album")\" unless the owner shares it with you again.")
+        }
+        .alert("Delete \"\(vm.selectedAlbum?.name ?? "Album")\"?", isPresented: $showDeleteAlbumConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                if let album = vm.selectedAlbum {
+                    Task { await vm.deleteAlbum(id: album.id) }
+                }
+            }
+        } message: {
+            Text("Photos and videos inside this album will remain safely in your library.")
+        }
+        .onDisappear {
+            scrubberHideTask?.cancel()
+            dragAutoScrollDir = 0
         }
     }
 
@@ -398,8 +524,17 @@ public struct GalleryScreen: View {
                 .scaleEffect(selected ? 0.92 : 1.0)
                 .animation(.spring(response: 0.25, dampingFraction: 0.8), value: selected)
             }
+            .background(
+                GeometryReader { g in
+                    Color.clear.preference(
+                        key: GalleryTileFramesKey.self,
+                        value: [item.id: g.frame(in: .named("galleryScroll"))]
+                    )
+                }
+            )
             .contentShape(Rectangle())
             .onTapGesture {
+                guard Date() >= suppressTapUntil else { return }
                 if selectionMode {
                     PiksHaptics.tick()
                     vm.toggleSelection(item.id)
@@ -408,10 +543,120 @@ public struct GalleryScreen: View {
                     vm.lightboxIndex = idx
                 }
             }
-            .onLongPressGesture(minimumDuration: 0.35) {
-                PiksHaptics.medium()
-                vm.toggleSelection(item.id)
+            .gesture(
+                LongPressGesture(minimumDuration: 0.35)
+                    .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named("galleryScroll")))
+                    .onChanged { value in
+                        switch value {
+                        case .second(true, nil):
+                            beginDragRangeSelect(itemId: item.id)
+                        case .second(true, let drag?):
+                            if dragAnchorIdx == nil {
+                                beginDragRangeSelect(itemId: item.id)
+                            }
+                            updateDragRangeSelect(at: drag.location)
+                        default:
+                            break
+                        }
+                    }
+                    .onEnded { _ in
+                        endDragRangeSelect()
+                    }
+            )
+    }
+
+    private func beginDragRangeSelect(itemId: String) {
+        let items = visibleItems
+        guard let idx = items.firstIndex(where: { $0.id == itemId }) else { return }
+        dragAnchorIdx = idx
+        dragLastIdx = idx
+        dragBaseSelection = vm.selectedIds
+        dragSelecting = !dragBaseSelection.contains(itemId)
+        suppressTapUntil = Date().addingTimeInterval(0.45)
+        PiksHaptics.medium()
+        if dragSelecting {
+            vm.selectedIds = dragBaseSelection.union([itemId])
+        } else {
+            vm.selectedIds = dragBaseSelection.subtracting([itemId])
+        }
+    }
+
+    private func updateDragRangeSelect(at location: CGPoint) {
+        guard let anchor = dragAnchorIdx else { return }
+        suppressTapUntil = Date().addingTimeInterval(0.45)
+
+        // Edge auto-scroll detection
+        let topEdge: CGFloat = 76
+        let bottomEdge: CGFloat = max(topEdge + 40, scrollViewportHeight - 88)
+        if location.y < topEdge {
+            dragAutoScrollDir = -1
+        } else if location.y > bottomEdge {
+            dragAutoScrollDir = 1
+        } else {
+            dragAutoScrollDir = 0
+        }
+
+        let items = visibleItems
+        guard let curIdx = hitTestMediaIndex(at: location, items: items), curIdx != dragLastIdx else { return }
+        dragLastIdx = curIdx
+        applyDragRangeSelection(anchor: anchor, current: curIdx, items: items)
+    }
+
+    private func applyDragRangeSelection(anchor: Int, current: Int, items: [MediaItem]) {
+        guard !items.isEmpty else { return }
+        let lo = max(0, min(anchor, current))
+        let hi = min(items.count - 1, max(anchor, current))
+        let rangeIds = Set(items[lo...hi].map(\.id))
+        PiksHaptics.tick()
+        vm.selectedIds = dragSelecting
+            ? dragBaseSelection.union(rangeIds)
+            : dragBaseSelection.subtracting(rangeIds)
+    }
+
+    private func endDragRangeSelect() {
+        dragAnchorIdx = nil
+        dragLastIdx = nil
+        dragAutoScrollDir = 0
+        suppressTapUntil = Date().addingTimeInterval(0.35)
+    }
+
+    private func hitTestMediaIndex(at point: CGPoint, items: [MediaItem]) -> Int? {
+        if let exact = tileFrames.first(where: { $0.value.contains(point) }) {
+            return items.firstIndex(where: { $0.id == exact.key })
+        }
+        // Fallback: nearest tile within 20pt (handles spacing gutters smoothly)
+        var bestId: String? = nil
+        var bestDistSq: CGFloat = 400
+        for (id, rect) in tileFrames {
+            let clampedX = min(max(point.x, rect.minX), rect.maxX)
+            let clampedY = min(max(point.y, rect.minY), rect.maxY)
+            let dx = point.x - clampedX
+            let dy = point.y - clampedY
+            let dSq = dx * dx + dy * dy
+            if dSq < bestDistSq {
+                bestDistSq = dSq
+                bestId = id
             }
+        }
+        if let bestId {
+            return items.firstIndex(where: { $0.id == bestId })
+        }
+        return nil
+    }
+
+    private func revealScrubberBriefly() {
+        guard monthAnchors.count >= 2 else { return }
+        scrubberHideTask?.cancel()
+        if !scrubberVisible {
+            withAnimation(.easeIn(duration: 0.12)) { scrubberVisible = true }
+        }
+        scrubberHideTask = Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, scrubbingMonth == nil else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.20)) { scrubberVisible = false }
+            }
+        }
     }
 
     // MARK: - On This Day Memories Carousel
@@ -603,7 +848,8 @@ public struct GalleryScreen: View {
                     }
                     Divider()
                     Button("Delete Album", systemImage: "trash", role: .destructive) {
-                        Task { await vm.deleteAlbum(id: album.id) }
+                        PiksHaptics.tap()
+                        showDeleteAlbumConfirm = true
                     }
                 } label: {
                     Image(systemName: "ellipsis")
@@ -932,12 +1178,23 @@ public struct GalleryScreen: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Right-Edge Month Scrubber
+    // MARK: - Right-Edge Auto-Hiding Timeline Month Scrubber (matches Android TimelineScrubberOverlay)
 
     private func monthScrubber(proxy: ScrollViewProxy) -> some View {
-        GeometryReader { geo in
-            HStack {
+        let anchors = monthAnchors
+        let displayedAnchors: [TimelineMonthAnchor] = {
+            if anchors.count <= 14 { return anchors }
+            let step = Double(anchors.count) / 14.0
+            return (0..<14).map { i in anchors[min(anchors.count - 1, Int(Double(i) * step))] }
+        }()
+        let activeYm = activeMonthYm
+        let isShown = scrubberVisible || scrubbingMonth != nil
+
+        return GeometryReader { geo in
+            let railHeight = max(120, geo.size.height * 0.62)
+            HStack(spacing: 8) {
                 Spacer()
+
                 if let label = scrubbingMonth {
                     Text(label)
                         .font(.piks(12.5, weight: .bold))
@@ -945,32 +1202,64 @@ public struct GalleryScreen: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(c.accent)
-                        .clipShape(Capsule())
-                        .shadow(radius: 4)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+                        .transition(.opacity)
                 }
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(c.muted.opacity(scrubbingMonth != nil ? 0.65 : 0.25))
-                    .frame(width: 5, height: min(geo.size.height * 0.55, 220))
-                    .padding(.trailing, 3)
-                    .contentShape(Rectangle().inset(by: -18))
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { val in
-                                let frac = min(1, max(0, val.location.y / max(1, geo.size.height)))
-                                let idx = min(dayGroups.count - 1, max(0, Int(frac * CGFloat(dayGroups.count))))
-                                let target = dayGroups[idx]
-                                if lastScrubbedGroupId != target.id {
-                                    lastScrubbedGroupId = target.id
-                                    PiksHaptics.tick()
-                                    proxy.scrollTo(target.id, anchor: .top)
-                                }
-                                scrubbingMonth = target.monthLabel
+
+                VStack(spacing: 0) {
+                    ForEach(displayedAnchors) { anchor in
+                        let isCurrent = anchor.ym == activeYm
+                        Button {
+                            PiksHaptics.tick()
+                            revealScrubberBriefly()
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                proxy.scrollTo(anchor.dayGroupId, anchor: .top)
                             }
-                            .onEnded { _ in
-                                lastScrubbedGroupId = nil
-                                scrubbingMonth = nil
+                        } label: {
+                            Text(anchor.shortLabel)
+                                .font(.piks(9, weight: isCurrent ? .bold : .medium))
+                                .foregroundStyle(isCurrent ? c.accent : c.subtle)
+                                .padding(.horizontal, 4)
+                                .padding(.vertical, 2)
+                                .frame(maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 3)
+                .padding(.vertical, 6)
+                .frame(height: railHeight)
+                .background(c.surface.opacity(0.88))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(c.border, lineWidth: 1))
+                .opacity(isShown ? 1 : 0.01)
+                .animation(.easeInOut(duration: 0.16), value: isShown)
+                .padding(.trailing, 3)
+                .contentShape(Rectangle().inset(by: -12))
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { val in
+                            guard !anchors.isEmpty else { return }
+                            scrubberHideTask?.cancel()
+                            scrubberVisible = true
+                            let frac = min(1, max(0, val.location.y / max(1, railHeight)))
+                            let idx = min(anchors.count - 1, max(0, Int(frac * CGFloat(anchors.count))))
+                            let target = anchors[idx]
+                            if lastScrubbedAnchorId != target.id {
+                                lastScrubbedAnchorId = target.id
+                                PiksHaptics.tick()
+                                proxy.scrollTo(target.dayGroupId, anchor: .top)
                             }
-                    )
+                            scrubbingMonth = target.fullLabel
+                        }
+                        .onEnded { _ in
+                            lastScrubbedAnchorId = nil
+                            scrubbingMonth = nil
+                            revealScrubberBriefly()
+                        }
+                )
             }
             .frame(maxHeight: .infinity)
         }
@@ -1035,6 +1324,14 @@ public struct GalleryScreen: View {
                 .foregroundStyle(c.muted)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 32)
+            if vm.section == .photos && !hasActiveSearchOrFilters {
+                PiksPrimaryButton(title: "Upload photos & videos", icon: "icloud.and.arrow.up") {
+                    PiksHaptics.tap()
+                    vm.showUploadSheet = true
+                }
+                .frame(maxWidth: 240)
+                .padding(.top, 6)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 64)

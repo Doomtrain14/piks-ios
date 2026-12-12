@@ -134,19 +134,28 @@ public struct LightboxScreen: View {
         }
         .sheet(isPresented: $showInfoSheet) {
             if let item = currentItem {
-                LightboxInfoSheet(item: item, vm: vm)
+                LightboxInfoSheet(item: item, vm: vm, canEditTags: !isTrashView && isOwnItem(item) && (!item.isEncrypted || vm.vault.isUnlocked()))
             }
         }
         .sheet(isPresented: $showTagSheet) {
             if let item = currentItem {
-                let currentTags = item.isEncrypted
-                    ? (vm.vault.getCachedMetadata(mediaId: item.id)?.tags ?? item.tags)
-                    : item.tags
+                let decMeta = item.isEncrypted ? vm.vault.getCachedMetadata(mediaId: item.id) : nil
+                let currentTags = decMeta?.tags ?? item.tags
+                let exif = decMeta?.exif ?? item.exif
+                let cachedPlace = (exif?.latitude != nil && exif?.longitude != nil)
+                    ? vm.container.placeNameResolver.cachedLabel(lat: exif!.latitude!, lng: exif!.longitude!)
+                    : nil
+                let ctxSuggestions = PiksTagContextSuggestions.forItem(
+                    item,
+                    decryptedMeta: decMeta,
+                    placeName: cachedPlace ?? item.placeName
+                )
                 TagEditorSheet(
-                    title: "Edit Tags",
+                    title: item.isEncrypted ? "Tags (Encrypted)" : "Tags",
                     initialTags: currentTags,
                     recentTags: vm.settings.recentTags,
-                    suggestedTags: vm.topTags
+                    suggestedTags: vm.topTags,
+                    contextSuggestions: ctxSuggestions
                 ) { nextTags in
                     Task { await vm.saveTags(for: item, newTags: nextTags) }
                 }
@@ -632,10 +641,12 @@ private struct LightboxInfoSheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: MediaItem
     @Bindable var vm: PiksViewModel
+    let canEditTags: Bool
 
     @State private var decMeta: EncryptedMediaMetadata?
     @State private var localUploadMeta: MediaUploadMetaEntity?
     @State private var placeLabel: String?
+    @State private var editableTags: [String] = []
 
     var body: some View {
         NavigationStack {
@@ -698,10 +709,34 @@ private struct LightboxInfoSheet: View {
                     }
                 }
 
-                let tags = decMeta?.tags ?? item.tags
-                if !tags.isEmpty {
+                if canEditTags {
+                    Section(item.isEncrypted ? "Tags (Encrypted)" : "Tags") {
+                        PiksTagEditorSection(
+                            currentTags: editableTags,
+                            recentTags: vm.settings.recentTags,
+                            libraryTags: vm.topTags,
+                            contextSuggestions: PiksTagContextSuggestions.forItem(
+                                item,
+                                decryptedMeta: decMeta,
+                                placeName: placeLabel ?? item.placeName
+                            ),
+                            onAddTag: { tag in
+                                guard !editableTags.contains(where: { $0.caseInsensitiveCompare(tag) == .orderedSame }) else { return }
+                                editableTags.append(tag)
+                                let next = editableTags
+                                Task { await vm.saveTags(for: item, newTags: next) }
+                            },
+                            onRemoveTag: { tag in
+                                editableTags.removeAll { $0.caseInsensitiveCompare(tag) == .orderedSame }
+                                let next = editableTags
+                                Task { await vm.saveTags(for: item, newTags: next) }
+                            }
+                        )
+                        .padding(.vertical, 4)
+                    }
+                } else if !editableTags.isEmpty {
                     Section("Tags") {
-                        FlowChipsView(items: tags) { tag in
+                        FlowChipsView(items: editableTags) { tag in
                             Text("#\(tag)")
                                 .font(.piks(12, weight: .semibold))
                                 .foregroundStyle(c.accentInk)
@@ -721,9 +756,15 @@ private struct LightboxInfoSheet: View {
                 }
             }
             .task {
+                editableTags = item.isEncrypted
+                    ? (vm.vault.getCachedMetadata(mediaId: item.id)?.tags ?? item.tags)
+                    : item.tags
                 localUploadMeta = vm.container.database.getUploadMeta(serverMediaId: item.id)
                 if item.isEncrypted {
                     decMeta = await vm.vault.getDecryptedMetadata(for: item)
+                    if let t = decMeta?.tags {
+                        editableTags = t
+                    }
                 }
                 let exif = decMeta?.exif ?? item.exif
                 if let lat = exif?.latitude, let lng = exif?.longitude {

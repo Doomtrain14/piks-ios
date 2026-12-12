@@ -68,7 +68,7 @@ public struct PiksAppShell<Content: View>: View {
                 ZStack(alignment: .top) {
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    if searchFocused {
+                    if searchFocused && vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         searchSuggestionsPanel
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
@@ -301,9 +301,25 @@ public struct PiksAppShell<Content: View>: View {
 
     private var searchSuggestionsPanel: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Quick filters")
-                .font(.piks(11.5, weight: .semibold))
-                .foregroundStyle(c.muted)
+            HStack {
+                Text("QUICK FILTERS")
+                    .font(.piks(10.5, weight: .semibold))
+                    .tracking(0.8)
+                    .foregroundStyle(c.subtle)
+                Spacer()
+                Button {
+                    PiksHaptics.tap()
+                    searchFieldFocused = false
+                    searchFocused = false
+                } label: {
+                    Text("Close")
+                        .font(.piks(11.5, weight: .semibold))
+                        .foregroundStyle(c.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                }
+                .buttonStyle(.plain)
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     quickFilterChip(label: "Photos", icon: "photo", active: vm.typeFilter == "photo") {

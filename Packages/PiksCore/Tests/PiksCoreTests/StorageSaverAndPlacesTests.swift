@@ -1,0 +1,102 @@
+import XCTest
+@testable import PiksCore
+
+final class StorageSaverAndPlacesTests: XCTestCase {
+    func testStorageSaverPhotoDimensionsCapAt16MPAnd4096() {
+        let (w1, h1) = StorageSaverPolicy.computeTargetPhotoDimensions(width: 8000, height: 6000)
+        XCTAssertLessThanOrEqual(Int64(w1) * Int64(h1), StorageSaverPolicy.maxPhotoPixels + 10_000)
+        XCTAssertLessThanOrEqual(max(w1, h1), StorageSaverPolicy.maxPhotoLongEdge)
+
+        let (w2, h2) = StorageSaverPolicy.computeTargetPhotoDimensions(width: 2000, height: 1500)
+        XCTAssertEqual(w2, 2000)
+        XCTAssertEqual(h2, 1500)
+    }
+
+    func testStorageSaverVideoPolicy() {
+        XCTAssertTrue(StorageSaverPolicy.shouldTranscodeVideo(width: 3840, height: 2160, durationSec: 10, fileSizeBytes: 5_000_000))
+        XCTAssertFalse(StorageSaverPolicy.shouldTranscodeVideo(width: 1920, height: 1080, durationSec: 20, fileSizeBytes: 8_000_000))
+        XCTAssertTrue(StorageSaverPolicy.shouldTranscodeVideo(width: 1920, height: 1080, durationSec: 5, fileSizeBytes: 15_000_000))
+
+        let (tw, th) = StorageSaverPolicy.computeTargetVideoDimensions(rawWidth: 3840, rawHeight: 2160)
+        XCTAssertEqual(tw, 1920)
+        XCTAssertEqual(th, 1080)
+        XCTAssertEqual(StorageSaverPolicy.computeTargetVideoBitrateBps(width: 1920, height: 1080), 5_500_000)
+    }
+
+    func testBackupSettingsShouldCompressTargets() {
+        let photosOnly = BackupSettings(uploadQuality: .storageSaver, storageSaverTarget: .imagesOnly)
+        XCTAssertTrue(photosOnly.shouldCompress(mediaType: "photo"))
+        XCTAssertFalse(photosOnly.shouldCompress(mediaType: "video"))
+
+        let videosOnly = BackupSettings(uploadQuality: .storageSaver, storageSaverTarget: .videosOnly)
+        XCTAssertFalse(videosOnly.shouldCompress(mediaType: "photo"))
+        XCTAssertTrue(videosOnly.shouldCompress(mediaType: "video"))
+
+        let original = BackupSettings(uploadQuality: .original, storageSaverTarget: .both)
+        XCTAssertFalse(original.shouldCompress(mediaType: "photo"))
+        XCTAssertFalse(original.shouldCompress(mediaType: "video"))
+    }
+
+    func testPlaceClustererRejectsNullIslandAndClustersNearbyPoints() {
+        XCTAssertFalse(PlaceClusterer.isValidCoordinate(lat: 0, lng: 0))
+        XCTAssertFalse(PlaceClusterer.isValidCoordinate(lat: 91, lng: 10))
+        XCTAssertTrue(PlaceClusterer.isValidCoordinate(lat: 37.7749, lng: -122.4194))
+
+        let p1 = GeotaggedMedia(item: MediaItem(id: "1"), latitude: 37.7749, longitude: -122.4194)
+        let p2 = GeotaggedMedia(item: MediaItem(id: "2"), latitude: 37.7750, longitude: -122.4193)
+        let p3 = GeotaggedMedia(item: MediaItem(id: "3"), latitude: 35.6762, longitude: 139.6503)
+
+        let clusters = PlaceClusterer.cluster(points: [p1, p2, p3], zoomLevel: 5.0)
+        XCTAssertEqual(clusters.count, 2)
+        XCTAssertEqual(clusters.map(\.count).sorted(), [1, 2])
+    }
+
+    func testMemoriesHelperGroupsPreviousYearsOnSameMonthDay() {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let today = cal.date(from: DateComponents(year: 2026, month: 6, day: 15, hour: 12))!
+
+        let items = [
+            MediaItem(id: "a", takenAt: "2024-06-15T10:00:00Z"),
+            MediaItem(id: "b", takenAt: "2024-06-15T18:30:00Z"),
+            MediaItem(id: "c", takenAt: "2022-06-15T08:00:00Z"),
+            MediaItem(id: "d", takenAt: "2026-06-15T09:00:00Z"), // same year, excluded
+            MediaItem(id: "e", takenAt: "2023-06-16T09:00:00Z"), // wrong day, excluded
+        ]
+
+        let groups = MemoriesHelper.buildMemoriesFromItems(items, today: today, calendar: cal)
+        XCTAssertEqual(groups.count, 2)
+        XCTAssertEqual(groups[0].year, 2024)
+        XCTAssertEqual(groups[0].yearsAgo, 2)
+        XCTAssertEqual(groups[0].items.count, 2)
+        XCTAssertEqual(groups[1].year, 2022)
+        XCTAssertEqual(groups[1].yearsAgo, 4)
+    }
+
+    func testPhotoEditParamsTransformationsAndColorMatrix() {
+        var params = PhotoEditParams()
+        XCTAssertFalse(params.hasChanges)
+
+        params = params.rotatedRight()
+        XCTAssertEqual(params.rotationDegrees, 90)
+        XCTAssertTrue(params.hasChanges)
+
+        let cropped = NormalizedCropRect.forAspectRatio(imageAspect: 2.0, targetAspect: 1.0)
+        XCTAssertEqual(cropped.left, 0.25, accuracy: 0.001)
+        XCTAssertEqual(cropped.right, 0.75, accuracy: 0.001)
+
+        let matrix = PhotoEditParams().buildColorMatrixValues()
+        XCTAssertEqual(matrix.count, 20)
+        XCTAssertEqual(matrix[0], 1.0, accuracy: 0.001)
+        XCTAssertEqual(matrix[6], 1.0, accuracy: 0.001)
+        XCTAssertEqual(matrix[12], 1.0, accuracy: 0.001)
+        XCTAssertEqual(matrix[18], 1.0, accuracy: 0.001)
+    }
+
+    func testSettingsNormalizationHelpers() {
+        XCTAssertEqual(SettingsStore.normalizeServerUrl("piks.example.com/"), "https://piks.example.com")
+        XCTAssertEqual(SettingsStore.normalizeServerUrl("http://192.168.1.5:3000///"), "http://192.168.1.5:3000")
+        XCTAssertEqual(SettingsStore.normalizeAccentHex("448aff"), "#448AFF")
+        XCTAssertNil(SettingsStore.normalizeAccentHex("#ZZZZZZ"))
+    }
+}

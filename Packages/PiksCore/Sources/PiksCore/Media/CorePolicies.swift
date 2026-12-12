@@ -1,0 +1,405 @@
+import Foundation
+
+// MARK: - Storage Saver Policy
+
+public enum StorageSaverPolicy {
+    public static let maxPhotoPixels: Int64 = 16_000_000
+    public static let maxPhotoLongEdge: Int = 4096
+    public static let photoJpegQuality: Double = 0.82
+    public static let minSavedRatio: Double = 0.05
+
+    public static let videoMaxShortSide: Int = 1080
+    public static let videoSkipBitrateBps: Int64 = 6_500_000
+    public static let videoSkipSizeBytes: Int64 = 12 * 1024 * 1024
+    public static let videoTargetBitrate1080pBps: Int = 5_500_000
+    public static let videoTargetBitrate720pBps: Int = 3_500_000
+    public static let videoTargetBitrateSdBps: Int = 2_000_000
+    public static let videoStallTimeoutSec: TimeInterval = 30.0
+
+    public static func computeTargetPhotoDimensions(
+        width: Int,
+        height: Int,
+        maxPixels: Int64 = maxPhotoPixels,
+        maxLongEdge: Int = maxPhotoLongEdge
+    ) -> (width: Int, height: Int) {
+        guard width > 0, height > 0 else { return (width, height) }
+        var scale = 1.0
+        let pixels = Int64(width) * Int64(height)
+        if pixels > maxPixels {
+            scale = min(scale, sqrt(Double(maxPixels) / Double(pixels)))
+        }
+        let longest = max(width, height)
+        if longest > maxLongEdge {
+            scale = min(scale, Double(maxLongEdge) / Double(longest))
+        }
+        if scale >= 0.999 { return (width, height) }
+        let targetW = max(1, Int((Double(width) * scale).rounded()))
+        let targetH = max(1, Int((Double(height) * scale).rounded()))
+        return (targetW, targetH)
+    }
+
+    public static func shouldTranscodeVideo(
+        width: Int?,
+        height: Int?,
+        durationSec: Double?,
+        fileSizeBytes: Int64
+    ) -> Bool {
+        let shortSide = (width != nil && height != nil) ? min(width!, height!) : 0
+        if shortSide > videoMaxShortSide { return true }
+        if let dur = durationSec, dur > 0.5 {
+            let avgBitrateBps = Int64((Double(fileSizeBytes) * 8.0) / dur)
+            if avgBitrateBps > videoSkipBitrateBps { return true }
+        }
+        return fileSizeBytes > videoSkipSizeBytes && shortSide == 0
+    }
+
+    public static func computeTargetVideoDimensions(rawWidth: Int, rawHeight: Int) -> (width: Int, height: Int) {
+        guard rawWidth > 0, rawHeight > 0 else { return (rawWidth, rawHeight) }
+        let shortSide = min(rawWidth, rawHeight)
+        if shortSide <= videoMaxShortSide { return (rawWidth, rawHeight) }
+        let scale = Double(videoMaxShortSide) / Double(shortSide)
+        let targetW = max(2, (Int((Double(rawWidth) * scale).rounded()) / 2) * 2)
+        let targetH = max(2, (Int((Double(rawHeight) * scale).rounded()) / 2) * 2)
+        return (targetW, targetH)
+    }
+
+    public static func computeTargetVideoBitrateBps(width: Int?, height: Int?) -> Int {
+        let effectiveShortSide: Int
+        if let w = width, let h = height, w > 0, h > 0 {
+            effectiveShortSide = min(min(w, h), videoMaxShortSide)
+        } else {
+            effectiveShortSide = videoMaxShortSide
+        }
+        if effectiveShortSide >= 1000 { return videoTargetBitrate1080pBps }
+        if effectiveShortSide >= 700 { return videoTargetBitrate720pBps }
+        return videoTargetBitrateSdBps
+    }
+}
+
+// MARK: - Place Clustering
+
+public struct GeotaggedMedia: Equatable, Sendable {
+    public let item: MediaItem
+    public let latitude: Double
+    public let longitude: Double
+
+    public init(item: MediaItem, latitude: Double, longitude: Double) {
+        self.item = item
+        self.latitude = latitude
+        self.longitude = longitude
+    }
+}
+
+public struct PlaceCluster: Equatable, Identifiable, Sendable {
+    public let id: String
+    public let latitude: Double
+    public let longitude: Double
+    public let items: [GeotaggedMedia]
+
+    public var coverItem: MediaItem { items[0].item }
+    public var count: Int { items.count }
+}
+
+public enum PlaceClusterer {
+    public static func isValidCoordinate(lat: Double?, lng: Double?) -> Bool {
+        guard let lat, let lng, lat.isFinite, lng.isFinite else { return false }
+        guard lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0 else { return false }
+        if lat == 0.0 && lng == 0.0 { return false }
+        return true
+    }
+
+    public static func cluster(points: [GeotaggedMedia], zoomLevel: Double) -> [PlaceCluster] {
+        guard !points.isEmpty else { return [] }
+        let clampedZoom = min(20.0, max(1.0, zoomLevel))
+        let cellDeg = min(30.0, max(0.00025, 360.0 / (pow(2.0, clampedZoom) * 4.5)))
+
+        struct CellKey: Hashable { let gx: Int64; let gy: Int64 }
+        var order: [CellKey] = []
+        var buckets: [CellKey: [GeotaggedMedia]] = [:]
+
+        for pt in points {
+            guard isValidCoordinate(lat: pt.latitude, lng: pt.longitude) else { continue }
+            let key = CellKey(
+                gx: Int64(floor((pt.longitude + 180.0) / cellDeg)),
+                gy: Int64(floor((pt.latitude + 90.0) / cellDeg))
+            )
+            if buckets[key] == nil { order.append(key) }
+            buckets[key, default: []].append(pt)
+        }
+
+        return order.compactMap { cell in
+            guard let list = buckets[cell], !list.isEmpty else { return nil }
+            let avgLat = list.reduce(0.0) { $0 + $1.latitude } / Double(list.count)
+            let avgLng = list.reduce(0.0) { $0 + $1.longitude } / Double(list.count)
+            return PlaceCluster(
+                id: "\(cell.gx)_\(cell.gy)_\(list[0].item.id)",
+                latitude: avgLat,
+                longitude: avgLng,
+                items: list
+            )
+        }
+    }
+}
+
+// MARK: - Memories ("On This Day")
+
+public enum MemoriesHelper {
+    public static func buildMemoriesFromItems(
+        _ items: [MediaItem],
+        today: Date = Date(),
+        calendar: Calendar = .current
+    ) -> [MemoryYearGroup] {
+        let todayComps = calendar.dateComponents([.year, .month, .day], from: today)
+        guard let tYear = todayComps.year, let tMonth = todayComps.month, let tDay = todayComps.day else {
+            return []
+        }
+
+        var grouped: [Int: [MediaItem]] = [:]
+        for item in items {
+            guard let taken = FormatUtils.parseIsoDate(item.takenAt) else { continue }
+            let comps = calendar.dateComponents([.year, .month, .day], from: taken)
+            guard let y = comps.year, let m = comps.month, let d = comps.day else { continue }
+            if y < tYear && m == tMonth && d == tDay {
+                grouped[y, default: []].append(item)
+            }
+        }
+        return grouped.keys.sorted(by: >).map { year in
+            MemoryYearGroup(year: year, yearsAgo: tYear - year, items: grouped[year] ?? [])
+        }
+    }
+
+    public static func formatYearsAgo(_ yearsAgo: Int) -> String {
+        yearsAgo == 1 ? "1 year ago" : "\(yearsAgo) years ago"
+    }
+}
+
+// MARK: - Photo Edit Params & Matrix
+
+public enum CropAspectPreset: String, CaseIterable, Identifiable, Sendable {
+    case free = "Free"
+    case square = "1:1"
+    case fourThree = "4:3"
+    case threeFour = "3:4"
+    case sixteenNine = "16:9"
+
+    public var id: String { rawValue }
+    public var label: String { rawValue }
+    public var ratio: Float? {
+        switch self {
+        case .free: return nil
+        case .square: return 1.0
+        case .fourThree: return 4.0 / 3.0
+        case .threeFour: return 3.0 / 4.0
+        case .sixteenNine: return 16.0 / 9.0
+        }
+    }
+}
+
+public struct NormalizedCropRect: Equatable, Sendable {
+    public static let minCropSpan: Float = 0.12
+
+    public var left: Float
+    public var top: Float
+    public var right: Float
+    public var bottom: Float
+
+    public init(left: Float = 0, top: Float = 0, right: Float = 1, bottom: Float = 1) {
+        self.left = left
+        self.top = top
+        self.right = right
+        self.bottom = bottom
+    }
+
+    public var width: Float { max(Self.minCropSpan, right - left) }
+    public var height: Float { max(Self.minCropSpan, bottom - top) }
+    public var isFullFrame: Bool {
+        left <= 0.002 && top <= 0.002 && right >= 0.998 && bottom >= 0.998
+    }
+
+    public static func forAspectRatio(imageAspect: Float, targetAspect: Float?) -> NormalizedCropRect {
+        guard let targetAspect, imageAspect.isFinite, imageAspect > 0 else {
+            return NormalizedCropRect()
+        }
+        if imageAspect > targetAspect {
+            let fracW = min(1, max(minCropSpan, targetAspect / imageAspect))
+            let padX = (1 - fracW) / 2
+            return NormalizedCropRect(left: padX, top: 0, right: 1 - padX, bottom: 1)
+        } else {
+            let fracH = min(1, max(minCropSpan, imageAspect / targetAspect))
+            let padY = (1 - fracH) / 2
+            return NormalizedCropRect(left: 0, top: padY, right: 1, bottom: 1 - padY)
+        }
+    }
+}
+
+public struct PhotoEditParams: Equatable, Sendable {
+    public var rotationDegrees: Int // 0, 90, 180, 270
+    public var flipHorizontal: Bool
+    public var brightness: Float // -50 .. +50
+    public var contrast: Float   // 0.5 .. 1.5
+    public var saturation: Float // 0 .. 2
+    public var warmth: Float     // -50 .. +50
+    public var crop: NormalizedCropRect
+
+    public init(
+        rotationDegrees: Int = 0,
+        flipHorizontal: Bool = false,
+        brightness: Float = 0,
+        contrast: Float = 1,
+        saturation: Float = 1,
+        warmth: Float = 0,
+        crop: NormalizedCropRect = NormalizedCropRect()
+    ) {
+        self.rotationDegrees = rotationDegrees
+        self.flipHorizontal = flipHorizontal
+        self.brightness = brightness
+        self.contrast = contrast
+        self.saturation = saturation
+        self.warmth = warmth
+        self.crop = crop
+    }
+
+    public var hasChanges: Bool {
+        (rotationDegrees % 360) != 0 ||
+            flipHorizontal ||
+            brightness != 0 ||
+            contrast != 1 ||
+            saturation != 1 ||
+            warmth != 0 ||
+            !crop.isFullFrame
+    }
+
+    public func rotatedRight() -> PhotoEditParams {
+        var next = self
+        next.rotationDegrees = (rotationDegrees + 90) % 360
+        next.crop = NormalizedCropRect()
+        return next
+    }
+
+    public func rotatedLeft() -> PhotoEditParams {
+        var next = self
+        next.rotationDegrees = (rotationDegrees + 270) % 360
+        next.crop = NormalizedCropRect()
+        return next
+    }
+
+    public func toggledFlip() -> PhotoEditParams {
+        var next = self
+        next.flipHorizontal = !flipHorizontal
+        next.crop = NormalizedCropRect(
+            left: 1 - crop.right,
+            top: crop.top,
+            right: 1 - crop.left,
+            bottom: crop.bottom
+        )
+        return next
+    }
+
+    /// Builds a 4x5 RGBA color matrix (20 floats, bias normalized to 0..255 scale matching Android ColorMatrix).
+    public func buildColorMatrixValues() -> [Float] {
+        let c = min(1.5, max(0.5, contrast))
+        let b = (min(50, max(-50, brightness)) / 50) * 70
+        let s = min(2, max(0, saturation))
+        let w = min(50, max(-50, warmth)) / 50
+
+        let invS = 1 - s
+        let lr = 0.2126 * invS
+        let lg = 0.7152 * invS
+        let lb = 0.0722 * invS
+
+        let rGain = c * (1 + w * 0.14)
+        let gGain = c * (1 + w * 0.03)
+        let bGain = c * (1 - w * 0.14)
+        let t = (1 - c) * 128 + b
+
+        return [
+            (lr + s) * rGain, lg * rGain, lb * rGain, 0, t,
+            lr * gGain, (lg + s) * gGain, lb * gGain, 0, t,
+            lr * bGain, lg * bGain, (lb + s) * bGain, 0, t,
+            0, 0, 0, 1, 0,
+        ]
+    }
+}
+
+// MARK: - Format Utils
+
+public enum FormatUtils {
+    public static func formatBytes(_ bytes: Int64) -> String {
+        if bytes <= 0 { return "0 B" }
+        let units = ["B", "KB", "MB", "GB", "TB"]
+        var v = Double(bytes)
+        var idx = 0
+        while v >= 1024.0 && idx < units.count - 1 {
+            v /= 1024.0
+            idx += 1
+        }
+        return idx == 0 ? "\(bytes) B" : String(format: "%.1f %@", v, units[idx])
+    }
+
+    public static func formatDuration(_ seconds: Double?) -> String {
+        guard let seconds, seconds > 0 else { return "0:00" }
+        let total = Int(seconds)
+        let hrs = total / 3600
+        let mins = (total % 3600) / 60
+        let secs = total % 60
+        if hrs > 0 {
+            return String(format: "%d:%02d:%02d", hrs, mins, secs)
+        }
+        return String(format: "%d:%02d", mins, secs)
+    }
+
+    public static func parseIsoDate(_ iso: String?) -> Date? {
+        guard let iso, !iso.isEmpty else { return nil }
+        let f1 = ISO8601DateFormatter()
+        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f1.date(from: iso) { return d }
+        let f2 = ISO8601DateFormatter()
+        f2.formatOptions = [.withInternetDateTime]
+        if let d = f2.date(from: iso) { return d }
+        let f3 = DateFormatter()
+        f3.locale = Locale(identifier: "en_US_POSIX")
+        f3.dateFormat = "yyyy-MM-dd"
+        return f3.date(from: String(iso.prefix(10)))
+    }
+
+    public static func dayKey(fromIso iso: String, calendar: Calendar = .current) -> Date {
+        let d = parseIsoDate(iso) ?? Date()
+        return calendar.startOfDay(for: d)
+    }
+
+    public static func formatDayHeader(_ date: Date, calendar: Calendar = .current) -> String {
+        let today = calendar.startOfDay(for: Date())
+        let day = calendar.startOfDay(for: date)
+        if day == today { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: today), day == yesterday {
+            return "Yesterday"
+        }
+        let fmt = DateFormatter()
+        let sameYear = calendar.component(.year, from: day) == calendar.component(.year, from: today)
+        fmt.dateFormat = sameYear ? "EEEE, MMM d" : "EEEE, MMM d, yyyy"
+        return fmt.string(from: day)
+    }
+
+    public static func formatDateTime(_ iso: String) -> String {
+        guard let date = parseIsoDate(iso) else { return iso }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MMM d, yyyy · h:mm a"
+        return fmt.string(from: date)
+    }
+
+    public static func initials(_ name: String) -> String {
+        let parts = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+        if parts.isEmpty { return "U" }
+        if parts.count == 1 { return String(parts[0].prefix(2)).uppercased() }
+        return "\(parts.first!.prefix(1))\(parts.last!.prefix(1))".uppercased()
+    }
+
+    public static func daysRemainingInTrash(deletedAtIso: String?, retentionDays: Int, now: Date = Date()) -> Int {
+        guard let deleted = parseIsoDate(deletedAtIso) else { return retentionDays }
+        let expiresAt = deleted.addingTimeInterval(Double(retentionDays) * 86400.0)
+        let remSec = expiresAt.timeIntervalSince(now)
+        return max(0, Int(ceil(remSec / 86400.0)))
+    }
+}

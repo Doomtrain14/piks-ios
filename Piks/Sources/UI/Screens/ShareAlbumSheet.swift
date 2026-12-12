@@ -12,6 +12,12 @@ public struct ShareAlbumSheet: View {
     @Bindable var vm: PiksViewModel
     let album: AlbumSummary
 
+    private enum ShareTab: String, CaseIterable {
+        case people = "Server Users"
+        case links = "Public Links"
+    }
+
+    @State private var activeTab: ShareTab = .people
     @State private var details: AlbumShareDetails? = nil
     @State private var loading = true
     @State private var busy = false
@@ -37,45 +43,52 @@ public struct ShareAlbumSheet: View {
 
     public var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if loading {
+            Form {
+                if loading {
+                    Section {
                         ProgressView()
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 40)
-                    } else if let details {
-                        // Encrypted Key Sync Banner
-                        if details.encryptedItemCount > 0 {
-                            encryptedKeyCard(details)
+                            .padding(.vertical, 24)
+                    }
+                } else if let details {
+                    if details.encryptedItemCount > 0 {
+                        Section("Zero-Knowledge Keys (v\(details.askVersion))") {
+                            encryptedKeySectionContent(details)
                         }
+                    }
 
-                        // Share with Piks Users
-                        PiksCard {
-                            Text("Share with Piks Users")
-                                .font(.piks(15, weight: .bold))
-                                .foregroundStyle(c.ink)
+                    Section {
+                        Picker("Share Mode", selection: $activeTab) {
+                            Text("Users (\(details.recipients.count))").tag(ShareTab.people)
+                            Text("Public Links (\(details.publicLinks.count))").tag(ShareTab.links)
+                        }
+                        .pickerStyle(.segmented)
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                    }
 
-                            PiksTextField("Search username or name...", text: $userSearch, leadingIcon: "magnifyingglass")
+                    if activeTab == .people {
+                        Section("Add Piks Users") {
+                            TextField("Search username or name…", text: $userSearch)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
                                 .onChange(of: userSearch) { _, q in
                                     Task { searchResults = (try? await vm.container.api.searchShareableUsers(query: q)) ?? [] }
                                 }
+                            Toggle("Can upload", isOn: $newCanUpload).tint(c.accent)
+                            Toggle("Allow download", isOn: $newAllowDownload).tint(c.accent)
+                            Toggle("Include encrypted items", isOn: $newIncludeEncrypted)
+                                .tint(c.accent)
+                                .disabled(!vm.vault.isUnlocked())
+                        }
 
-                            VStack(spacing: 6) {
-                                Toggle("Can upload", isOn: $newCanUpload).font(.piks(13)).tint(c.accent)
-                                Toggle("Allow download", isOn: $newAllowDownload).font(.piks(13)).tint(c.accent)
-                                Toggle("Include encrypted items", isOn: $newIncludeEncrypted)
-                                    .font(.piks(13))
-                                    .tint(c.accent)
-                                    .disabled(!vm.vault.isUnlocked())
-                            }
+                        let existingRecipientIds = Set(details.recipients.map(\.userId))
+                        let filteredCandidates = searchResults.filter { candidate in
+                            !existingRecipientIds.contains(candidate.id) && candidate.id != vm.user?.id
+                        }
 
-                            let existingRecipientIds = Set(details.recipients.map(\.userId))
-                            let filteredCandidates = searchResults.filter { candidate in
-                                !existingRecipientIds.contains(candidate.id) && candidate.id != vm.user?.id
-                            }
-
-                            if !filteredCandidates.isEmpty {
-                                Divider().background(c.border)
+                        if !filteredCandidates.isEmpty {
+                            Section("Suggestions") {
                                 ForEach(filteredCandidates) { candidate in
                                     HStack(spacing: 10) {
                                         PiksAvatarView(
@@ -97,84 +110,72 @@ public struct ShareAlbumSheet: View {
                                             PiksHaptics.tap()
                                             Task { await addRecipient(candidate) }
                                         }
-                                        .font(.piks(12.5, weight: .bold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 6)
-                                        .background(c.accent)
-                                        .clipShape(Capsule())
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.borderedProminent)
+                                        .controlSize(.small)
                                     }
                                 }
                             }
+                        }
 
-                            if !details.recipients.isEmpty {
-                                Divider().background(c.border)
-                                Text("Shared with (\(details.recipients.count))")
-                                    .font(.piks(12, weight: .semibold))
-                                    .foregroundStyle(c.muted)
+                        if !details.recipients.isEmpty {
+                            Section("Shared With (\(details.recipients.count))") {
                                 ForEach(details.recipients) { r in
                                     recipientRow(r, hasEncryptedItems: details.encryptedItemCount > 0)
                                 }
                             }
                         }
-
-                        // Public Share Links
-                        PiksCard {
-                            HStack {
-                                Text("Public Share Links")
-                                    .font(.piks(15, weight: .bold))
-                                    .foregroundStyle(c.ink)
-                                Spacer()
-                                Button {
-                                    withAnimation(.easeInOut(duration: 0.18)) {
-                                        e2eeInfoExpanded.toggle()
-                                    }
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "info.circle").font(.system(size: 13))
-                                        Text(e2eeInfoExpanded ? "Hide E2EE info" : "How E2EE works")
-                                            .font(.piks(11.5, weight: .semibold))
-                                    }
-                                    .foregroundStyle(c.accent)
-                                }
-                                .buttonStyle(.plain)
+                    } else {
+                        Section {
+                            TextField("Label (optional)", text: $linkLabel)
+                                .textInputAutocapitalization(.words)
+                            SecureField("Password protection (optional)", text: $linkPassword)
+                            Picker("Expires", selection: $linkExpiryKey) {
+                                Text("Never").tag("never")
+                                Text("24 hours").tag("24h")
+                                Text("7 days").tag("7d")
+                                Text("30 days").tag("30d")
                             }
-
-                            if e2eeInfoExpanded {
-                                Text("Anyone with the link can view this album. For encrypted albums, Piks embeds the zero-knowledge Album Share Key in the URL fragment (#k=...) which browsers never send to the server.")
-                                    .font(.piks(12))
-                                    .foregroundStyle(c.muted)
-                                    .padding(10)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .background(c.surfaceSubtle)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .transition(.opacity)
-                            }
-
-                            PiksTextField("Label (optional)", text: $linkLabel, autocapitalization: .words)
-                            PiksPasswordField("Password protection (optional)", text: $linkPassword)
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Expires").font(.piks(11.5, weight: .medium)).foregroundStyle(c.muted)
-                                PiksSegmentedBar(
-                                    options: [("never", "Never"), ("24h", "24 hours"), ("7d", "7 days"), ("30d", "30 days")],
-                                    selected: linkExpiryKey
-                                ) { linkExpiryKey = $0 }
-                            }
-
-                            Toggle("Allow download", isOn: $linkAllowDownload).font(.piks(13)).tint(c.accent)
-                            Toggle("Include encrypted items (#k=...)", isOn: $linkIncludeEncrypted)
-                                .font(.piks(13))
+                            Toggle("Allow download", isOn: $linkAllowDownload).tint(c.accent)
+                            Toggle("Include encrypted items (#k=…)", isOn: $linkIncludeEncrypted)
                                 .tint(c.accent)
                                 .disabled(!vm.vault.isUnlocked())
 
-                            PiksPrimaryButton(title: "Create & Copy Public Link", icon: "link.badge.plus", loading: busy) {
+                            Button {
                                 PiksHaptics.tap()
                                 Task { await createPublicLink() }
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    if busy {
+                                        ProgressView().scaleEffect(0.85)
+                                    } else {
+                                        Label("Create & Copy Public Link", systemImage: "link.badge.plus")
+                                            .font(.piks(14, weight: .semibold))
+                                    }
+                                    Spacer()
+                                }
                             }
+                            .disabled(busy)
+                        } header: {
+                            HStack {
+                                Text("Create Public Link")
+                                Spacer()
+                                Button(e2eeInfoExpanded ? "Hide E2EE Info" : "How E2EE Works") {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        e2eeInfoExpanded.toggle()
+                                    }
+                                }
+                                .font(.caption)
+                                .textCase(nil)
+                            }
+                        } footer: {
+                            if e2eeInfoExpanded {
+                                Text("Anyone with the link can view this album. For encrypted albums, Piks embeds the zero-knowledge Album Share Key in the URL fragment (#k=...) which browsers never send to the server.")
+                            }
+                        }
 
-                            if let createdUrl = latestCreatedUrl {
+                        if let createdUrl = latestCreatedUrl {
+                            Section("Latest Link") {
                                 HStack(spacing: 10) {
                                     Text(createdUrl)
                                         .font(.system(.caption, design: .monospaced))
@@ -187,25 +188,20 @@ public struct ShareAlbumSheet: View {
                                         vm.showToast("Share link copied")
                                     } label: {
                                         Image(systemName: "doc.on.doc")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundStyle(c.accent)
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(.borderless)
                                     if let u = URL(string: createdUrl) {
                                         ShareLink(item: u) {
                                             Image(systemName: "square.and.arrow.up")
-                                                .font(.system(size: 14, weight: .semibold))
-                                                .foregroundStyle(c.accent)
                                         }
+                                        .buttonStyle(.borderless)
                                     }
                                 }
-                                .padding(10)
-                                .background(c.accentSoft)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
+                        }
 
-                            if !details.publicLinks.isEmpty {
-                                Divider().background(c.border)
+                        if !details.publicLinks.isEmpty {
+                            Section("Active Links (\(details.publicLinks.count))") {
                                 ForEach(details.publicLinks) { link in
                                     HStack(spacing: 10) {
                                         VStack(alignment: .leading, spacing: 2) {
@@ -223,9 +219,8 @@ public struct ShareAlbumSheet: View {
                                         } label: {
                                             Image(systemName: "doc.on.doc")
                                                 .foregroundStyle(c.accent)
-                                                .frame(width: 28, height: 28)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.borderless)
                                         .accessibilityLabel("Copy link")
 
                                         Button {
@@ -238,31 +233,25 @@ public struct ShareAlbumSheet: View {
                                         } label: {
                                             Image(systemName: "square.and.arrow.up")
                                                 .foregroundStyle(c.accent)
-                                                .frame(width: 28, height: 28)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.borderless)
                                         .accessibilityLabel("Share link")
 
-                                        Button {
+                                        Button(role: .destructive) {
                                             PiksHaptics.tap()
                                             Task { await revokePublicLink(link.id) }
                                         } label: {
                                             Image(systemName: "trash")
-                                                .foregroundStyle(c.danger)
-                                                .frame(width: 28, height: 28)
                                         }
-                                        .buttonStyle(.plain)
+                                        .buttonStyle(.borderless)
                                         .accessibilityLabel("Revoke link")
                                     }
-                                    .padding(.vertical, 4)
                                 }
                             }
                         }
                     }
                 }
-                .padding(14)
             }
-            .background(c.canvas)
             .navigationTitle("Share \"\(album.name)\"")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -296,30 +285,41 @@ public struct ShareAlbumSheet: View {
         }
     }
 
-    private func encryptedKeyCard(_ d: AlbumShareDetails) -> some View {
+    @ViewBuilder
+    private func encryptedKeySectionContent(_ d: AlbumShareDetails) -> some View {
         let missingKeys = d.encryptedItemCount - d.wrappedItemCount
-        return PiksCard {
-            HStack {
-                Image(systemName: "lock.shield.fill").foregroundStyle(missingKeys > 0 ? c.warning : c.success)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Zero-Knowledge Album Keys (v\(d.askVersion))")
-                        .font(.piks(13.5, weight: .bold))
-                        .foregroundStyle(c.ink)
-                    Text("\(d.wrappedItemCount)/\(d.encryptedItemCount) encrypted items synced")
-                        .font(.piks(12))
-                        .foregroundStyle(c.muted)
+        HStack {
+            Image(systemName: "lock.shield.fill").foregroundStyle(missingKeys > 0 ? c.warning : c.success)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(d.wrappedItemCount)/\(d.encryptedItemCount) encrypted items synced")
+                    .font(.piks(13.5, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                if !vm.vault.isUnlocked() {
+                    Text("Unlock Vault to sync or rotate keys")
+                        .font(.piks(11.5))
+                        .foregroundStyle(c.warning)
                 }
             }
-            HStack(spacing: 8) {
-                PiksSecondaryButton(title: "Sync Keys", icon: "arrow.triangle.2.circlepath") {
-                    PiksHaptics.tap()
-                    Task { await syncOrRotateKeys(rotate: false) }
-                }
-                PiksSecondaryButton(title: "Rotate Key", icon: "key.radiowaves.forward") {
-                    PiksHaptics.tap()
-                    showRotateKeyConfirm = true
-                }
+        }
+        HStack(spacing: 12) {
+            Button {
+                PiksHaptics.tap()
+                Task { await syncOrRotateKeys(rotate: false) }
+            } label: {
+                Label("Sync Keys", systemImage: "arrow.triangle.2.circlepath")
+                    .frame(maxWidth: .infinity)
             }
+            .buttonStyle(.bordered)
+            .disabled(!vm.vault.isUnlocked() || busy)
+
+            Button {
+                PiksHaptics.tap()
+                showRotateKeyConfirm = true
+            } label: {
+                Label("Rotate Key", systemImage: "key.radiowaves.forward")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
             .disabled(!vm.vault.isUnlocked() || busy)
         }
     }

@@ -512,6 +512,62 @@ public struct PiksPinField: View {
     }
 }
 
+// MARK: - Crisp Spring Bubble-Grow Grid Reveal
+
+public struct PiksBubbleRevealModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let itemKey: String
+    let revealKey: String
+    let staggerIndex: Int
+    let isFastScrolling: () -> Bool
+
+    @State private var revealed = false
+    @State private var fastReveal = false
+
+    public func body(content: Content) -> some View {
+        let initialScale: CGFloat = fastReveal ? 0.90 : 0.78
+        let initialOpacity: Double = fastReveal ? 0.35 : 0.0
+        content
+            .scaleEffect(reduceMotion || revealed ? 1.0 : initialScale)
+            .opacity(reduceMotion || revealed ? 1.0 : initialOpacity)
+            .task(id: "\(itemKey)_\(revealKey)") {
+                if reduceMotion {
+                    revealed = true
+                    return
+                }
+                let fast = isFastScrolling()
+                fastReveal = fast
+                revealed = false
+                if !fast && staggerIndex > 0 && staggerIndex <= 12 {
+                    try? await Task.sleep(nanoseconds: UInt64(staggerIndex) * 18_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                let anim: Animation = fast
+                    ? .spring(response: 0.22, dampingFraction: 0.88)
+                    : .spring(response: 0.34, dampingFraction: 0.72)
+                withAnimation(anim) {
+                    revealed = true
+                }
+            }
+    }
+}
+
+public extension View {
+    func piksBubbleReveal(
+        itemKey: String,
+        revealKey: String,
+        staggerIndex: Int = 0,
+        isFastScrolling: @escaping () -> Bool = { false }
+    ) -> some View {
+        modifier(PiksBubbleRevealModifier(
+            itemKey: itemKey,
+            revealKey: revealKey,
+            staggerIndex: staggerIndex,
+            isFastScrolling: isFastScrolling
+        ))
+    }
+}
+
 // MARK: - Buttons & Cards
 
 public struct PiksPrimaryButton: View {
@@ -582,7 +638,6 @@ public struct PiksSecondaryButton: View {
 }
 
 public struct PiksSegmentedBar<Value: Hashable>: View {
-    @Environment(\.piksColors) private var c
     public let options: [(Value, String)]
     public let selected: Value
     public let onSelect: (Value) -> Void
@@ -594,36 +649,19 @@ public struct PiksSegmentedBar<Value: Hashable>: View {
     }
 
     public var body: some View {
-        HStack(spacing: 4) {
+        Picker("", selection: Binding(
+            get: { selected },
+            set: { next in
+                if next != selected { PiksHaptics.tick() }
+                onSelect(next)
+            }
+        )) {
             ForEach(Array(options.enumerated()), id: \.offset) { _, pair in
-                let isSelected = pair.0 == selected
-                Button {
-                    if !isSelected { PiksHaptics.tick() }
-                    onSelect(pair.0)
-                } label: {
-                    Text(pair.1)
-                        .font(.piks(12, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? c.ink : c.muted)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .padding(.horizontal, 6)
-                        .background(isSelected ? c.surfaceRaised : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7)
-                                .stroke(isSelected ? c.borderStrong : Color.clear, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
+                Text(pair.1).tag(pair.0)
             }
         }
-        .padding(3)
-        .background(c.surfaceSubtle)
-        .clipShape(RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(c.border, lineWidth: 1))
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 }
 

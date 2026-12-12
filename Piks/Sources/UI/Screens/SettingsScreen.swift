@@ -55,27 +55,26 @@ public struct SettingsScreen: View {
     }
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("Settings")
-                    .font(.piks(22, weight: .bold))
-                    .foregroundStyle(c.ink)
+        Form {
+            Section {
+                accountSectionContent
+            }
 
-                accountCard
-                appearanceGroup
-                backupAndStorageGroup
-                securityAndPrivacyGroup
-                sessionGroup
+            libraryAndWorkspaceSection
+            appearanceSection
+            backupAndStorageSection
+            securityAndPrivacySection
+            sessionSection
 
+            Section {
                 Text("Piks v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1")")
                     .font(.piks(11.5))
                     .foregroundStyle(c.subtle)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .listRowBackground(Color.clear)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
         }
+        .scrollContentBackground(.hidden)
         .background(c.canvas)
         .onAppear {
             displayNameInput = vm.user?.displayName ?? ""
@@ -118,10 +117,11 @@ public struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 1. Account Card (Avatar + Cloud Storage Progress Bar)
+    // MARK: - 1. Account Section (Avatar + Cloud Storage Progress Bar)
 
-    private var accountCard: some View {
-        PiksCard {
+    @ViewBuilder
+    private var accountSectionContent: some View {
+        VStack(alignment: .leading, spacing: 10) {
             if let u = vm.user {
                 HStack(spacing: 12) {
                     PhotosPicker(selection: $avatarPickerItem, matching: .images) {
@@ -222,10 +222,40 @@ public struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 2. Appearance Group (Theme + Single-Line 8 Presets + Eyedropper + Grid)
+    // MARK: - 1b. Library & Workspace Section (Trash & Admin)
 
-    private var appearanceGroup: some View {
-        settingsGroup("APPEARANCE") {
+    private var libraryAndWorkspaceSection: some View {
+        let trashCount = vm.user?.trashCount ?? 0
+        return Section("Library & Workspace") {
+            settingsNavRow(
+                icon: "trash",
+                title: "Trash",
+                subtitle: trashCount > 0
+                    ? "\(trashCount) item\(trashCount == 1 ? "" : "s") · Auto-deleted after \(vm.user?.trashRetentionDays ?? 30)d"
+                    : "Deleted items appear here before cleanup",
+                badge: trashCount > 0 ? ("\(trashCount)", c.danger, c.dangerSoft) : nil,
+                iconTint: c.danger,
+                iconBg: c.dangerSoft
+            ) {
+                vm.navigate(to: .trash)
+            }
+
+            if vm.user?.isAdmin == true {
+                settingsNavRow(
+                    icon: "person.badge.shield.checkmark",
+                    title: "Administration",
+                    subtitle: "Users, quotas, storage & server policies"
+                ) {
+                    vm.navigate(to: .admin)
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. Appearance Section (Theme + Single-Line 8 Presets + Eyedropper + Grid)
+
+    private var appearanceSection: some View {
+        Section("Appearance") {
             VStack(alignment: .leading, spacing: 14) {
                 PiksSegmentedBar(
                     options: [
@@ -319,8 +349,6 @@ public struct SettingsScreen: View {
                     }
                 }
 
-                Rectangle().fill(c.border).frame(height: 1)
-
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Grid layout").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
                     PiksSegmentedBar(
@@ -395,13 +423,13 @@ public struct SettingsScreen: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(.vertical, 6)
         }
     }
 
-    // MARK: - 3. Backup & Storage Group
+    // MARK: - 3. Backup & Storage Section
 
-    private var backupAndStorageGroup: some View {
+    private var backupAndStorageSection: some View {
         let backupCfg = vm.settings.backupSettings
         let backupSubtitle: String = {
             if !backupCfg.autoBackupEnabled {
@@ -426,7 +454,7 @@ public struct SettingsScreen: View {
             ? "Off"
             : "\(FormatUtils.formatBytes(vm.cacheStats.usedBytes)) used · \(FormatUtils.formatBytes(maxBytes)) max"
 
-        return settingsGroup("BACKUP & STORAGE") {
+        return Section("Backup & Storage") {
             settingsNavRow(
                 icon: "icloud.and.arrow.up",
                 title: "Background Auto-Backup",
@@ -435,8 +463,6 @@ public struct SettingsScreen: View {
             ) {
                 vm.navigate(to: .backup)
             }
-
-            groupDivider
 
             settingsNavRow(
                 icon: "sparkles",
@@ -447,8 +473,6 @@ public struct SettingsScreen: View {
                 showFreeUpSpaceSheet = true
             }
 
-            groupDivider
-
             settingsNavRow(
                 icon: "externaldrive",
                 title: "App Media Cache",
@@ -457,8 +481,6 @@ public struct SettingsScreen: View {
                 vm.refreshCacheStats()
                 showCacheSheet = true
             }
-
-            groupDivider
 
             settingsNavRow(
                 icon: "folder",
@@ -470,9 +492,9 @@ public struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 4. Security & Privacy Group
+    // MARK: - 4. Security & Privacy Section
 
-    private var securityAndPrivacyGroup: some View {
+    private var securityAndPrivacySection: some View {
         let lockCfg = vm.settings.appLockSettings
         let canBio = vm.container.appLockManager.canUseBiometrics()
 
@@ -508,7 +530,7 @@ public struct SettingsScreen: View {
             return parts.joined(separator: " · ")
         }()
 
-        return settingsGroup("SECURITY & PRIVACY") {
+        return Section("Security & Privacy") {
             settingsNavRow(
                 icon: vm.vault.status == .locked ? "lock" : "shield",
                 title: "Encryption Vault",
@@ -521,8 +543,6 @@ public struct SettingsScreen: View {
                     showVaultSheet = true
                 }
             }
-
-            groupDivider
 
             settingsNavRow(
                 icon: "iphone",
@@ -538,8 +558,6 @@ public struct SettingsScreen: View {
                 }
             }
 
-            groupDivider
-
             settingsNavRow(
                 icon: "key",
                 title: "Account Password",
@@ -551,10 +569,10 @@ public struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 5. Session Group
+    // MARK: - 5. Session & Tools Section
 
-    private var sessionGroup: some View {
-        settingsGroup("SESSION") {
+    private var sessionSection: some View {
+        Section("Session & Tools") {
             HStack(spacing: 12) {
                 iconBadge("server.rack", tint: c.accent, bg: c.accentSoft)
                 VStack(alignment: .leading, spacing: 2) {
@@ -568,10 +586,7 @@ public struct SettingsScreen: View {
                 }
                 Spacer()
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
-
-            groupDivider
+            .padding(.vertical, 2)
 
             settingsNavRow(
                 icon: "wand.and.stars",
@@ -581,8 +596,6 @@ public struct SettingsScreen: View {
                 vm.showInitialSetupWizard = true
             }
 
-            groupDivider
-
             settingsNavRow(
                 icon: "stethoscope",
                 title: "In-App Diagnostics",
@@ -590,8 +603,6 @@ public struct SettingsScreen: View {
             ) {
                 showDiagnostics = true
             }
-
-            groupDivider
 
             Button {
                 PiksHaptics.tap()
@@ -609,38 +620,14 @@ public struct SettingsScreen: View {
                     }
                     Spacer()
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
+                .padding(.vertical, 2)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
     }
 
-    // MARK: - Reusable Group & Row Helpers
-
-    private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title)
-                .font(.piks(11, weight: .semibold))
-                .tracking(0.8)
-                .foregroundStyle(c.subtle)
-                .padding(.horizontal, 4)
-            VStack(spacing: 0) {
-                content()
-            }
-            .background(c.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
-        }
-    }
-
-    private var groupDivider: some View {
-        Rectangle()
-            .fill(c.border)
-            .frame(height: 1)
-            .padding(.horizontal, 16)
-    }
+    // MARK: - Reusable Row Helpers
 
     private func iconBadge(_ systemName: String, tint: Color, bg: Color) -> some View {
         Image(systemName: systemName)
@@ -666,6 +653,8 @@ public struct SettingsScreen: View {
         title: String,
         subtitle: String,
         badge: (String, Color, Color)? = nil,
+        iconTint: Color? = nil,
+        iconBg: Color? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button {
@@ -673,7 +662,7 @@ public struct SettingsScreen: View {
             action()
         } label: {
             HStack(spacing: 12) {
-                iconBadge(icon, tint: c.accent, bg: c.accentSoft)
+                iconBadge(icon, tint: iconTint ?? c.accent, bg: iconBg ?? c.accentSoft)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
                         .font(.piks(14, weight: .semibold))
@@ -692,8 +681,7 @@ public struct SettingsScreen: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(c.subtle)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 13)
+            .padding(.vertical, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

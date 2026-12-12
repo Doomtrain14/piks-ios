@@ -238,18 +238,24 @@ public final class MediaPrefetcher: @unchecked Sendable {
         return await task.value
     }
 
-    public func loadFullImage(for item: MediaItem, maxPixelSize: Int = 2400) async -> UIImage? {
+    public func loadFullImage(
+        for item: MediaItem,
+        maxPixelSize: Int = 2400,
+        skipRamCache: Bool = false,
+        onProgress: (@Sendable (String, Int?) -> Void)? = nil
+    ) async -> UIImage? {
         guard !item.isVideo else { return await loadThumbnail(for: item, maxPixelSize: 800) }
         let ramCache = item.isEncrypted ? vaultFullRamCache : fullRamCache
         if item.isEncrypted && !vault.isUnlocked() && vault.unwrapItemFileKey(item) == nil {
             return nil
         }
-        if let hit = ramCache.object(forKey: item.id as NSString) {
+        if !skipRamCache, let hit = ramCache.object(forKey: item.id as NSString) {
             return hit
         }
 
-        let existing: Task<UIImage?, Never>? = inflightLock.withLock { inflightFull[item.id] }
-        if let existing { return await existing.value }
+        if !skipRamCache, let existing: Task<UIImage?, Never> = inflightLock.withLock({ inflightFull[item.id] }) {
+            return await existing.value
+        }
 
         let task = Task<UIImage?, Never>(priority: .userInitiated) { [weak self] in
             guard let self else { return nil }
@@ -257,7 +263,7 @@ public final class MediaPrefetcher: @unchecked Sendable {
                 self.inflightLock.withLock { _ = self.inflightFull.removeValue(forKey: item.id) }
             }
             let key = PiksMediaCache.photoFullKey(item.id)
-            if let diskImg: UIImage = await self.runOnDecodeQueue({
+            if !skipRamCache, let diskImg: UIImage = await self.runOnDecodeQueue({
                 guard let diskBytes = self.cache.get(key: key, vault: item.isEncrypted) else { return nil }
                 return Self.decodeImage(from: diskBytes, maxPixelSize: maxPixelSize)
             }) {
@@ -268,12 +274,19 @@ public final class MediaPrefetcher: @unchecked Sendable {
             }
 
             do {
+                onProgress?("Downloading HD…", 0)
                 let rawBytes = try await self.api.fetchBytesWithProgressDirect(
                     mediaId: item.id,
                     fallbackUrl: self.api.mediaBlobUrl(mediaId: item.id),
                     expectedTotalBytes: item.encryptedSizeBytes ?? item.sizeBytes,
-                    onProgress: { _, _ in }
+                    onProgress: { read, total in
+                        let pct: Int? = total > 0 ? min(100, max(0, Int((Double(read) / Double(total)) * 100.0))) : nil
+                        onProgress?("Downloading HD…", pct)
+                    }
                 )
+                if item.isEncrypted {
+                    onProgress?("Decrypting…", nil)
+                }
                 let decoded: UIImage? = await self.runOnDecodeQueue {
                     let plainBytes: Data
                     if item.isEncrypted {
@@ -303,6 +316,32 @@ public final class MediaPrefetcher: @unchecked Sendable {
 
         inflightLock.withLock { inflightFull[item.id] = task }
         return await task.value
+    }
+
+    /// Generates & uploads an encrypted JPEG thumbnail for an encrypted photo missing `hasThumb`.
+    public func repairEncryptedPhotoThumbnailIfNeeded(item: MediaItem, image: UIImage) async {
+        guard item.isEncrypted, !item.isVideo, !item.hasThumb, vault.isUnlocked() else { return }
+        guard var fek = vault.unwrapItemFileKey(item) else { return }
+        defer { fek.zeroOut() }
+
+        let maxDim: CGFloat = 480
+        let scale = min(1.0, maxDim / max(image.size.width, image.size.height, 1))
+        let targetSize = CGSize(width: max(1, (image.size.width * scale).rounded()), height: max(1, (image.size.height * scale).rounded()))
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let thumbImg = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        guard let jpeg = thumbImg.jpegData(compressionQuality: 0.78) else { return }
+        do {
+            let encThumb = try PiksCryptoEngine.encryptBufferPiks1(plaintext: jpeg, fileKey: fek)
+            guard encThumb.count <= 2 * 1024 * 1024 else { return }
+            _ = try? await api.updateEncryptedThumb(mediaId: item.id, bytes: encThumb)
+            vault.putCachedDecryptedThumb(mediaId: item.id, bytes: jpeg)
+            cache.putAsync(key: PiksMediaCache.photoThumbKey(item.id), bytes: jpeg, vault: true)
+            vaultThumbRamCache.setObject(thumbImg, forKey: item.id as NSString)
+        } catch {
+            // Best-effort backfill
+        }
     }
 
     public func prefetchNeighbors(items: [MediaItem], around index: Int) {

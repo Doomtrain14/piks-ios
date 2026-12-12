@@ -432,6 +432,10 @@ private struct LightboxPageContent: View {
 
     @State private var fullImage: UIImage?
     @State private var thumbImage: UIImage?
+    @State private var loadingFullStage: String? = nil
+    @State private var loadingFullPercent: Int? = nil
+    @State private var fullLoadFailed = false
+    @State private var reloadTick = 0
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
@@ -606,9 +610,78 @@ private struct LightboxPageContent: View {
                                 .onTapGesture(count: 1) {
                                     onTapToggleChrome()
                                 }
+                        } else if fullLoadFailed {
+                            VStack(spacing: 12) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 32))
+                                    .foregroundStyle(Color(hex: 0xFB7185))
+                                Text("Failed to load full-resolution photo")
+                                    .font(.piks(14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                Button {
+                                    PiksHaptics.tap()
+                                    fullLoadFailed = false
+                                    reloadTick += 1
+                                } label: {
+                                    Label("Retry", systemImage: "arrow.clockwise")
+                                        .font(.piks(13.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 16)
+                                        .padding(.vertical, 9)
+                                        .background(Color(hex: 0x448AFF))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .frame(width: geo.size.width, height: geo.size.height)
                         } else {
-                            ProgressView().tint(.white)
-                                .frame(width: geo.size.width, height: geo.size.height)
+                            VStack(spacing: 10) {
+                                ProgressView().tint(.white)
+                                if let stage = loadingFullStage {
+                                    Text(loadingFullPercent.map { "\(stage) \($0)%" } ?? stage)
+                                        .font(.piks(12.5, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.8))
+                                }
+                            }
+                            .frame(width: geo.size.width, height: geo.size.height)
+                        }
+
+                        // Subtle HD progress pill while upgrading from cached thumbnail -> full-res
+                        if fullImage == nil && thumbImage != nil, let stage = loadingFullStage {
+                            VStack {
+                                Spacer()
+                                HStack(spacing: 6) {
+                                    ProgressView().tint(.white).scaleEffect(0.7)
+                                    Text(loadingFullPercent.map { "\(stage) \($0)%" } ?? stage)
+                                        .font(.piks(11.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(.black.opacity(0.65))
+                                .clipShape(Capsule())
+                                .padding(.bottom, reserveBottomFilmstripSpace ? 132 : 76)
+                            }
+                            .allowsHitTesting(false)
+                        } else if fullImage == nil && thumbImage != nil && fullLoadFailed {
+                            VStack {
+                                Spacer()
+                                Button {
+                                    PiksHaptics.tap()
+                                    fullLoadFailed = false
+                                    reloadTick += 1
+                                } label: {
+                                    Label("Retry HD", systemImage: "arrow.clockwise")
+                                        .font(.piks(12, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(.black.opacity(0.75))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.bottom, reserveBottomFilmstripSpace ? 132 : 76)
+                            }
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -619,17 +692,42 @@ private struct LightboxPageContent: View {
                         resetZoom()
                     }
                 }
-                .task(id: "\(item.id)_\(vm.vault.isUnlocked())") {
+                .task(id: "\(item.id)_\(vm.vault.isUnlocked())_\(reloadTick)") {
                     if item.isEncrypted && !vm.vault.isUnlocked() && vm.vault.unwrapItemFileKey(item) == nil {
                         thumbImage = nil
                         fullImage = nil
+                        loadingFullStage = nil
+                        loadingFullPercent = nil
+                        fullLoadFailed = false
                         return
                     }
+                    fullLoadFailed = false
                     thumbImage = vm.container.prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted)
                     if thumbImage == nil {
                         thumbImage = await vm.container.prefetcher.loadThumbnail(for: item, maxPixelSize: 640)
                     }
-                    fullImage = await vm.container.prefetcher.loadFullImage(for: item)
+                    let loaded = await vm.container.prefetcher.loadFullImage(
+                        for: item,
+                        skipRamCache: reloadTick > 0,
+                        onProgress: { stage, pct in
+                            Task { @MainActor in
+                                loadingFullStage = stage
+                                loadingFullPercent = pct
+                            }
+                        }
+                    )
+                    loadingFullStage = nil
+                    loadingFullPercent = nil
+                    if let loaded {
+                        fullImage = loaded
+                        if item.isEncrypted && !item.hasThumb && vm.vault.isUnlocked() {
+                            Task.detached(priority: .utility) {
+                                await vm.container.prefetcher.repairEncryptedPhotoThumbnailIfNeeded(item: item, image: loaded)
+                            }
+                        }
+                    } else {
+                        fullLoadFailed = true
+                    }
                 }
             }
         }
@@ -658,7 +756,11 @@ private struct LightboxInfoSheet: View {
                     if let w = item.width, let h = item.height {
                         infoRow("Resolution", "\(w) × \(h)")
                     }
+                    if item.isVideo, let dur = item.durationSec, dur > 0 {
+                        infoRow("Duration", FormatUtils.formatDuration(dur))
+                    }
                     infoRow("Size", FormatUtils.formatBytes(decMeta?.originalSize ?? item.sizeBytes))
+                    infoRow("Cloud Sync", item.storageStatus)
                     let quality = decMeta?.uploadQuality ?? localUploadMeta?.uploadQuality ?? item.uploadQuality
                     if let lum = localUploadMeta, lum.uploadQuality == "storage_saver", lum.originalSizeBytes > lum.uploadedSizeBytes {
                         let saved = lum.originalSizeBytes - lum.uploadedSizeBytes

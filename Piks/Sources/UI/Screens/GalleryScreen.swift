@@ -181,6 +181,11 @@ public struct GalleryScreen: View {
 
     @State private var timelineCache = GalleryTimelineCache()
     @State private var scrubberModel = GalleryScrubberModel()
+    @State private var revealEpoch: Int = 0
+
+    private var gridRevealKey: String {
+        "\(vm.section.rawValue)_\(vm.selectedAlbumId ?? "")_\(revealEpoch)"
+    }
 
     private var visibleItems: [MediaItem] {
         vm.displayedItems
@@ -241,8 +246,15 @@ public struct GalleryScreen: View {
                                 ForEach(dayGroups) { group in
                                     Section {
                                         LazyVGrid(columns: columns, spacing: vm.settings.gridSpacing.points) {
-                                            ForEach(group.items) { item in
+                                            ForEach(Array(group.items.enumerated()), id: \.element.id) { localIdx, item in
+                                                let flatIdx = group.startFlatIndex + localIdx
                                                 mediaTile(item)
+                                                    .piksBubbleReveal(
+                                                        itemKey: item.id,
+                                                        revealKey: gridRevealKey,
+                                                        staggerIndex: flatIdx < 15 ? flatIdx : 0,
+                                                        isFastScrolling: { scrubberModel.isScrubbing }
+                                                    )
                                                     .onAppear {
                                                         if item.id == vm.items.last?.id && vm.nextCursor != nil {
                                                             Task { await vm.loadMedia(reset: false) }
@@ -365,6 +377,12 @@ public struct GalleryScreen: View {
             }
         } message: {
             Text("Photos and videos inside this album will remain safely in your library.")
+        }
+        .onChange(of: vm.section) { _, _ in
+            revealEpoch += 1
+        }
+        .onChange(of: vm.selectedAlbumId) { _, _ in
+            revealEpoch += 1
         }
         .onDisappear {
             scrubberModel.cancelTimers()
@@ -729,6 +747,12 @@ public struct GalleryScreen: View {
                             .lineLimit(1)
                     }
                 }
+                if !album.description.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    Text(album.description)
+                        .font(.piks(12))
+                        .foregroundStyle(c.muted)
+                        .lineLimit(2)
+                }
             }
 
             Spacer()
@@ -1042,9 +1066,9 @@ public struct GalleryScreen: View {
                         dockAction(icon: "tag", label: "Tag") {
                             showBulkTagSheet = true
                         }
-                    }
-                    dockAction(icon: "rectangle.stack.badge.plus", label: "Album") {
-                        vm.albumPickerTargetIds = Array(vm.selectedIds)
+                        dockAction(icon: "rectangle.stack.badge.plus", label: "Album") {
+                            vm.albumPickerTargetIds = Array(vm.selectedIds)
+                        }
                     }
                     if vm.selectedAlbumId != nil && !isSharedWithMe {
                         dockAction(icon: "minus.circle", label: "Remove") {
@@ -1207,69 +1231,65 @@ private struct GalleryFilterSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    PiksCard {
-                        Text("Media Type")
-                            .font(.piks(14, weight: .bold))
-                            .foregroundStyle(c.ink)
-                        Picker("Type", selection: Binding(
-                            get: { vm.typeFilter },
-                            set: { vm.setTypeFilter($0) }
-                        )) {
-                            Text("All").tag("all")
-                            Text("Photos").tag("photo")
-                            Text("Videos").tag("video")
-                        }
-                        .pickerStyle(.segmented)
+            Form {
+                Section("Media Type") {
+                    Picker("Type", selection: Binding(
+                        get: { vm.typeFilter },
+                        set: { vm.setTypeFilter($0) }
+                    )) {
+                        Text("All").tag("all")
+                        Text("Photos").tag("photo")
+                        Text("Videos").tag("video")
                     }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
 
-                    PiksCard {
-                        Text("Encryption")
-                            .font(.piks(14, weight: .bold))
-                            .foregroundStyle(c.ink)
-                        Picker("Privacy", selection: Binding(
-                            get: { vm.encFilter },
-                            set: { vm.setEncFilter($0) }
-                        )) {
-                            Text("All").tag("all")
-                            Text("Encrypted").tag("true")
-                            Text("Standard").tag("false")
-                        }
-                        .pickerStyle(.segmented)
+                Section("Encryption") {
+                    Picker("Privacy", selection: Binding(
+                        get: { vm.encFilter },
+                        set: { vm.setEncFilter($0) }
+                    )) {
+                        Text("All").tag("all")
+                        Text("Encrypted").tag("true")
+                        Text("Standard").tag("false")
                     }
+                    .pickerStyle(.segmented)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
+                }
 
-                    PiksCard {
-                        Toggle("Filter by Date Range", isOn: $useDateRange)
-                            .font(.piks(14, weight: .bold))
-                            .tint(c.accent)
-                            .onChange(of: useDateRange) { _, on in
-                                if !on {
-                                    vm.setDateRange(from: "", to: "")
-                                } else {
-                                    applyDates()
-                                }
+                Section("Date Range") {
+                    Toggle("Filter by Date Range", isOn: $useDateRange)
+                        .tint(c.accent)
+                        .onChange(of: useDateRange) { _, on in
+                            if !on {
+                                vm.setDateRange(from: "", to: "")
+                            } else {
+                                applyDates()
                             }
-                        if useDateRange {
-                            DatePicker("From", selection: $fromDate, displayedComponents: .date)
-                                .font(.piks(13.5))
-                                .onChange(of: fromDate) { _, _ in applyDates() }
-                            DatePicker("To", selection: $toDate, displayedComponents: .date)
-                                .font(.piks(13.5))
-                                .onChange(of: toDate) { _, _ in applyDates() }
                         }
+                    if useDateRange {
+                        DatePicker("From", selection: $fromDate, displayedComponents: .date)
+                            .onChange(of: fromDate) { _, _ in applyDates() }
+                        DatePicker("To", selection: $toDate, displayedComponents: .date)
+                            .onChange(of: toDate) { _, _ in applyDates() }
                     }
+                }
 
-                    if vm.activeFilterCount > 0 {
-                        PiksSecondaryButton(title: "Reset All Filters", icon: "arrow.counterclockwise") {
+                if vm.activeFilterCount > 0 {
+                    Section {
+                        Button(role: .destructive) {
                             useDateRange = false
                             vm.resetFilters()
+                        } label: {
+                            Label("Reset All Filters", systemImage: "arrow.counterclockwise")
+                                .frame(maxWidth: .infinity)
                         }
                     }
                 }
-                .padding(14)
             }
-            .background(c.canvas)
             .navigationTitle("Filter Library")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

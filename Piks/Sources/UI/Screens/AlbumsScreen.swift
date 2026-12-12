@@ -13,6 +13,11 @@ public struct AlbumsScreen: View {
     @State private var renameDesc = ""
     @State private var deletingAlbum: AlbumSummary? = nil
     @State private var leavingAlbum: AlbumSummary? = nil
+    @State private var revealEpoch: Int = 0
+
+    private var albumsRevealKey: String {
+        "\(vm.settings.albumSortMode.rawValue)_\(revealEpoch)"
+    }
 
     public var body: some View {
         Group {
@@ -93,8 +98,13 @@ public struct AlbumsScreen: View {
                         } else {
                             if !vm.sortedAlbums.isEmpty {
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                                    ForEach(vm.sortedAlbums) { album in
+                                    ForEach(Array(vm.sortedAlbums.enumerated()), id: \.element.id) { idx, album in
                                         albumCard(album)
+                                            .piksBubbleReveal(
+                                                itemKey: album.id,
+                                                revealKey: albumsRevealKey,
+                                                staggerIndex: idx < 10 ? idx : 0
+                                            )
                                     }
                                 }
                             }
@@ -111,8 +121,13 @@ public struct AlbumsScreen: View {
                                 .padding(.top, 10)
 
                                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
-                                    ForEach(vm.sortedSharedAlbums) { album in
+                                    ForEach(Array(vm.sortedSharedAlbums.enumerated()), id: \.element.id) { idx, album in
                                         albumCard(album)
+                                            .piksBubbleReveal(
+                                                itemKey: "shared_\(album.id)",
+                                                revealKey: albumsRevealKey,
+                                                staggerIndex: idx < 8 ? idx : 0
+                                            )
                                     }
                                 }
                             }
@@ -122,6 +137,12 @@ public struct AlbumsScreen: View {
                 }
                 .refreshable {
                     await vm.loadAlbums()
+                }
+                .onChange(of: vm.section) { _, sec in
+                    if sec == .albums { revealEpoch += 1 }
+                }
+                .onChange(of: vm.selectedAlbumId) { _, aid in
+                    if aid == nil { revealEpoch += 1 }
                 }
             }
         }

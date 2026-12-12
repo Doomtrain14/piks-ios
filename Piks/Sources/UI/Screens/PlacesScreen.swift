@@ -223,6 +223,9 @@ private struct PiksTileMapView: UIViewRepresentable {
         }
         let overlay = MKTileOverlay(urlTemplate: template)
         overlay.canReplaceMapContent = true
+        overlay.minimumZ = 0
+        // Esri World Gray Canvas tiles only exist up to zoom 16; clamping prevents "Map data not yet available" tiles.
+        overlay.maximumZ = detailedOsm ? 19 : 16
         map.addOverlay(overlay, level: .aboveLabels)
     }
 

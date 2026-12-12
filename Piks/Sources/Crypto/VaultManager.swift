@@ -40,6 +40,11 @@ public final class VaultManager: @unchecked Sendable {
     @ObservationIgnored private var shareKeypair: PiksCryptoEngine.ShareKeypair? = nil
     @ObservationIgnored private var autoLockMinutes: Int = 30
     @ObservationIgnored private var autoLockTask: Task<Void, Never>? = nil
+    /// Sleep-aware monotonic deadline (`mach_continuous_time`) + wall-clock deadline so Vault auto-lock
+    /// fires immediately on foreground wake even after hours of iOS suspension.
+    @ObservationIgnored private var autoLockDeadlineMono: ContinuousClock.Instant? = nil
+    @ObservationIgnored private var autoLockDeadlineWallMs: Int64? = nil
+    @ObservationIgnored private var hasKnownVault: Bool = false
 
     @ObservationIgnored private var metadataCache: [String: EncryptedMediaMetadata] = [:]
     @ObservationIgnored private var fileKeyCache: [String: Data] = [:]
@@ -94,6 +99,17 @@ public final class VaultManager: @unchecked Sendable {
         return (persistedMk, derivedDedup)
     }
 
+    public func applyOfflineFallback(hasVault: Bool, autoLockMins: Int) {
+        lock.lock()
+        self.autoLockMinutes = autoLockMins
+        self.hasKnownVault = hasVault || (masterKey != nil)
+        let hasMk = masterKey != nil
+        lock.unlock()
+        Task { @MainActor in
+            self.status = hasMk ? .unlocked : (hasVault ? .locked : .notSetup)
+        }
+    }
+
     public func refreshFromServer(autoLockMins: Int) async {
         lock.lock()
         self.autoLockMinutes = autoLockMins
@@ -104,12 +120,16 @@ public final class VaultManager: @unchecked Sendable {
             let fetched = try await api.getVaultKeyBundle()
             await MainActor.run { self.bundle = fetched }
             if fetched == nil {
+                lock.lock()
+                self.hasKnownVault = false
+                lock.unlock()
                 clearRamKeys()
                 disableBackgroundKeyPersistence()
                 disableAppLockVaultLink()
                 await MainActor.run { self.status = .notSetup }
             } else {
                 lock.lock()
+                self.hasKnownVault = true
                 let hasMk = masterKey != nil
                 lock.unlock()
                 await MainActor.run { self.status = hasMk ? .unlocked : .locked }
@@ -118,8 +138,17 @@ public final class VaultManager: @unchecked Sendable {
         } catch {
             lock.lock()
             let hasMk = masterKey != nil
+            let knownVault = hasKnownVault
             lock.unlock()
-            await MainActor.run { self.status = hasMk ? .unlocked : .locked }
+            await MainActor.run {
+                if hasMk {
+                    self.status = .unlocked
+                } else if self.bundle != nil || knownVault {
+                    self.status = .locked
+                } else {
+                    self.status = .notSetup
+                }
+            }
         }
     }
 
@@ -337,12 +366,13 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     public func lockVault() {
+        let hadKnownVault: Bool = lock.withLock { hasKnownVault || masterKey != nil }
         clearRamKeys(notifyMeta: false)
         onClearVaultDiskCache()
         let apply: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             self.autoLockDeadlineEpochMs = nil
-            self.status = self.bundle != nil ? .locked : .notSetup
+            self.status = (self.bundle != nil || hadKnownVault) ? .locked : .notSetup
             self.metaVersion += 1
         }
         if Thread.isMainThread {
@@ -352,7 +382,48 @@ public final class VaultManager: @unchecked Sendable {
         }
     }
 
+    /// Checks whether the Vault auto-lock deadline elapsed while the device was asleep / suspended.
+    /// Locks the Vault immediately if expired, or re-arms the timer for the exact remaining duration.
+    /// Returns `true` if the Vault was locked by this check.
+    @discardableResult
+    public func checkAutoLockExpiration() -> Bool {
+        let nowMono = ContinuousClock.now
+        let nowWallMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        enum Action {
+            case none
+            case lockNow
+            case reschedule(ContinuousClock.Instant, Int64)
+        }
+
+        let action: Action = lock.withLock {
+            guard masterKey != nil else { return .none }
+            if autoLockMinutes <= 0 { return .none }
+            let monoExpired = autoLockDeadlineMono.map { nowMono >= $0 } ?? false
+            let wallExpired = autoLockDeadlineWallMs.map { nowWallMs >= $0 } ?? false
+            if monoExpired || wallExpired {
+                return .lockNow
+            }
+            if let monoDl = autoLockDeadlineMono, let wallDl = autoLockDeadlineWallMs {
+                return .reschedule(monoDl, wallDl)
+            }
+            return .none
+        }
+
+        switch action {
+        case .none:
+            return false
+        case .lockNow:
+            lockVault()
+            return true
+        case .reschedule(let monoDl, let wallDl):
+            armAutoLockTask(deadlineMono: monoDl, deadlineWallMs: wallDl)
+            return false
+        }
+    }
+
     public func resetOnLogout() {
+        lock.withLock { hasKnownVault = false }
         clearRamKeys()
         onClearVaultDiskCache()
         disableBackgroundKeyPersistence()
@@ -619,6 +690,8 @@ public final class VaultManager: @unchecked Sendable {
         lock.lock()
         autoLockTask?.cancel()
         autoLockTask = nil
+        autoLockDeadlineMono = nil
+        autoLockDeadlineWallMs = nil
         masterKey?.zeroOut()
         masterKey = nil
         dedupKey?.zeroOut()
@@ -642,19 +715,42 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     private func scheduleAutoLock() {
-        lock.lock()
-        autoLockTask?.cancel()
-        let mins = autoLockMinutes
-        if mins <= 0 {
+        let mins: Int = lock.withLock {
+            autoLockTask?.cancel()
             autoLockTask = nil
-            lock.unlock()
+            if autoLockMinutes <= 0 {
+                autoLockDeadlineMono = nil
+                autoLockDeadlineWallMs = nil
+            }
+            return autoLockMinutes
+        }
+        if mins <= 0 {
             Task { @MainActor in self.autoLockDeadlineEpochMs = nil }
             return
         }
-        let durationNs = UInt64(mins) * 60 * 1_000_000_000
-        let deadlineMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(mins) * 60_000
+        let deadlineMono = ContinuousClock.now.advanced(by: .seconds(mins * 60))
+        let deadlineWallMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(mins) * 60_000
+        armAutoLockTask(deadlineMono: deadlineMono, deadlineWallMs: deadlineWallMs)
+    }
+
+    private func armAutoLockTask(deadlineMono: ContinuousClock.Instant, deadlineWallMs: Int64) {
+        lock.lock()
+        autoLockTask?.cancel()
+        autoLockDeadlineMono = deadlineMono
+        autoLockDeadlineWallMs = deadlineWallMs
         let task = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: durationNs)
+            let clock = ContinuousClock()
+            while !Task.isCancelled {
+                let remaining = clock.now.duration(to: deadlineMono)
+                if remaining <= .zero {
+                    break
+                }
+                do {
+                    try await clock.sleep(until: deadlineMono, tolerance: .seconds(1))
+                } catch {
+                    return
+                }
+            }
             guard !Task.isCancelled else { return }
             self?.lockVault()
         }
@@ -662,7 +758,7 @@ public final class VaultManager: @unchecked Sendable {
         lock.unlock()
 
         Task { @MainActor in
-            self.autoLockDeadlineEpochMs = deadlineMs
+            self.autoLockDeadlineEpochMs = deadlineWallMs
         }
     }
 }

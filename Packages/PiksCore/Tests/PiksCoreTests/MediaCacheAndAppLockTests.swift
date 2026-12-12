@@ -103,4 +103,26 @@ final class MediaCacheAndAppLockTests: XCTestCase {
         db.clearCompletedTasks()
         XCTAssertEqual(db.getAllTasks().count, 1)
     }
+
+    func testSettingsStoreCachedUserProfileScopedByServerAndClearedOnLogout() {
+        let suiteName = "com.piks.tests.settings.\(UUID().uuidString)"
+        let store = SettingsStore(suiteName: suiteName)
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        let profile = UserProfile(
+            id: "u1",
+            username: "alice",
+            displayName: "Alice",
+            role: "admin",
+            hasVault: true
+        )
+        store.saveCachedUserProfile(profile, serverUrl: "https://piks.example.test/")
+
+        let loaded = store.loadCachedUserProfile(forServerUrl: "https://piks.example.test")
+        XCTAssertEqual(loaded, profile)
+        XCTAssertNil(store.loadCachedUserProfile(forServerUrl: "https://other.example.test"))
+
+        store.saveCachedUserProfile(nil, serverUrl: "https://piks.example.test")
+        XCTAssertNil(store.loadCachedUserProfile(forServerUrl: "https://piks.example.test"))
+    }
 }

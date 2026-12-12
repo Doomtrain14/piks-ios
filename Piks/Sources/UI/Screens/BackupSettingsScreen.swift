@@ -263,7 +263,7 @@ public struct BackupSettingsScreen: View {
 
                 // iOS Background Reliability Note
                 PiksCard {
-                    Label("iOS Background Backup Notes", systemImage: "battery.100.bolt")
+                    Label("iOS Background Backup Notes", systemImage: "battery.100percent.bolt")
                         .font(.piks(14, weight: .bold))
                         .foregroundStyle(c.ink)
                     Text("iOS schedules BGProcessingTask & BGAppRefreshTask automatically when Background App Refresh is enabled and best while charging on Wi-Fi. Keep Piks open briefly for very large initial backups.")

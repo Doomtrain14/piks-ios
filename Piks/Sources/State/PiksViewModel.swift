@@ -368,30 +368,56 @@ public final class PiksViewModel {
             return
         }
 
+        let hasCookie = container.cookieStore.hasSessionCookie()
+
         do {
             _ = try await container.api.getHealth(overrideBaseUrl: savedUrl)
             serverConnected = true
             serverUnreachable = false
             setupStatus = try? await container.api.getSetupStatus(overrideBaseUrl: savedUrl)
-            if container.cookieStore.hasSessionCookie() {
+            if hasCookie {
                 let me = try await container.api.me()
                 await onAuthenticated(me)
             }
         } catch let err as ApiException where err.status == 401 {
             serverConnected = true
             container.cookieStore.clear()
+            settings.saveCachedUserProfile(nil, serverUrl: savedUrl)
             user = nil
         } catch {
-            serverConnected = false
-            serverError = error.localizedDescription
-            container.diagnostics.log("Boot", "Server connect error: \(error.localizedDescription)")
+            // Cold-starting offline with a valid saved session cookie: restore the cached user profile
+            // so the user enters the app shell with the offline banner instead of being kicked to AuthScreen.
+            if hasCookie, let cachedUser = settings.loadCachedUserProfile(forServerUrl: savedUrl) {
+                serverConnected = true
+                serverUnreachable = true
+                applyOfflineSession(cachedUser)
+                container.diagnostics.log("Boot", "Offline cold start — restored cached profile for @\(cachedUser.username)")
+            } else {
+                serverConnected = false
+                serverError = error.localizedDescription
+                container.diagnostics.log("Boot", "Server connect error: \(error.localizedDescription)")
+            }
         }
+    }
+
+    private func applyOfflineSession(_ cachedUser: UserProfile) {
+        user = cachedUser
+        showInitialSetupWizard = false
+        vault.applyOfflineFallback(hasVault: cachedUser.hasVault, autoLockMins: cachedUser.autoLockMinutes)
+        if settings.backupSettings.autoBackupEnabled {
+            container.mediaScanner.startObserving()
+        }
+        checkIncomingSharedInbox()
     }
 
     public func onAppForegrounded() {
         let lockCfg = settings.appLockSettings
         if lockCfg.enabled && container.appLockManager.hasPin() && container.appLockManager.shouldLockOnForeground(timeoutSeconds: lockCfg.timeoutSeconds) {
             isAppLocked = true
+        }
+        if vault.checkAutoLockExpiration() {
+            refreshCacheStats()
+            showToast("Vault auto-locked")
         }
         if settings.backupSettings.autoBackupEnabled && user != nil {
             container.mediaScanner.startObserving()
@@ -528,6 +554,7 @@ public final class PiksViewModel {
     public func logout() async {
         try? await container.api.logout()
         container.cookieStore.clear()
+        settings.saveCachedUserProfile(nil, serverUrl: settings.serverUrl)
         container.vaultManager.resetOnLogout()
         container.backupCoordinator.cancelActiveUploads()
         container.database.clearAllTasks()
@@ -584,6 +611,7 @@ public final class PiksViewModel {
         settings.setMapTheme(ThemeMode.fromKey(profile.mapTheme))
 
         user = profile
+        settings.saveCachedUserProfile(profile, serverUrl: settings.serverUrl)
         serverUnreachable = false
 
         // Guided Initial Setup Wizard check (synced with server setupWizardCompleted)
@@ -826,11 +854,24 @@ public final class PiksViewModel {
 
     public func retryConnection() async {
         serverUnreachable = false
+        do {
+            let refreshed = try await container.api.me()
+            user = refreshed
+            settings.saveCachedUserProfile(refreshed, serverUrl: settings.serverUrl)
+            if vault.bundle == nil && refreshed.hasVault {
+                await vault.refreshFromServer(autoLockMins: refreshed.autoLockMinutes)
+            }
+        } catch let err as ApiException where err.status == 401 {
+            await logout()
+            return
+        } catch {
+            serverUnreachable = true
+            return
+        }
         await loadMedia(reset: true)
         await loadAlbums()
-        if let refreshed = try? await container.api.me() {
-            user = refreshed
-        }
+        await loadMemories()
+        await checkActiveEmptyTrashJob()
     }
 
     // MARK: - Selection & Media Actions
@@ -1565,13 +1606,18 @@ public final class PiksViewModel {
         }
     }
 
+    public func lockVault() {
+        vault.lockVault()
+        refreshCacheStats()
+        showToast("Vault locked")
+    }
+
     public func handleVaultAction() {
         switch vault.status {
         case .notSetup: showVaultSetup = true
         case .locked: showVaultUnlock = true
         case .unlocked:
-            vault.lockVault()
-            showToast("Vault locked")
+            lockVault()
         case .loading: break
         }
     }
@@ -1835,14 +1881,35 @@ public final class PiksViewModel {
     // MARK: - Helpers
 
     public func refreshCacheStats() {
-        cacheStats = container.mediaCache.stats()
+        Task.detached(priority: .utility) { [container] in
+            let nextStats = container.mediaCache.stats()
+            await MainActor.run { [weak self] in
+                self?.cacheStats = nextStats
+            }
+        }
+    }
+
+    public func setMaxCacheSizeMb(_ sizeMb: Int) {
+        settings.setMaxCacheSizeMb(sizeMb)
+        Task.detached(priority: .utility) { [container] in
+            container.mediaCache.trimToMaxBytes()
+            let nextStats = container.mediaCache.stats()
+            await MainActor.run { [weak self] in
+                self?.cacheStats = nextStats
+            }
+        }
     }
 
     public func clearMediaCache() {
-        container.mediaCache.clearAll()
         container.prefetcher.clearMemoryCaches()
-        refreshCacheStats()
-        showToast("Media cache cleared")
+        Task.detached(priority: .utility) { [container] in
+            container.mediaCache.clearAll()
+            let nextStats = container.mediaCache.stats()
+            await MainActor.run { [weak self] in
+                self?.cacheStats = nextStats
+                self?.showToast("Media cache cleared")
+            }
+        }
     }
 
     public func showToast(
@@ -1873,6 +1940,7 @@ public final class PiksViewModel {
     private func refreshUserProfile() async {
         if let me = try? await container.api.me() {
             user = me
+            settings.saveCachedUserProfile(me, serverUrl: settings.serverUrl)
         }
     }
 

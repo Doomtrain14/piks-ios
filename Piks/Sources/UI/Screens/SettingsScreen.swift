@@ -30,6 +30,9 @@ public struct SettingsScreen: View {
     @State private var confirmPin = ""
     @State private var pinError: String? = nil
 
+    // Media cache slider draft (trimmed off-main only on release)
+    @State private var cacheSizeDraftMb: Double = 512
+
     // In-app diagnostics & sign out
     @State private var showDiagnostics = false
     @State private var showSignOutConfirm = false
@@ -55,7 +58,11 @@ public struct SettingsScreen: View {
         .onAppear {
             displayNameInput = vm.user?.displayName ?? ""
             customHexInput = vm.settings.accentColorHex
+            cacheSizeDraftMb = Double(vm.settings.maxCacheSizeMb)
             vm.refreshCacheStats()
+        }
+        .onChange(of: vm.settings.maxCacheSizeMb) { _, next in
+            cacheSizeDraftMb = Double(next)
         }
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
         .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
@@ -202,7 +209,7 @@ public struct SettingsScreen: View {
                 } else if vm.vault.status == .locked {
                     PiksPrimaryButton(title: "Unlock Vault", icon: "lock.open.fill") { vm.showVaultUnlock = true }
                 } else {
-                    PiksSecondaryButton(title: "Lock Vault", icon: "lock.fill") { vm.vault.lockVault() }
+                    PiksSecondaryButton(title: "Lock Vault", icon: "lock.fill") { vm.lockVault() }
                     PiksSecondaryButton(title: "Rotate Passphrase", icon: "key.horizontal") { vm.showRotatePassphrase = true }
                 }
             }
@@ -499,22 +506,20 @@ public struct SettingsScreen: View {
             }
 
             HStack {
-                Text("Max cache size: \(vm.settings.maxCacheSizeMb) MB")
+                Text("Max cache size: \(Int(cacheSizeDraftMb)) MB")
                     .font(.piks(13))
                     .foregroundStyle(c.muted)
                 Spacer()
             }
             Slider(
-                value: Binding(
-                    get: { Double(vm.settings.maxCacheSizeMb) },
-                    set: { val in
-                        vm.settings.setMaxCacheSizeMb(Int(val))
-                        vm.container.mediaCache.trimToMaxBytes()
-                        vm.refreshCacheStats()
-                    }
-                ),
+                value: $cacheSizeDraftMb,
                 in: 0...4096,
-                step: 128
+                step: 128,
+                onEditingChanged: { editing in
+                    if !editing {
+                        vm.setMaxCacheSizeMb(Int(cacheSizeDraftMb))
+                    }
+                }
             )
             .tint(c.accent)
 

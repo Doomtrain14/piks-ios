@@ -345,6 +345,28 @@ public final class SettingsStore: @unchecked Sendable {
         defaults.set(accountKey, forKey: Keys.lastAccountKey)
     }
 
+    public func saveCachedUserProfile(_ profile: UserProfile?, serverUrl: String) {
+        let normalized = Self.normalizeServerUrl(serverUrl)
+        guard let profile, !normalized.isEmpty,
+              let data = try? JSONEncoder().encode(profile) else {
+            defaults.removeObject(forKey: Keys.cachedUserProfileJson)
+            defaults.removeObject(forKey: Keys.cachedUserProfileServer)
+            return
+        }
+        defaults.set(data, forKey: Keys.cachedUserProfileJson)
+        defaults.set(normalized, forKey: Keys.cachedUserProfileServer)
+    }
+
+    public func loadCachedUserProfile(forServerUrl serverUrl: String) -> UserProfile? {
+        let normalized = Self.normalizeServerUrl(serverUrl)
+        guard !normalized.isEmpty,
+              defaults.string(forKey: Keys.cachedUserProfileServer) == normalized,
+              let data = defaults.data(forKey: Keys.cachedUserProfileJson) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(UserProfile.self, from: data)
+    }
+
     public func hasCompletedOnboarding(accountKey: String) -> Bool {
         guard !accountKey.isEmpty else { return true }
         let list = Self.splitLines(defaults.string(forKey: Keys.onboardedAccounts))
@@ -449,6 +471,8 @@ public final class SettingsStore: @unchecked Sendable {
     private enum Keys {
         static let serverUrl = "server_url"
         static let lastAccountKey = "last_account_key"
+        static let cachedUserProfileJson = "cached_user_profile_json"
+        static let cachedUserProfileServer = "cached_user_profile_server"
         static let onboardedAccounts = "onboarded_accounts"
         static let themeMode = "theme_mode"
         static let mapTheme = "map_theme"

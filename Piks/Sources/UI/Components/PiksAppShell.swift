@@ -107,6 +107,10 @@ public struct PiksAppShell<Content: View>: View {
         .animation(.easeOut(duration: 0.18), value: searchFocused)
         .task(id: "\(vm.vault.status)_\(vm.vault.autoLockDeadlineEpochMs ?? 0)") {
             while !Task.isCancelled && vm.vault.status == .unlocked {
+                if vm.vault.checkAutoLockExpiration() {
+                    vm.refreshCacheStats()
+                    break
+                }
                 if let dl = vm.vault.autoLockDeadlineEpochMs {
                     let remMs = max(0, dl - Int64(Date().timeIntervalSince1970 * 1000))
                     let mins = max(1, Int(ceil(Double(remMs) / 60_000.0)))

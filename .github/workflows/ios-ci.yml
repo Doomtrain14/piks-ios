@@ -46,7 +46,10 @@ jobs:
           xcodegen --version
 
       - name: Generate Xcode project
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          git diff --exit-code -- Piks/Info.plist Piks/Piks.entitlements \
+            PiksShareExtension/Info.plist PiksShareExtension/PiksShareExtension.entitlements
 
       - name: Build unsigned Release iOS app (device arm64)
         run: |
@@ -75,6 +78,30 @@ jobs:
           ls -lh "dist/${IPA_NAME}"
           unzip -l "dist/${IPA_NAME}" | head -n 40
           echo "ipa_name=${IPA_NAME}" >> "$GITHUB_ENV"
+
+      - name: Verify packaged IPA metadata
+        run: |
+          python3 - "dist/$ipa_name" "${{ steps.version.outputs.version }}" <<'PY'
+          import plistlib
+          import sys
+          from zipfile import ZipFile
+
+          app = "Payload/Piks.app"
+          with ZipFile(sys.argv[1]) as ipa:
+              info = plistlib.loads(ipa.read(f"{app}/Info.plist"))
+              share = plistlib.loads(ipa.read(f"{app}/PlugIns/PiksShareExtension.appex/Info.plist"))
+
+          extension = share.get("NSExtension", {})
+          if (extension.get("NSExtensionPointIdentifier") != "com.apple.share-services"
+                  or not extension.get("NSExtensionPrincipalClass")):
+              sys.exit("PiksShareExtension.appex is missing its Share Extension metadata")
+          for key in ("NSPhotoLibraryUsageDescription", "NSPhotoLibraryAddUsageDescription"):
+              if not info.get(key):
+                  sys.exit(f"Piks.app is missing {key}")
+          for bundle, plist in (("Piks.app", info), ("PiksShareExtension.appex", share)):
+              if plist.get("CFBundleShortVersionString") != sys.argv[2]:
+                  sys.exit(f"{bundle} does not have expected version {sys.argv[2]}")
+          PY
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@v4

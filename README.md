@@ -29,9 +29,9 @@ Every push to `main` runs `.github/workflows/ios-ci.yml` on `macos-latest`:
 
 1. Syncs `version.properties` (`major.minor.build`) into `project.yml`
 2. Runs `swift test` on `Packages/PiksCore` (crypto, API client, SQLite, LRU cache, policies)
-3. Generates `Piks.xcodeproj` with **XcodeGen**
+3. Generates `Piks.xcodeproj` with **XcodeGen**, using the checked-in Info.plists and entitlements as build settings so XcodeGen doesn't overwrite them
 4. Compiles Release `arm64` (`Piks.app` + embedded `PiksShareExtension.appex`) unsigned
-5. Packages and uploads `Piks-v<major>.<minor>.<build>-unsigned.ipa` as a build artifact (and publishes a GitHub Release when pushing a `v*` tag)
+5. Packages `Piks-v<major>.<minor>.<build>-unsigned.ipa`, validates its app and extension metadata, and uploads it as a build artifact (and publishes a GitHub Release when pushing a `v*` tag)
 
 ### Versioning
 
@@ -45,9 +45,9 @@ python scripts/sync_version.py --bump
 
 ## Installing on Your iPhone (Free, $0/yr)
 
-1. Download the latest **`Piks-vX.Y.Z-unsigned.ipa`** from the repository's **Actions** tab (or **Releases**).
+1. Download the latest **`Piks-vX.Y.Z-unsigned.ipa`** (v0.0.6 or later) from the repository's **Actions** tab (or **Releases**). The v0.0.5 IPA is missing Share Extension and app permission metadata.
 2. Install using either:
-   - **Sideloadly (Windows)**: Connect your iPhone over USB/Wi-Fi, drag the `.ipa` into Sideloadly, enter your Apple ID, and click **Start**.
+   - **Sideloadly (Windows)**: Connect your iPhone over USB/Wi-Fi and drag the `.ipa` into Sideloadly. For a main-app-only install, choose **Advanced Options → Remove App Extensions** before entering your Apple ID and clicking **Start**.
    - **SideStore (On-device Wi-Fi refresh)**: Import the `.ipa` directly in SideStore on your iPhone.
-3. On your iPhone, go to **Settings → General → VPN & Device Management** and trust your developer profile.
-4. *(Free Apple ID note)* Free Apple IDs require refreshing every 7 days and allow up to 3 active signed apps (and 10 App IDs). If you hit the free App ID limit because of `PiksShareExtension`, Sideloadly has an option under **Advanced Options → Remove App Extensions** to install only the main app.
+3. On your iPhone, enable **Settings → Privacy & Security → Developer Mode**, restart, and confirm. If prompted to trust the developer, go to **Settings → General → VPN & Device Management** and trust your developer profile.
+4. Free Apple IDs require refreshing every 7 days and allow up to 3 active signed apps (and 10 App IDs). Removing the extension disables **Share to Piks** from the iOS share sheet; you can still import photos from inside Piks.

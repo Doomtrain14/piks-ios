@@ -523,28 +523,52 @@ public final class PiksViewModel {
         serverError = nil
     }
 
-    public func login(username: String, password: String) async {
+    public func login(serverUrl rawUrl: String? = nil, username: String, password: String) async {
         authSubmitting = true
         authError = nil
         defer { authSubmitting = false }
+        if let rawUrl {
+            let normalized = SettingsStore.normalizeServerUrl(rawUrl)
+            guard !normalized.isEmpty else {
+                authError = "Enter your Piks server URL"
+                return
+            }
+            if normalized != serverUrl || !serverConnected {
+                settings.setServerUrl(normalized)
+                serverUrl = normalized
+            }
+        }
         do {
             let profile = try await container.api.login(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+            serverConnected = true
             await onAuthenticated(profile)
         } catch {
             authError = error.localizedDescription
         }
     }
 
-    public func register(username: String, displayName: String, password: String) async {
+    public func register(serverUrl rawUrl: String? = nil, username: String, displayName: String, password: String) async {
         authSubmitting = true
         authError = nil
         defer { authSubmitting = false }
+        if let rawUrl {
+            let normalized = SettingsStore.normalizeServerUrl(rawUrl)
+            guard !normalized.isEmpty else {
+                authError = "Enter your Piks server URL"
+                return
+            }
+            if normalized != serverUrl || !serverConnected {
+                settings.setServerUrl(normalized)
+                serverUrl = normalized
+            }
+        }
         do {
             let profile = try await container.api.register(
                 username: username.trimmingCharacters(in: .whitespacesAndNewlines),
                 displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
                 password: password
             )
+            serverConnected = true
             await onAuthenticated(profile)
         } catch {
             authError = error.localizedDescription
@@ -1529,9 +1553,11 @@ public final class PiksViewModel {
         }
     }
 
-    public func scanLocalCleanup() async {
+    public func scanLocalCleanup(clearSummary: Bool = true) async {
         scanningLocalCleanup = true
-        localCleanupSummary = nil
+        if clearSummary {
+            localCleanupSummary = nil
+        }
         defer { scanningLocalCleanup = false }
         localCleanupScan = await Task.detached(priority: .userInitiated) { [container] in
             await container.localSpaceCleaner.scanReclaimable()
@@ -1550,7 +1576,7 @@ public final class PiksViewModel {
         }
         localCleanupProgress = nil
         localCleanupSummary = summary
-        await scanLocalCleanup()
+        await scanLocalCleanup(clearSummary: false)
         showToast("Freed \(FormatUtils.formatBytes(summary.freedBytes))")
     }
 

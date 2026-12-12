@@ -32,9 +32,16 @@ public struct PiksAppShell<Content: View>: View {
         vm.pendingUploadCount > 0 || vm.emptyTrashJob?.isRunning == true || vm.bulkTransferProgress != nil
     }
 
+    private var drawerOffsetX: CGFloat {
+        if drawerOpen {
+            return min(0, max(-drawerWidth, drawerDragOffset))
+        } else {
+            return -drawerWidth + min(drawerWidth, max(0, drawerDragOffset))
+        }
+    }
+
     private var drawerProgress: CGFloat {
-        let base: CGFloat = drawerOpen ? drawerWidth : 0
-        return min(1, max(0, (base + drawerDragOffset) / drawerWidth))
+        min(1, max(0, (drawerOffsetX + drawerWidth) / drawerWidth))
     }
 
     private func openDrawer() {
@@ -73,6 +80,33 @@ public struct PiksAppShell<Content: View>: View {
             .background(c.canvas)
             .zIndex(0)
 
+            // Left-edge swipe-to-open gesture strip (smartly disabled on Places map so map panning stays unobstructed)
+            if !drawerOpen && vm.section != .places {
+                Color.clear
+                    .frame(width: 22)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .gesture(
+                        DragGesture(minimumDistance: 10)
+                            .onChanged { val in
+                                guard !drawerOpen else { return }
+                                if val.translation.width > 0 && abs(val.translation.width) > abs(val.translation.height) * 0.8 {
+                                    drawerDragOffset = min(drawerWidth, val.translation.width)
+                                }
+                            }
+                            .onEnded { val in
+                                guard !drawerOpen else { return }
+                                if val.translation.width > 70 || val.predictedEndTranslation.width > 140 {
+                                    PiksHaptics.tick()
+                                    openDrawer()
+                                } else {
+                                    closeDrawer()
+                                }
+                            }
+                    )
+                    .zIndex(5)
+            }
+
             // Scrim overlay — always animated smoothly on BOTH open and close
             Color.black
                 .opacity(0.45 * Double(drawerProgress))
@@ -81,10 +115,10 @@ public struct PiksAppShell<Content: View>: View {
                 .onTapGesture { closeDrawer() }
                 .zIndex(10)
 
-            // Slide-out Navigation Drawer — offset-driven for butter-smooth open, close, and swipe-left dismiss
+            // Slide-out Navigation Drawer — offset-driven for butter-smooth open, close, edge-swipe open, and swipe-left dismiss
             drawerSheet
                 .frame(width: drawerWidth)
-                .offset(x: (drawerOpen ? 0 : -drawerWidth) + min(0, drawerDragOffset))
+                .offset(x: drawerOffsetX)
                 .allowsHitTesting(drawerOpen)
                 .gesture(
                     DragGesture(minimumDistance: 12)
@@ -503,104 +537,79 @@ public struct PiksAppShell<Content: View>: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Slide-out Navigation Drawer
+    // MARK: - Slide-out Navigation Drawer (matches Android PiksDrawerContent 1:1)
 
     private var drawerSheet: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1"
+        let settingsActive = vm.section == .settings || vm.section == .backup
+
+        return VStack(alignment: .leading, spacing: 0) {
+            // Brand header matching Android & Web sidebar
+            HStack(spacing: 12) {
+                PiksShutterLogo(size: 34, animating: hasActiveBackgroundTask)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Piks")
+                        .font(.piks(19, weight: .bold))
+                        .foregroundStyle(c.ink)
+                    Text("PRIVATE VAULT · v\(appVersion)")
+                        .font(.piks(10, weight: .semibold))
+                        .tracking(1.0)
+                        .foregroundStyle(c.subtle)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 20)
+            .frame(height: 66)
+
+            Rectangle().fill(c.border).frame(height: 1)
+
+            // Scrollable LIBRARY & WORKSPACE nav sections
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    // Brand + Version header
-                    HStack(spacing: 10) {
-                        PiksShutterLogo(size: 28, animating: hasActiveBackgroundTask)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Piks")
-                                .font(.piks(18, weight: .bold))
-                                .foregroundStyle(c.ink)
-                            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1")")
-                                .font(.piks(11))
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("LIBRARY")
+                            .font(.piks(10.5, weight: .semibold))
+                            .tracking(1.0)
+                            .foregroundStyle(c.subtle)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+
+                        drawerItem(.photos, label: "Photos")
+                        drawerItem(.favorites, label: "Favorites")
+                        drawerItem(.albums, label: "Albums", badge: vm.albums.count)
+                        drawerItem(.places, label: "Places")
+                        drawerItem(.trash, label: "Trash", badge: vm.user?.trashCount ?? 0)
+                    }
+
+                    if vm.user?.isAdmin == true {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("WORKSPACE")
+                                .font(.piks(10.5, weight: .semibold))
+                                .tracking(1.0)
                                 .foregroundStyle(c.subtle)
-                        }
-                        Spacer()
-                        Button {
-                            PiksHaptics.tap()
-                            vm.toggleLightDarkTheme()
-                        } label: {
-                            ZStack {
-                                Image(systemName: c.isDark ? "moon.fill" : "sun.max.fill")
-                                    .id(c.isDark)
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(c.accent)
-                                    .rotationEffect(.degrees(c.isDark ? 0 : 180))
-                                    .transition(.scale(scale: 0.7).combined(with: .opacity))
-                            }
-                            .frame(width: 36, height: 36)
-                            .background(c.surfaceSubtle)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
-                            .animation(.spring(response: 0.42, dampingFraction: 0.65), value: c.isDark)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(c.isDark ? "Switch to light mode" : "Switch to dark mode")
-                    }
-                    .padding(.top, 8)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 4)
 
-                    // User card + Storage quota bar
-                    if let u = vm.user {
-                        VStack(alignment: .leading, spacing: 8) {
-                            HStack(spacing: 10) {
-                                PiksAvatarView(
-                                    userId: u.id,
-                                    displayName: u.displayName,
-                                    hasAvatar: u.hasAvatar,
-                                    avatarVersion: u.avatarUpdatedAt,
-                                    prefetcher: vm.container.prefetcher,
-                                    size: 40
-                                )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(u.displayName)
-                                        .font(.piks(14, weight: .semibold))
-                                        .foregroundStyle(c.ink)
-                                        .lineLimit(1)
-                                    Text("@\(u.username)")
-                                        .font(.piks(11.5))
-                                        .foregroundStyle(c.muted)
-                                }
-                            }
-                            HStack(spacing: 6) {
-                                PiksIconDriveStorage(size: 15)
-                                Text("Storage")
-                                    .font(.piks(11.5, weight: .medium))
-                                    .foregroundStyle(c.muted)
-                                Spacer()
-                                Text(FormatUtils.formatBytes(u.usedBytes))
-                                    .font(.piks(11.5, weight: .semibold))
-                                    .foregroundStyle(c.ink)
-                            }
-                            if u.quotaBytes > 0 {
-                                let ratio = min(1.0, Double(u.usedBytes) / Double(max(1, u.quotaBytes)))
-                                ProgressView(value: ratio)
-                                    .tint(ratio > 0.9 ? c.danger : c.accent)
-                                Text("\(FormatUtils.formatBytes(u.usedBytes)) of \(FormatUtils.formatBytes(u.quotaBytes))")
-                                    .font(.piks(11))
-                                    .foregroundStyle(c.muted)
-                            } else {
-                                Text("\(FormatUtils.formatBytes(u.usedBytes)) used")
-                                    .font(.piks(11))
-                                    .foregroundStyle(c.muted)
-                            }
+                            drawerItem(.admin, label: "Administration")
                         }
-                        .padding(12)
-                        .background(c.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 16)
+            }
 
-                    // Live Vault button with Auto-Lock countdown & near-expiry warning tint (<2m)
+            Rectangle().fill(c.border).frame(height: 1)
+
+            // Bottom quick controls (equal-width animated Vault + Theme) + Storage card + Profile/Settings/Logout footer
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 8) {
+                    // Equal-width animated Vault Lock button
                     Button {
                         PiksHaptics.tap()
                         closeDrawer()
                         vm.handleVaultAction()
                     } label: {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 5) {
                             ZStack {
                                 vaultStatusIcon
                                     .id("\(vm.vault.status)_\(vaultNearExpiry)")
@@ -608,21 +617,16 @@ public struct PiksAppShell<Content: View>: View {
                             }
                             .animation(.spring(response: 0.30, dampingFraction: 0.68), value: vm.vault.status)
                             .animation(.easeInOut(duration: 0.22), value: vaultNearExpiry)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text("Encryption Vault")
-                                    .font(.piks(13, weight: .semibold))
-                                    .foregroundStyle(c.ink)
-                                Text(vaultStatusLabel)
-                                    .font(.piks(11.5, weight: .medium))
-                                    .foregroundStyle(vaultTint)
-                            }
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.caption)
-                                .foregroundStyle(c.subtle)
+
+                            Text(drawerVaultCompactLabel)
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(vaultTint)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
                         .background(vaultSoftBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                         .overlay(
@@ -635,48 +639,176 @@ public struct PiksAppShell<Content: View>: View {
                     }
                     .buttonStyle(.plain)
 
-                    Divider().background(c.border)
+                    // Equal-width animated Dark/Light Theme toggle button
+                    Button {
+                        PiksHaptics.tap()
+                        vm.toggleLightDarkTheme()
+                    } label: {
+                        HStack(spacing: 6) {
+                            ZStack {
+                                Image(systemName: c.isDark ? "moon.fill" : "sun.max.fill")
+                                    .id(c.isDark)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(c.accent)
+                                    .rotationEffect(.degrees(c.isDark ? 0 : 180))
+                                    .transition(.scale(scale: 0.7).combined(with: .opacity))
+                            }
+                            .animation(.spring(response: 0.42, dampingFraction: 0.65), value: c.isDark)
 
-                    // Library section
-                    drawerItem(.photos, label: "Photos")
-                    drawerItem(.favorites, label: "Favorites")
-                    drawerItem(.albums, label: "Albums", badge: vm.albums.count + vm.sharedAlbums.count)
-                    drawerItem(.places, label: "Places")
-                    drawerItem(.trash, label: "Trash", badge: vm.user?.trashCount ?? 0)
+                            Text(c.isDark ? "Dark" : "Light")
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                                .lineLimit(1)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 44)
+                        .background(c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(c.isDark ? "Switch to light mode" : "Switch to dark mode")
+                }
 
-                    Divider().background(c.border)
+                // Storage card with cyan-blue gradient bar & folder path
+                if let u = vm.user {
+                    let quotaPct: Int? = u.quotaBytes > 0
+                        ? min(100, max(0, Int((Double(u.usedBytes) / Double(u.quotaBytes)) * 100.0)))
+                        : nil
 
-                    drawerItem(.backup, label: "Auto Backup", badge: vm.pendingUploadCount)
-                    drawerItem(.settings, label: "Settings")
-                    if vm.user?.isAdmin == true {
-                        drawerItem(.admin, label: "Admin Dashboard")
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            HStack(spacing: 6) {
+                                PiksIconDriveStorage(size: 15)
+                                Text("Storage")
+                                    .font(.piks(12, weight: .medium))
+                                    .foregroundStyle(c.muted)
+                            }
+                            Spacer()
+                            Text(FormatUtils.formatBytes(u.usedBytes))
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                        }
+
+                        if let pct = quotaPct {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(c.border)
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(
+                                            pct > 90
+                                                ? AnyShapeStyle(c.danger)
+                                                : AnyShapeStyle(
+                                                    LinearGradient(
+                                                        colors: [c.accent, Color(hex: 0x06B6D4)],
+                                                        startPoint: .leading,
+                                                        endPoint: .trailing
+                                                    )
+                                                )
+                                        )
+                                        .frame(width: geo.size.width * max(0.04, CGFloat(pct) / 100.0))
+                                }
+                            }
+                            .frame(height: 6)
+
+                            Text("\(pct)% of \(FormatUtils.formatBytes(u.quotaBytes))")
+                                .font(.piks(11))
+                                .foregroundStyle(c.subtle)
+                        } else {
+                            Text("Folder: \(u.username.lowercased())/")
+                                .font(.piks(11))
+                                .foregroundStyle(c.subtle)
+                        }
+                    }
+                    .padding(12)
+                    .background(c.surfaceSubtle.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(c.border, lineWidth: 1))
+
+                    // Profile / Settings / Logout footer row
+                    HStack(spacing: 4) {
+                        Button {
+                            PiksHaptics.tap()
+                            vm.navigate(to: .settings)
+                            closeDrawer()
+                        } label: {
+                            HStack(spacing: 10) {
+                                PiksAvatarView(
+                                    userId: u.id,
+                                    displayName: u.displayName,
+                                    hasAvatar: u.hasAvatar,
+                                    avatarVersion: u.avatarUpdatedAt,
+                                    prefetcher: vm.container.prefetcher,
+                                    size: 34
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(u.displayName)
+                                        .font(.piks(13.5, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                        .lineLimit(1)
+                                    Text("@\(u.username)")
+                                        .font(.piks(11.5))
+                                        .foregroundStyle(c.subtle)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.vertical, 4)
+                            .padding(.horizontal, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            PiksHaptics.tap()
+                            vm.navigate(to: .settings)
+                            closeDrawer()
+                        } label: {
+                            PiksIconSettings(active: settingsActive, size: 19, inactiveTint: c.subtle)
+                                .frame(width: 36, height: 36)
+                                .background(settingsActive ? c.accentSoft : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .stroke(settingsActive ? c.accent.opacity(0.25) : Color.clear, lineWidth: 1)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Settings")
+
+                        Button {
+                            PiksHaptics.tap()
+                            closeDrawer()
+                            Task { await vm.logout() }
+                        } label: {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(c.subtle)
+                                .frame(width: 36, height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Sign out")
                     }
                 }
-                .padding(16)
             }
-
-            Divider().background(c.border)
-            Button {
-                closeDrawer()
-                Task { await vm.logout() }
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("Sign Out")
-                        .font(.piks(13.5, weight: .semibold))
-                    Spacer()
-                }
-                .foregroundStyle(c.danger)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+            .padding(14)
         }
         .background(c.surface)
         .overlay(alignment: .trailing) { Rectangle().fill(c.borderStrong).frame(width: 1) }
+    }
+
+    private var drawerVaultCompactLabel: String {
+        switch vm.vault.status {
+        case .unlocked: return vaultCountdownText
+        case .locked: return "Locked"
+        case .notSetup, .loading: return "Vault"
+        }
     }
 
     private func drawerItem(_ target: NavSection, label: String, badge: Int = 0) -> some View {

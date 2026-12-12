@@ -1,21 +1,33 @@
 import SwiftUI
 import PiksCore
 
-/// Auto Backup & Free Up Device Space screen matching Android's BackupSettingsScreen 1:1.
+/// Background Auto-Backup screen matching Android's BackupSettingsScreen 1:1.
 public struct BackupSettingsScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
-
-    @State private var confirmCleanup = false
 
     private var cfg: BackupSettings { vm.settings.backupSettings }
 
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Auto Backup")
-                    .font(.piks(20, weight: .bold))
-                    .foregroundStyle(c.ink)
+                HStack(spacing: 8) {
+                    Button {
+                        PiksHaptics.tap()
+                        vm.navigate(to: .settings)
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(c.ink)
+                            .frame(width: 32, height: 32)
+                            .background(c.surfaceSubtle)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    Text("Auto Backup")
+                        .font(.piks(20, weight: .bold))
+                        .foregroundStyle(c.ink)
+                }
 
                 if let banner = vm.backupDiagnosticBanner {
                     HStack(alignment: .top, spacing: 10) {
@@ -210,57 +222,6 @@ public struct BackupSettingsScreen: View {
                     }
                 }
 
-                // Free Up Device Space
-                PiksCard {
-                    Label("Free Up Device Space", systemImage: "sparkles.rectangle.stack")
-                        .font(.piks(15, weight: .bold))
-                        .foregroundStyle(c.ink)
-                    Text("Safely remove local iPhone copies of photos and videos already confirmed backed up to Piks.")
-                        .font(.piks(12.5))
-                        .foregroundStyle(c.muted)
-
-                    PiksSecondaryButton(
-                        title: vm.scanningLocalCleanup ? "Scanning..." : "Scan Reclaimable Media",
-                        icon: "magnifyingglass"
-                    ) {
-                        Task { await vm.scanLocalCleanup() }
-                    }
-
-                    if !vm.localCleanupScan.items.isEmpty {
-                        Text("Found \(vm.localCleanupScan.items.count) backed-up items (\(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes))) on this iPhone.")
-                            .font(.piks(13, weight: .semibold))
-                            .foregroundStyle(c.accent)
-
-                        PiksPrimaryButton(
-                            title: "Free Up \(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes))",
-                            icon: "trash",
-                            danger: true
-                        ) {
-                            confirmCleanup = true
-                        }
-                    } else if vm.localCleanupScan.scannedCount > 0 {
-                        Text("Your iPhone is clean — no duplicate local copies to remove.")
-                            .font(.piks(12.5))
-                            .foregroundStyle(c.success)
-                    }
-
-                    if let prog = vm.localCleanupProgress {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Cleaning \(prog.processed)/\(prog.total) · Freed \(FormatUtils.formatBytes(prog.freedBytes))")
-                                .font(.piks(12, weight: .semibold))
-                                .foregroundStyle(c.ink)
-                            ProgressView(value: Double(prog.processed), total: Double(max(1, prog.total)))
-                                .tint(c.accent)
-                        }
-                    }
-
-                    if let sum = vm.localCleanupSummary {
-                        Text("Removed \(sum.deletedCount) local items (\(FormatUtils.formatBytes(sum.freedBytes)) freed).")
-                            .font(.piks(12.5, weight: .semibold))
-                            .foregroundStyle(c.success)
-                    }
-                }
-
                 // iOS Background Reliability Note
                 PiksCard {
                     Label("iOS Background Backup Notes", systemImage: "battery.100percent.bolt")
@@ -274,13 +235,5 @@ public struct BackupSettingsScreen: View {
             .padding(14)
         }
         .background(c.canvas)
-        .alert("Remove local copies?", isPresented: $confirmCleanup) {
-            Button("Cancel", role: .cancel) {}
-            Button("Free Up Space", role: .destructive) {
-                Task { await vm.runLocalCleanup() }
-            }
-        } message: {
-            Text("iOS will ask you to confirm deleting \(vm.localCleanupScan.items.count) backed-up photos/videos from your iPhone. Your Piks server copies remain untouched.")
-        }
     }
 }

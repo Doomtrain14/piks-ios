@@ -146,6 +146,10 @@ private struct PiksRootView: View {
             minSplashDone = true
         }
         .sheet(item: $vm.activeSheet, onDismiss: { vm.flushPendingSheetAfterDismiss() }) { sheet in
+            let isDarkStudioSheet: Bool = {
+                if case .photoEditor = sheet { return true }
+                return false
+            }()
             Group {
                 switch sheet {
                 case .upload:
@@ -171,7 +175,7 @@ private struct PiksRootView: View {
                 }
             }
             .environment(\.piksColors, colorTokens)
-            .preferredColorScheme(preferredScheme)
+            .preferredColorScheme(isDarkStudioSheet ? .dark : preferredScheme)
         }
     }
 

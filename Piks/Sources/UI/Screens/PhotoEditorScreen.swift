@@ -2,8 +2,10 @@ import SwiftUI
 import PiksCore
 
 /// In-app non-destructive Photo Editor matching Android's PhotoEditorScreen 1:1:
-/// Crop + aspect presets, rotate L/R, flip horizontal, brightness/contrast/saturation/warmth,
-/// and Save Copy to Piks / Save to Photos / Share.
+/// - Dark studio chrome (#0A0A0D stage / #141418 control deck)
+/// - Top Save dropdown menu (Save copy to Piks / Save to Device / Share edited) + Reset
+/// - Single active adjustment channel slider with live numeric readout (+12, 110%)
+/// - Bottom Crop & Rotate | Adjust pill switcher
 public struct PhotoEditorScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
@@ -16,168 +18,360 @@ public struct PhotoEditorScreen: View {
     @State private var loadFailed = false
     @State private var params = PhotoEditParams()
     @State private var selectedAspect: CropAspectPreset = .free
-    @State private var activeTab: EditorTab = .adjust
+    @State private var activeTab: EditorTab = .crop
+    @State private var activeAdjust: AdjustChannel = .brightness
     @State private var exporting = false
     @State private var previewRenderTask: Task<Void, Never>? = nil
 
-    private enum EditorTab: String, CaseIterable {
-        case adjust = "Adjust"
-        case crop = "Crop & Transform"
+    private enum EditorTab {
+        case crop
+        case adjust
     }
+
+    private enum AdjustChannel: String, CaseIterable {
+        case brightness = "Brightness"
+        case contrast = "Contrast"
+        case saturation = "Saturation"
+        case warmth = "Warmth"
+    }
+
+    private static let studioBg = Color(hex: 0x0A0A0D)
+    private static let deckBg = Color(hex: 0x141418)
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                // Preview canvas
-                ZStack {
-                    Color.black
-                    if let img = previewImage ?? previewBaseImage ?? sourceImage {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFit()
-                            .padding(12)
-                    } else if loadFailed {
-                        VStack(spacing: 12) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 32))
-                                .foregroundStyle(c.warning)
-                            Text("Couldn't load photo for editing")
-                                .font(.piks(14, weight: .semibold))
-                                .foregroundStyle(.white)
-                            Button("Retry") {
-                                Task { await loadSourceImage() }
-                            }
-                            .font(.piks(13.5, weight: .semibold))
+        VStack(spacing: 0) {
+            // Top dark studio toolbar
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Button {
+                        vm.editingMedia = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 8)
-                            .background(c.accent)
-                            .clipShape(Capsule())
-                        }
-                    } else {
-                        ProgressView().tint(.white)
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .disabled(exporting)
+
+                    Text("Edit Photo")
+                        .font(.piks(16, weight: .semibold))
+                        .foregroundStyle(.white)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                // Controls deck
-                VStack(spacing: 12) {
-                    Picker("Mode", selection: $activeTab) {
-                        ForEach(EditorTab.allCases, id: \.self) { t in
-                            Text(t.rawValue).tag(t)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: activeTab) { _, _ in
-                        PiksHaptics.tick()
-                    }
+                Spacer()
 
-                    if activeTab == .adjust {
-                        VStack(spacing: 8) {
-                            sliderRow("Brightness", value: $params.brightness, range: -50...50)
-                            sliderRow("Contrast", value: $params.contrast, range: 0.5...1.5)
-                            sliderRow("Saturation", value: $params.saturation, range: 0...2)
-                            sliderRow("Warmth", value: $params.warmth, range: -50...50)
-                        }
-                    } else {
-                        VStack(spacing: 12) {
-                            HStack(spacing: 10) {
-                                PiksSecondaryButton(title: "Rotate L", icon: "rotate.left") {
-                                    PiksHaptics.tap()
-                                    params = params.rotatedLeft()
-                                }
-                                PiksSecondaryButton(title: "Rotate R", icon: "rotate.right") {
-                                    PiksHaptics.tap()
-                                    params = params.rotatedRight()
-                                }
-                                PiksSecondaryButton(title: "Flip", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
-                                    PiksHaptics.tap()
-                                    params = params.toggledFlip()
-                                }
-                            }
-
-                            ScrollView(.horizontal, showsIndicators: false) {
-                                HStack(spacing: 8) {
-                                    ForEach(CropAspectPreset.allCases) { preset in
-                                        let active = selectedAspect == preset
-                                        Button {
-                                            PiksHaptics.tap()
-                                            selectedAspect = preset
-                                            applyAspect(preset)
-                                        } label: {
-                                            Text(preset.label)
-                                                .font(.piks(12.5, weight: .semibold))
-                                                .foregroundStyle(active ? .white : c.ink)
-                                                .padding(.horizontal, 12)
-                                                .padding(.vertical, 7)
-                                                .background(active ? c.accent : c.surfaceSubtle)
-                                                .clipShape(Capsule())
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                            }
-                        }
+                if params.hasChanges {
+                    Button {
+                        PiksHaptics.tap()
+                        params = PhotoEditParams()
+                        selectedAspect = .free
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 36, height: 36)
+                            .contentShape(Rectangle())
                     }
-
-                    // Export action row
-                    HStack(spacing: 8) {
-                        PiksSecondaryButton(title: "Save Device", icon: "square.and.arrow.down") {
-                            PiksHaptics.tap()
-                            Task { await exportToDevice() }
-                        }
-                        .disabled(exporting || sourceImage == nil)
-                        PiksSecondaryButton(title: "Share", icon: "square.and.arrow.up") {
-                            PiksHaptics.tap()
-                            Task { await exportAndShare() }
-                        }
-                        .disabled(exporting || sourceImage == nil)
-                        PiksPrimaryButton(title: "Save to Piks", icon: "icloud.and.arrow.up", loading: exporting, disabled: sourceImage == nil) {
-                            PiksHaptics.tap()
-                            Task { await exportCopyToPiks() }
-                        }
-                    }
+                    .buttonStyle(.plain)
+                    .disabled(exporting)
+                    .accessibilityLabel("Reset edits")
                 }
-                .padding(14)
-                .background(c.surface)
+
+                Menu {
+                    Button {
+                        PiksHaptics.tap()
+                        Task { await exportCopyToPiks() }
+                    } label: {
+                        Label("Save copy to Piks", systemImage: "icloud.and.arrow.up")
+                    }
+                    Button {
+                        PiksHaptics.tap()
+                        Task { await exportToDevice() }
+                    } label: {
+                        Label("Save to Device", systemImage: "square.and.arrow.down")
+                    }
+                    Button {
+                        PiksHaptics.tap()
+                        Task { await exportAndShare() }
+                    } label: {
+                        Label("Share edited", systemImage: "square.and.arrow.up")
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        if exporting {
+                            ProgressView()
+                                .tint(.white)
+                                .scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "tray.and.arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                        }
+                        Text(exporting ? "Saving…" : "Save")
+                            .font(.piks(13.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(sourceImage != nil && !exporting ? c.accent : Color.white.opacity(0.16))
+                    .clipShape(Capsule())
+                }
+                .disabled(sourceImage == nil || exporting)
             }
-            .navigationTitle("Edit Photo")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { vm.editingMedia = nil }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .background(Self.studioBg)
+
+            // Main live preview stage
+            ZStack {
+                Self.studioBg
+                if let img = previewImage ?? previewBaseImage ?? sourceImage {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                } else if loadFailed {
+                    VStack(spacing: 12) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 30))
+                            .foregroundStyle(Color(hex: 0xFB7185))
+                        Text("Couldn't load photo for editing")
+                            .font(.piks(14, weight: .semibold))
+                            .foregroundStyle(.white)
+                        Button("Retry") {
+                            Task { await loadSourceImage() }
+                        }
+                        .font(.piks(13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(c.accent)
+                        .clipShape(Capsule())
+                    }
+                } else {
+                    VStack(spacing: 10) {
+                        ProgressView().tint(c.accent)
+                        Text("Loading full photo…")
+                            .font(.piks(12.5))
+                            .foregroundStyle(.white.opacity(0.72))
+                    }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
-                    if params.hasChanges {
-                        Button("Reset") {
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // Bottom dark studio control panel (#141418)
+            VStack(spacing: 12) {
+                if activeTab == .crop {
+                    // Aspect ratio preset pills
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(CropAspectPreset.allCases) { preset in
+                                let active = selectedAspect == preset
+                                Button {
+                                    PiksHaptics.tap()
+                                    selectedAspect = preset
+                                    applyAspect(preset)
+                                } label: {
+                                    Text(preset.label)
+                                        .font(.piks(12.5, weight: active ? .semibold : .medium))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(active ? c.accent : Color.white.opacity(0.08))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    // Rotate L / Rotate R / Flip quick actions
+                    HStack(spacing: 0) {
+                        editorQuickAction(icon: "rotate.left", label: "Rotate L") {
                             PiksHaptics.tap()
-                            params = PhotoEditParams()
                             selectedAspect = .free
+                            params = params.rotatedLeft()
+                        }
+                        editorQuickAction(icon: "rotate.right", label: "Rotate R") {
+                            PiksHaptics.tap()
+                            selectedAspect = .free
+                            params = params.rotatedRight()
+                        }
+                        editorQuickAction(
+                            icon: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                            label: "Flip",
+                            active: params.flipHorizontal
+                        ) {
+                            PiksHaptics.tap()
+                            params = params.toggledFlip()
                         }
                     }
+                } else {
+                    // Adjustment channel chips
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(AdjustChannel.allCases, id: \.self) { channel in
+                                let selected = activeAdjust == channel
+                                let modified = isChannelModified(channel)
+                                Button {
+                                    PiksHaptics.tap()
+                                    activeAdjust = channel
+                                } label: {
+                                    Text(channel.rawValue)
+                                        .font(.piks(12.5, weight: selected ? .semibold : .medium))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 7)
+                                        .background(
+                                            selected
+                                                ? c.accent
+                                                : (modified ? c.accent.opacity(0.28) : Color.white.opacity(0.08))
+                                        )
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    // Single active adjustment slider with live numeric readout
+                    VStack(spacing: 4) {
+                        HStack {
+                            Text(activeAdjust.rawValue)
+                                .font(.piks(12.5, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.78))
+                            Spacer()
+                            Text(activeChannelDisplayText)
+                                .font(.piks(12.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .monospacedDigit()
+                        }
+                        Slider(value: activeChannelBinding, in: activeChannelRange)
+                            .tint(c.accent)
+                    }
                 }
+
+                // Bottom mode pill switcher (Crop & Rotate | Adjust)
+                HStack(spacing: 6) {
+                    editorModePill(
+                        icon: "crop",
+                        label: "Crop & Rotate",
+                        active: activeTab == .crop
+                    ) {
+                        if activeTab != .crop { PiksHaptics.tick() }
+                        activeTab = .crop
+                    }
+                    editorModePill(
+                        icon: "slider.horizontal.3",
+                        label: "Adjust",
+                        active: activeTab == .adjust
+                    ) {
+                        if activeTab != .adjust { PiksHaptics.tick() }
+                        activeTab = .adjust
+                    }
+                }
+                .padding(4)
+                .background(Color.white.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
-            .task {
-                await loadSourceImage()
-            }
-            .onChange(of: params) { _, _ in
-                schedulePreviewRender()
-            }
-            .onDisappear {
-                previewRenderTask?.cancel()
-            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+            .background(Self.deckBg)
+        }
+        .background(Self.studioBg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .task {
+            await loadSourceImage()
+        }
+        .onChange(of: params) { _, _ in
+            schedulePreviewRender()
+        }
+        .onDisappear {
+            previewRenderTask?.cancel()
         }
     }
 
-    private func sliderRow(_ label: String, value: Binding<Float>, range: ClosedRange<Float>) -> some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.piks(12.5, weight: .medium))
-                .foregroundStyle(c.muted)
-                .frame(width: 74, alignment: .leading)
-            Slider(value: value, in: range)
-                .tint(c.accent)
+    private func isChannelModified(_ channel: AdjustChannel) -> Bool {
+        switch channel {
+        case .brightness: return params.brightness != 0
+        case .contrast: return params.contrast != 1
+        case .saturation: return params.saturation != 1
+        case .warmth: return params.warmth != 0
         }
+    }
+
+    private var activeChannelBinding: Binding<Float> {
+        switch activeAdjust {
+        case .brightness: return $params.brightness
+        case .contrast: return $params.contrast
+        case .saturation: return $params.saturation
+        case .warmth: return $params.warmth
+        }
+    }
+
+    private var activeChannelRange: ClosedRange<Float> {
+        switch activeAdjust {
+        case .brightness: return -50...50
+        case .contrast: return 0.5...1.5
+        case .saturation: return 0...2
+        case .warmth: return -50...50
+        }
+    }
+
+    private var activeChannelDisplayText: String {
+        switch activeAdjust {
+        case .brightness:
+            let v = Int(params.brightness.rounded())
+            return v > 0 ? "+\(v)" : "\(v)"
+        case .contrast:
+            return "\(Int((params.contrast * 100).rounded()))%"
+        case .saturation:
+            return "\(Int((params.saturation * 100).rounded()))%"
+        case .warmth:
+            let v = Int(params.warmth.rounded())
+            return v > 0 ? "+\(v)" : "\(v)"
+        }
+    }
+
+    private func editorQuickAction(icon: String, label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(active ? c.accent : .white)
+                Text(label)
+                    .font(.piks(11, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.8))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(active ? c.accent.opacity(0.25) : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func editorModePill(icon: String, label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                Text(label)
+                    .font(.piks(12.5, weight: active ? .semibold : .medium))
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(active ? c.accent : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     private func loadSourceImage() async {

@@ -2,7 +2,7 @@ import SwiftUI
 import PhotosUI
 import PiksCore
 
-/// Full Settings screen matching Android's SettingsScreen 1:1 + In-App Diagnostics sheet.
+/// Grouped Settings screen with focused modal bottom sheets matching Android's SettingsScreen 1:1.
 public struct SettingsScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
@@ -10,6 +10,16 @@ public struct SettingsScreen: View {
     @State private var displayNameInput = ""
     @State private var customHexInput = ""
     @State private var avatarPickerItem: PhotosPickerItem? = nil
+
+    // Focused modal sheets & dialogs
+    @State private var showEditProfile = false
+    @State private var showCustomAccent = false
+    @State private var showCacheSheet = false
+    @State private var showVaultSheet = false
+    @State private var showAppLockSheet = false
+    @State private var showFreeUpSpaceSheet = false
+    @State private var showFolderStructureSheet = false
+    @State private var confirmCleanup = false
 
     // Change password sheet
     @State private var showChangePassword = false
@@ -30,40 +40,71 @@ public struct SettingsScreen: View {
     @State private var confirmPin = ""
     @State private var pinError: String? = nil
 
-    // Media cache slider draft (trimmed off-main only on release)
-    @State private var cacheSizeDraftMb: Double = 512
-
     // In-app diagnostics & sign out
     @State private var showDiagnostics = false
     @State private var showSignOutConfirm = false
 
+    private var sanitizedUserFolder: String {
+        let raw = (vm.user?.username ?? "user").lowercased()
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789._-")
+        return String(raw.unicodeScalars.map { allowed.contains($0) ? Character($0) : "_" })
+    }
+
+    private var isCustomAccent: Bool {
+        !PIKS_ACCENT_PRESETS.contains { $0.hex.caseInsensitiveCompare(vm.settings.accentColorHex) == .orderedSame }
+    }
+
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 20) {
                 Text("Settings")
-                    .font(.piks(20, weight: .bold))
+                    .font(.piks(22, weight: .bold))
                     .foregroundStyle(c.ink)
 
-                profileCard
-                vaultCard
-                backupShortcutCard
-                appearanceAndGridCard
-                appLockCard
-                cacheCard
-                systemAndDiagnosticsCard
+                accountCard
+                appearanceGroup
+                backupAndStorageGroup
+                securityAndPrivacyGroup
+                sessionGroup
+
+                Text("Piks v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1")")
+                    .font(.piks(11.5))
+                    .foregroundStyle(c.subtle)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
             }
-            .padding(14)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
         }
         .background(c.canvas)
         .onAppear {
             displayNameInput = vm.user?.displayName ?? ""
             customHexInput = vm.settings.accentColorHex
-            cacheSizeDraftMb = Double(vm.settings.maxCacheSizeMb)
             vm.refreshCacheStats()
+            Task { await vm.scanLocalCleanup(clearSummary: false) }
         }
-        .onChange(of: vm.settings.maxCacheSizeMb) { _, next in
-            cacheSizeDraftMb = Double(next)
+        .onChange(of: avatarPickerItem) { _, picked in
+            guard let picked else { return }
+            Task {
+                if let data = try? await picked.loadTransferable(type: Data.self),
+                   let img = MediaPrefetcher.decodeImage(from: data, maxPixelSize: 512),
+                   let jpg = img.jpegData(compressionQuality: 0.85) {
+                    await vm.uploadAvatar(jpegData: jpg)
+                }
+                avatarPickerItem = nil
+            }
         }
+        .sheet(isPresented: $showEditProfile) { editProfileSheet }
+        .sheet(isPresented: $showCustomAccent) { customAccentSheet }
+        .sheet(isPresented: $showCacheSheet) { mediaCacheSheet }
+        .sheet(isPresented: $showVaultSheet) { vaultSettingsSheet }
+        .sheet(isPresented: $showAppLockSheet) { appLockSettingsSheet }
+        .sheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
+            if vm.localCleanupProgress == nil {
+                vm.localCleanupSummary = nil
+            }
+        }) { freeUpSpaceSheet }
+        .sheet(isPresented: $showFolderStructureSheet) { folderStructureSheet }
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
         .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
         .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
@@ -77,490 +118,1103 @@ public struct SettingsScreen: View {
         }
     }
 
-    private var backupShortcutCard: some View {
+    // MARK: - 1. Account Card (Avatar + Cloud Storage Progress Bar)
+
+    private var accountCard: some View {
         PiksCard {
-            Button {
-                vm.navigate(to: .backup)
-            } label: {
+            if let u = vm.user {
                 HStack(spacing: 12) {
-                    Image(systemName: "icloud.and.arrow.up.fill")
-                        .font(.system(size: 18))
-                        .foregroundStyle(c.accent)
-                        .frame(width: 34, height: 34)
-                        .background(c.accentSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Auto Backup & Free Up Space")
-                            .font(.piks(14.5, weight: .bold))
-                            .foregroundStyle(c.ink)
-                        Text(vm.settings.backupSettings.autoBackupEnabled
-                             ? "Enabled · \(vm.backedUpCount) backed up · \(vm.settings.backupSettings.uploadQuality == .storageSaver ? "Storage Saver" : "Original")"
-                             : "Off · Configure automatic Photo Library backup")
-                            .font(.piks(12))
-                            .foregroundStyle(c.muted)
+                    PhotosPicker(selection: $avatarPickerItem, matching: .images) {
+                        ZStack(alignment: .bottomTrailing) {
+                            ZStack {
+                                PiksAvatarView(
+                                    userId: u.id,
+                                    displayName: u.displayName,
+                                    hasAvatar: u.hasAvatar,
+                                    avatarVersion: u.avatarUpdatedAt,
+                                    prefetcher: vm.container.prefetcher,
+                                    size: 50
+                                )
+                                if vm.uploadingAvatar {
+                                    Circle()
+                                        .fill(.black.opacity(0.45))
+                                        .frame(width: 50, height: 50)
+                                    ProgressView().tint(.white).scaleEffect(0.75)
+                                }
+                            }
+                            Image(systemName: "camera")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                                .frame(width: 18, height: 18)
+                                .background(c.surfaceRaised)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                        }
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.subtle)
+                    .buttonStyle(.plain)
+                    .disabled(vm.uploadingAvatar)
+
+                    Button {
+                        PiksHaptics.tap()
+                        displayNameInput = u.displayName
+                        showEditProfile = true
+                    } label: {
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(u.displayName)
+                                        .font(.piks(15.5, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                        .lineLimit(1)
+                                    if u.isAdmin {
+                                        statusBadge("ADMIN", fg: c.accentInk, bg: c.accentSoft)
+                                    }
+                                }
+                                Text("@\(u.username)")
+                                    .font(.piks(12.5))
+                                    .foregroundStyle(c.muted)
+                            }
+                            Spacer()
+                            Image(systemName: "pencil")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundStyle(c.subtle)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+
+                // Cloud Storage progress bar
+                let quotaFraction: Double? = u.quotaBytes > 0
+                    ? min(1.0, max(0.0, Double(u.usedBytes) / Double(u.quotaBytes)))
+                    : nil
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        HStack(spacing: 6) {
+                            PiksIconDriveStorage(size: 15)
+                            Text("Cloud storage")
+                                .font(.piks(12, weight: .medium))
+                                .foregroundStyle(c.muted)
+                        }
+                        Spacer()
+                        Text(
+                            u.quotaBytes > 0
+                                ? "\(FormatUtils.formatBytes(u.usedBytes)) / \(FormatUtils.formatBytes(u.quotaBytes))"
+                                : "\(FormatUtils.formatBytes(u.usedBytes)) used"
+                        )
+                        .font(.piks(12, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                    }
+                    if let frac = quotaFraction {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 2).fill(c.border)
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(frac > 0.9 ? c.danger : c.accent)
+                                    .frame(width: geo.size.width * max(0.02, CGFloat(frac)))
+                            }
+                        }
+                        .frame(height: 4)
+                    }
+                }
             }
-            .buttonStyle(.plain)
         }
     }
 
-    // MARK: - Profile & Avatar
+    // MARK: - 2. Appearance Group (Theme + Single-Line 8 Presets + Eyedropper + Grid)
 
-    private var profileCard: some View {
-        PiksCard {
-            Text("Profile")
-                .font(.piks(15, weight: .bold))
-                .foregroundStyle(c.ink)
+    private var appearanceGroup: some View {
+        settingsGroup("APPEARANCE") {
+            VStack(alignment: .leading, spacing: 14) {
+                PiksSegmentedBar(
+                    options: [
+                        (ThemeMode.system, "System"),
+                        (ThemeMode.light, "Daylight"),
+                        (ThemeMode.dark, "One Dark"),
+                    ],
+                    selected: vm.settings.themeMode
+                ) { mode in
+                    vm.settings.setThemeMode(mode)
+                    Task { await vm.syncProfilePreferences() }
+                }
 
-            if let u = vm.user {
-                HStack(spacing: 12) {
-                    PiksAvatarView(
-                        userId: u.id,
-                        displayName: u.displayName,
-                        hasAvatar: u.hasAvatar,
-                        avatarVersion: u.avatarUpdatedAt,
-                        prefetcher: vm.container.prefetcher,
-                        size: 56
-                    )
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            PhotosPicker(selection: $avatarPickerItem, matching: .images) {
-                                Text(vm.uploadingAvatar ? "Uploading..." : "Change Avatar")
-                                    .font(.piks(12.5, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 6)
-                                    .background(c.accent)
-                                    .clipShape(Capsule())
-                            }
-                            .onChange(of: avatarPickerItem) { _, picked in
-                                guard let picked else { return }
-                                Task {
-                                    if let data = try? await picked.loadTransferable(type: Data.self),
-                                       let img = MediaPrefetcher.decodeImage(from: data, maxPixelSize: 512),
-                                       let jpg = img.jpegData(compressionQuality: 0.85) {
-                                        await vm.uploadAvatar(jpegData: jpg)
-                                    }
-                                    avatarPickerItem = nil
-                                }
-                            }
-                            if u.hasAvatar {
-                                Button("Remove") {
-                                    Task { await vm.deleteAvatar() }
-                                }
-                                .font(.piks(12.5, weight: .semibold))
-                                .foregroundStyle(c.danger)
-                            }
-                        }
-                        Text("@\(u.username) · \(u.role.capitalized)")
-                            .font(.piks(12))
+                // Single-line 8 presets + 9th eyedropper custom hex picker
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Accent")
+                            .font(.piks(12, weight: .medium))
                             .foregroundStyle(c.muted)
+                        Spacer()
+                        if vm.settings.accentColorHex.caseInsensitiveCompare(SettingsStore.defaultAccentColorHex) != .orderedSame {
+                            Button {
+                                PiksHaptics.tap()
+                                vm.resetAccentColor()
+                                customHexInput = SettingsStore.defaultAccentColorHex
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .font(.system(size: 11, weight: .semibold))
+                                    Text("Reset")
+                                        .font(.piks(11.5, weight: .medium))
+                                }
+                                .foregroundStyle(c.muted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 0) {
+                        ForEach(PIKS_ACCENT_PRESETS) { preset in
+                            let selected = vm.settings.accentColorHex.caseInsensitiveCompare(preset.hex) == .orderedSame
+                            Button {
+                                PiksHaptics.tick()
+                                vm.settings.setAccentColorHex(preset.hex)
+                                customHexInput = preset.hex
+                                Task { await vm.syncProfilePreferences() }
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color(accentHex: preset.hex))
+                                        .frame(width: 28, height: 28)
+                                        .overlay(
+                                            Circle().stroke(selected ? c.ink : Color.clear, lineWidth: 2)
+                                        )
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(preset.name)
+                        }
+
+                        // 9th dot: custom hex eyedropper button
+                        Button {
+                            PiksHaptics.tap()
+                            customHexInput = vm.settings.accentColorHex
+                            showCustomAccent = true
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(isCustomAccent ? c.accent : c.surfaceSubtle)
+                                    .frame(width: 28, height: 28)
+                                    .overlay(
+                                        Circle().stroke(
+                                            isCustomAccent ? c.ink : c.borderStrong,
+                                            lineWidth: isCustomAccent ? 2 : 1
+                                        )
+                                    )
+                                Image(systemName: "eyedropper")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(isCustomAccent ? .white : c.muted)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Custom hex color")
+                    }
+                }
+
+                Rectangle().fill(c.border).frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Grid layout").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
+                    PiksSegmentedBar(
+                        options: [(GridAspect.square, "Square"), (GridAspect.portrait, "Portrait")],
+                        selected: vm.settings.gridAspect
+                    ) { aspect in
+                        vm.settings.setGridAspect(aspect)
+                        Task { await vm.syncProfilePreferences() }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Grid columns").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
+                    PiksSegmentedBar(
+                        options: [
+                            (GridDensity.large, "2"),
+                            (GridDensity.comfortable, "3"),
+                            (GridDensity.compact, "4"),
+                            (GridDensity.condensed, "5"),
+                        ],
+                        selected: vm.settings.gridDensity
+                    ) { d in
+                        vm.settings.setGridDensity(d)
+                        Task { await vm.syncProfilePreferences() }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Grid spacing").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
+                    PiksSegmentedBar(
+                        options: [
+                            (GridSpacing.none, "None"),
+                            (GridSpacing.tight, "Tight"),
+                            (GridSpacing.normal, "Normal"),
+                            (GridSpacing.wide, "Wide"),
+                        ],
+                        selected: vm.settings.gridSpacing
+                    ) { sp in
+                        vm.settings.setGridSpacing(sp)
+                        Task { await vm.syncProfilePreferences() }
+                    }
+                }
+
+                Toggle(isOn: Binding(
+                    get: { vm.settings.roundedGridCorners },
+                    set: { r in
+                        vm.settings.setRoundedGridCorners(r)
+                        Task { await vm.syncProfilePreferences() }
+                    }
+                )) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Rounded grid corners").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                        Text(vm.settings.roundedGridCorners ? "Soft rounded photo tiles" : "Sharp square photo tiles")
+                            .font(.piks(11.5))
+                            .foregroundStyle(c.subtle)
+                    }
+                }
+                .tint(c.accent)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Places map theme").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
+                    PiksSegmentedBar(
+                        options: [
+                            (ThemeMode.system, "System"),
+                            (ThemeMode.light, "Light"),
+                            (ThemeMode.dark, "Dark"),
+                        ],
+                        selected: vm.settings.mapTheme
+                    ) { m in
+                        vm.settings.setMapTheme(m)
+                        Task { await vm.syncProfilePreferences() }
                     }
                 }
             }
+            .padding(16)
+        }
+    }
 
-            HStack(spacing: 8) {
-                PiksTextField("Display name", text: $displayNameInput, autocapitalization: .words)
-                Button("Save") {
-                    Task { await vm.updateDisplayName(displayNameInput) }
-                }
-                .font(.piks(13, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14)
-                .frame(height: 42)
-                .background(c.accent)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .buttonStyle(.plain)
+    // MARK: - 3. Backup & Storage Group
+
+    private var backupAndStorageGroup: some View {
+        let backupCfg = vm.settings.backupSettings
+        let backupSubtitle: String = {
+            if !backupCfg.autoBackupEnabled {
+                return "Folders, Storage Saver & upload rules"
+            }
+            var parts = ["\(vm.backedUpCount) backed up"]
+            if backupCfg.uploadQuality == .storageSaver { parts.append("Storage Saver") }
+            if backupCfg.wifiOnly { parts.append("Wi-Fi") }
+            return parts.joined(separator: " · ")
+        }()
+
+        let cleanupSubtitle: String = {
+            if vm.scanningLocalCleanup { return "Scanning backed-up device media…" }
+            if !vm.localCleanupScan.items.isEmpty {
+                return "\(vm.localCleanupScan.items.count) backed-up items · \(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes)) reclaimable"
+            }
+            return "Remove local copies of already backed-up media"
+        }()
+
+        let maxBytes = Int64(vm.settings.maxCacheSizeMb) * 1024 * 1024
+        let cacheSubtitle = vm.settings.maxCacheSizeMb == 0
+            ? "Off"
+            : "\(FormatUtils.formatBytes(vm.cacheStats.usedBytes)) used · \(FormatUtils.formatBytes(maxBytes)) max"
+
+        return settingsGroup("BACKUP & STORAGE") {
+            settingsNavRow(
+                icon: "icloud.and.arrow.up",
+                title: "Background Auto-Backup",
+                subtitle: backupSubtitle,
+                badge: backupCfg.autoBackupEnabled ? ("ON", c.success, c.successSoft) : ("OFF", c.subtle, c.surfaceSubtle)
+            ) {
+                vm.navigate(to: .backup)
             }
 
-            PiksSecondaryButton(title: "Change Account Password", icon: "key") {
+            groupDivider
+
+            settingsNavRow(
+                icon: "sparkles",
+                title: "Free Up Device Space",
+                subtitle: cleanupSubtitle
+            ) {
+                Task { await vm.scanLocalCleanup(clearSummary: true) }
+                showFreeUpSpaceSheet = true
+            }
+
+            groupDivider
+
+            settingsNavRow(
+                icon: "externaldrive",
+                title: "App Media Cache",
+                subtitle: cacheSubtitle
+            ) {
+                vm.refreshCacheStats()
+                showCacheSheet = true
+            }
+
+            groupDivider
+
+            settingsNavRow(
+                icon: "folder",
+                title: "Storage Folder Structure",
+                subtitle: "\(sanitizedUserFolder)/YYYY/MM/ & vault/"
+            ) {
+                showFolderStructureSheet = true
+            }
+        }
+    }
+
+    // MARK: - 4. Security & Privacy Group
+
+    private var securityAndPrivacyGroup: some View {
+        let lockCfg = vm.settings.appLockSettings
+        let canBio = vm.container.appLockManager.canUseBiometrics()
+
+        let vaultBadge: (String, Color, Color)? = {
+            switch vm.vault.status {
+            case .unlocked: return ("UNLOCKED", c.success, c.successSoft)
+            case .locked: return ("LOCKED", c.warning, c.warningSoft)
+            case .notSetup: return ("OFF", c.subtle, c.surfaceSubtle)
+            case .loading: return nil
+            }
+        }()
+
+        let vaultSubtitle: String = {
+            switch vm.vault.status {
+            case .unlocked: return "Zero-knowledge AES-256-GCM active"
+            case .locked: return "Tap to unlock or manage vault settings"
+            case .notSetup: return "Set up zero-knowledge encryption"
+            case .loading: return "Checking vault…"
+            }
+        }()
+
+        let appLockSubtitle: String = {
+            if !lockCfg.enabled { return "PIN & biometric unlock" }
+            var parts = ["PIN"]
+            if lockCfg.biometricEnabled && canBio { parts[0] += " & \(vm.container.appLockManager.biometryDisplayName())" }
+            if lockCfg.linkVaultUnlock && vm.vault.status != .notSetup { parts.append("Vault") }
+            switch lockCfg.timeoutSeconds {
+            case 0: parts.append("Immediate")
+            case 30: parts.append("After 30s")
+            case 60: parts.append("After 1m")
+            default: parts.append("After 5m")
+            }
+            return parts.joined(separator: " · ")
+        }()
+
+        return settingsGroup("SECURITY & PRIVACY") {
+            settingsNavRow(
+                icon: vm.vault.status == .locked ? "lock" : "shield",
+                title: "Encryption Vault",
+                subtitle: vaultSubtitle,
+                badge: vaultBadge
+            ) {
+                if vm.vault.status == .notSetup {
+                    vm.showVaultSetup = true
+                } else {
+                    showVaultSheet = true
+                }
+            }
+
+            groupDivider
+
+            settingsNavRow(
+                icon: "iphone",
+                title: "App Lock",
+                subtitle: appLockSubtitle,
+                badge: lockCfg.enabled ? ("ON", c.accentInk, c.accentSoft) : ("OFF", c.subtle, c.surfaceSubtle)
+            ) {
+                if !lockCfg.enabled {
+                    currentPin = ""; newPin = ""; confirmPin = ""; pinError = nil
+                    pinSheetMode = .setup
+                } else {
+                    showAppLockSheet = true
+                }
+            }
+
+            groupDivider
+
+            settingsNavRow(
+                icon: "key",
+                title: "Account Password",
+                subtitle: "Change your sign-in password"
+            ) {
                 currentPw = ""; newPw = ""; pwError = nil
                 showChangePassword = true
             }
         }
     }
 
-    // MARK: - Encryption Vault
+    // MARK: - 5. Session Group
 
-    private var vaultCard: some View {
-        PiksCard {
-            HStack {
-                HStack(spacing: 8) {
-                    if vm.vault.status == .locked {
-                        PiksIconVaultLocked(size: 18)
-                    } else {
-                        PiksIconVaultShield(active: vm.vault.isUnlocked(), size: 18)
-                    }
-                    Text("Encryption Vault")
-                        .font(.piks(15, weight: .bold))
+    private var sessionGroup: some View {
+        settingsGroup("SESSION") {
+            HStack(spacing: 12) {
+                iconBadge("server.rack", tint: c.accent, bg: c.accentSoft)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Server")
+                        .font(.piks(14, weight: .semibold))
                         .foregroundStyle(c.ink)
+                    Text(vm.serverUrl)
+                        .font(.piks(12))
+                        .foregroundStyle(c.muted)
+                        .lineLimit(1)
                 }
                 Spacer()
-                Text(vaultBadgeText)
-                    .font(.piks(11.5, weight: .bold))
-                    .foregroundStyle(vm.vault.isUnlocked() ? c.success : c.warning)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background((vm.vault.isUnlocked() ? c.success : c.warning).opacity(0.14))
-                    .clipShape(Capsule())
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
 
-            HStack(spacing: 8) {
-                if vm.vault.status == .notSetup {
-                    PiksPrimaryButton(title: "Set Up Vault", icon: "key.fill") { vm.showVaultSetup = true }
-                } else if vm.vault.status == .locked {
-                    PiksPrimaryButton(title: "Unlock Vault", icon: "lock.open.fill") { vm.showVaultUnlock = true }
-                } else {
-                    PiksSecondaryButton(title: "Lock Vault", icon: "lock.fill") { vm.lockVault() }
-                    PiksSecondaryButton(title: "Rotate Passphrase", icon: "key.horizontal") { vm.showRotatePassphrase = true }
-                }
-            }
+            groupDivider
 
-            if vm.vault.status != .notSetup {
-                Toggle("Encrypt uploads by default", isOn: Binding(
-                    get: { vm.user?.encryptByDefault ?? false },
-                    set: { v in Task { await vm.updateEncryptByDefault(v) } }
-                ))
-                .font(.piks(13.5))
-                .tint(c.accent)
-
-                HStack {
-                    Text("Auto-lock timeout").font(.piks(13.5)).foregroundStyle(c.ink)
-                    Spacer()
-                    Picker("Auto-lock", selection: Binding(
-                        get: { vm.user?.autoLockMinutes ?? 30 },
-                        set: { mins in Task { await vm.updateAutoLockMinutes(mins) } }
-                    )) {
-                        Text("5 min").tag(5)
-                        Text("15 min").tag(15)
-                        Text("30 min").tag(30)
-                        Text("60 min").tag(60)
-                        Text("Never").tag(0)
-                    }
-                    .tint(c.accent)
-                }
-
-                if vm.container.appLockManager.canUseBiometrics() {
-                    Toggle("1-tap \(vm.container.appLockManager.biometryDisplayName()) Vault unlock", isOn: Binding(
-                        get: { vm.vault.biometricVaultEnabled },
-                        set: { on in vm.requestEnableBiometricVaultUnlock(on) }
-                    ))
-                    .font(.piks(13.5))
-                    .tint(c.accent)
-                }
-            }
-        }
-    }
-
-    // MARK: - Appearance & Grid
-
-    private var appearanceAndGridCard: some View {
-        PiksCard {
-            Text("Appearance & Grid")
-                .font(.piks(15, weight: .bold))
-                .foregroundStyle(c.ink)
-
-            Picker("Theme", selection: Binding(
-                get: { vm.settings.themeMode },
-                set: { mode in
-                    vm.settings.setThemeMode(mode)
-                    Task { await vm.syncProfilePreferences() }
-                }
-            )) {
-                Text("System").tag(ThemeMode.system)
-                Text("Daylight").tag(ThemeMode.light)
-                Text("One Dark").tag(ThemeMode.dark)
-            }
-            .pickerStyle(.segmented)
-
-            // 8 Accent presets
-            Text("Accent Color").font(.piks(12.5, weight: .semibold)).foregroundStyle(c.muted)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 8), spacing: 10) {
-                ForEach(PIKS_ACCENT_PRESETS) { preset in
-                    let active = vm.settings.accentColorHex.caseInsensitiveCompare(preset.hex) == .orderedSame
-                    Button {
-                        vm.settings.setAccentColorHex(preset.hex)
-                        customHexInput = preset.hex
-                        Task { await vm.syncProfilePreferences() }
-                    } label: {
-                        Circle()
-                            .fill(Color(accentHex: preset.hex))
-                            .frame(width: 30, height: 30)
-                            .overlay(
-                                Circle().stroke(active ? c.ink : Color.clear, lineWidth: 2.5)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            HStack(spacing: 8) {
-                PiksTextField("#448AFF", text: $customHexInput, leadingIcon: "paintpalette")
-                Button("Apply") {
-                    if let norm = SettingsStore.normalizeAccentHex(customHexInput) {
-                        vm.settings.setAccentColorHex(norm)
-                        customHexInput = norm
-                        Task { await vm.syncProfilePreferences() }
-                    } else {
-                        vm.showToast("Enter a valid 6-digit hex color")
-                    }
-                }
-                .font(.piks(12.5, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 42)
-                .background(c.accent)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .buttonStyle(.plain)
-
-                if vm.settings.accentColorHex.caseInsensitiveCompare(SettingsStore.defaultAccentColorHex) != .orderedSame {
-                    Button {
-                        vm.resetAccentColor()
-                        customHexInput = SettingsStore.defaultAccentColorHex
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(c.ink)
-                            .frame(width: 42, height: 42)
-                            .background(c.surfaceSubtle)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Divider().background(c.border)
-
-            // Grid Density
-            HStack {
-                Text("Columns").font(.piks(13.5)).foregroundStyle(c.ink)
-                Spacer()
-                Picker("Columns", selection: Binding(
-                    get: { vm.settings.gridDensity },
-                    set: { d in
-                        vm.settings.setGridDensity(d)
-                        Task { await vm.syncProfilePreferences() }
-                    }
-                )) {
-                    Text("2").tag(GridDensity.large)
-                    Text("3").tag(GridDensity.comfortable)
-                    Text("4").tag(GridDensity.compact)
-                    Text("5").tag(GridDensity.condensed)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 190)
-            }
-
-            // Grid Aspect
-            HStack {
-                Text("Tile Aspect").font(.piks(13.5)).foregroundStyle(c.ink)
-                Spacer()
-                Picker("Aspect", selection: Binding(
-                    get: { vm.settings.gridAspect },
-                    set: { a in
-                        vm.settings.setGridAspect(a)
-                        Task { await vm.syncProfilePreferences() }
-                    }
-                )) {
-                    Text("Square").tag(GridAspect.square)
-                    Text("Portrait").tag(GridAspect.portrait)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 190)
-            }
-
-            // Grid Spacing
-            HStack {
-                Text("Spacing").font(.piks(13.5)).foregroundStyle(c.ink)
-                Spacer()
-                Picker("Spacing", selection: Binding(
-                    get: { vm.settings.gridSpacing },
-                    set: { s in
-                        vm.settings.setGridSpacing(s)
-                        Task { await vm.syncProfilePreferences() }
-                    }
-                )) {
-                    Text("None").tag(GridSpacing.none)
-                    Text("Tight").tag(GridSpacing.tight)
-                    Text("Normal").tag(GridSpacing.normal)
-                    Text("Wide").tag(GridSpacing.wide)
-                }
-                .tint(c.accent)
-            }
-
-            Toggle("Rounded tile corners", isOn: Binding(
-                get: { vm.settings.roundedGridCorners },
-                set: { r in
-                    vm.settings.setRoundedGridCorners(r)
-                    Task { await vm.syncProfilePreferences() }
-                }
-            ))
-            .font(.piks(13.5))
-            .tint(c.accent)
-
-            HStack {
-                Text("Places Map Theme").font(.piks(13.5)).foregroundStyle(c.ink)
-                Spacer()
-                Picker("Map Theme", selection: Binding(
-                    get: { vm.settings.mapTheme },
-                    set: { m in
-                        vm.settings.setMapTheme(m)
-                        Task { await vm.syncProfilePreferences() }
-                    }
-                )) {
-                    Text("System").tag(ThemeMode.system)
-                    Text("Light").tag(ThemeMode.light)
-                    Text("Dark").tag(ThemeMode.dark)
-                }
-                .tint(c.accent)
-            }
-        }
-    }
-
-    // MARK: - App Lock
-
-    private var appLockCard: some View {
-        let lockCfg = vm.settings.appLockSettings
-        return PiksCard {
-            Text("App Lock")
-                .font(.piks(15, weight: .bold))
-                .foregroundStyle(c.ink)
-
-            Toggle("Require PIN to open Piks", isOn: Binding(
-                get: { lockCfg.enabled },
-                set: { enable in
-                    currentPin = ""; newPin = ""; confirmPin = ""; pinError = nil
-                    if enable {
-                        pinSheetMode = .setup
-                    } else if vm.container.appLockManager.hasPin() {
-                        pinSheetMode = .disableVerify
-                    } else {
-                        vm.settings.updateAppLockSettings {
-                            $0.enabled = false
-                            $0.linkVaultUnlock = false
-                        }
-                        vm.vault.disableAppLockVaultLink()
-                    }
-                }
-            ))
-            .font(.piks(13.5))
-            .tint(c.accent)
-
-            if lockCfg.enabled {
-                HStack(spacing: 8) {
-                    PiksSecondaryButton(title: "Change PIN", icon: "number.square") {
-                        currentPin = ""; newPin = ""; confirmPin = ""; pinError = nil
-                        pinSheetMode = vm.container.appLockManager.hasPin() ? .change : .setup
-                    }
-                    PiksSecondaryButton(title: "Lock Now", icon: "lock.fill") {
-                        vm.lockAppNow()
-                    }
-                }
-
-                if vm.container.appLockManager.canUseBiometrics() {
-                    Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: Binding(
-                        get: { lockCfg.biometricEnabled },
-                        set: { v in vm.settings.updateAppLockSettings { $0.biometricEnabled = v } }
-                    ))
-                    .font(.piks(13.5))
-                    .tint(c.accent)
-                }
-
-                if vm.vault.status != .notSetup {
-                    Toggle("Also unlock Vault on App Lock unlock", isOn: Binding(
-                        get: { lockCfg.linkVaultUnlock },
-                        set: { v in vm.requestLinkVaultToAppLock(v) }
-                    ))
-                    .font(.piks(13.5))
-                    .tint(c.accent)
-                }
-
-                HStack {
-                    Text("Lock after leaving app").font(.piks(13.5)).foregroundStyle(c.ink)
-                    Spacer()
-                    Picker("Timeout", selection: Binding(
-                        get: { lockCfg.timeoutSeconds },
-                        set: { sec in vm.settings.updateAppLockSettings { $0.timeoutSeconds = sec } }
-                    )) {
-                        Text("Immediately").tag(0)
-                        Text("30 sec").tag(30)
-                        Text("1 min").tag(60)
-                        Text("5 min").tag(300)
-                    }
-                    .tint(c.accent)
-                }
-            }
-        }
-    }
-
-    // MARK: - Media Cache
-
-    private var cacheCard: some View {
-        PiksCard {
-            HStack {
-                HStack(spacing: 7) {
-                    PiksIconDriveStorage(size: 16)
-                    Text("Media Cache")
-                        .font(.piks(15, weight: .bold))
-                        .foregroundStyle(c.ink)
-                }
-                Spacer()
-                Text("\(FormatUtils.formatBytes(vm.cacheStats.usedBytes)) · \(vm.cacheStats.fileCount) files")
-                    .font(.piks(12))
-                    .foregroundStyle(c.muted)
-            }
-
-            HStack {
-                Text("Max cache size: \(Int(cacheSizeDraftMb)) MB")
-                    .font(.piks(13))
-                    .foregroundStyle(c.muted)
-                Spacer()
-            }
-            Slider(
-                value: $cacheSizeDraftMb,
-                in: 0...4096,
-                step: 128,
-                onEditingChanged: { editing in
-                    if !editing {
-                        vm.setMaxCacheSizeMb(Int(cacheSizeDraftMb))
-                    }
-                }
-            )
-            .tint(c.accent)
-
-            PiksSecondaryButton(title: "Clear Local Media Cache", icon: "trash") {
-                vm.clearMediaCache()
-            }
-        }
-    }
-
-    // MARK: - Setup Wizard & Diagnostics
-
-    private var systemAndDiagnosticsCard: some View {
-        PiksCard {
-            Text("System & Diagnostics")
-                .font(.piks(15, weight: .bold))
-                .foregroundStyle(c.ink)
-
-            Text("Server: \(vm.serverUrl)")
-                .font(.piks(12))
-                .foregroundStyle(c.muted)
-
-            PiksSecondaryButton(title: "Run Setup Wizard Again", icon: "wand.and.stars") {
+            settingsNavRow(
+                icon: "wand.and.stars",
+                title: "Run Setup Wizard Again",
+                subtitle: "Reconfigure Vault, App Lock & Auto-Backup"
+            ) {
                 vm.showInitialSetupWizard = true
             }
-            PiksSecondaryButton(title: "In-App Diagnostics", icon: "stethoscope") {
+
+            groupDivider
+
+            settingsNavRow(
+                icon: "stethoscope",
+                title: "In-App Diagnostics",
+                subtitle: "Inspect logs, cache & sync status"
+            ) {
                 showDiagnostics = true
             }
-            PiksSecondaryButton(title: "Sign Out", icon: "rectangle.portrait.and.arrow.right", danger: true) {
+
+            groupDivider
+
+            Button {
+                PiksHaptics.tap()
                 showSignOutConfirm = true
+            } label: {
+                HStack(spacing: 12) {
+                    iconBadge("rectangle.portrait.and.arrow.right", tint: c.danger, bg: c.dangerSoft)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Sign Out")
+                            .font(.piks(14, weight: .semibold))
+                            .foregroundStyle(c.danger)
+                        Text("Clear session & local Vault keys")
+                            .font(.piks(12))
+                            .foregroundStyle(c.muted)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    // MARK: - Reusable Group & Row Helpers
+
+    private func settingsGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.piks(11, weight: .semibold))
+                .tracking(0.8)
+                .foregroundStyle(c.subtle)
+                .padding(.horizontal, 4)
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(c.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
+        }
+    }
+
+    private var groupDivider: some View {
+        Rectangle()
+            .fill(c.border)
+            .frame(height: 1)
+            .padding(.horizontal, 16)
+    }
+
+    private func iconBadge(_ systemName: String, tint: Color, bg: Color) -> some View {
+        Image(systemName: systemName)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(tint)
+            .frame(width: 34, height: 34)
+            .background(bg)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func statusBadge(_ text: String, fg: Color, bg: Color) -> some View {
+        Text(text)
+            .font(.piks(10, weight: .bold))
+            .foregroundStyle(fg)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(bg)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func settingsNavRow(
+        icon: String,
+        title: String,
+        subtitle: String,
+        badge: (String, Color, Color)? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            PiksHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 12) {
+                iconBadge(icon, tint: c.accent, bg: c.accentSoft)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.piks(14, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.piks(12))
+                        .foregroundStyle(c.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if let badge {
+                    statusBadge(badge.0, fg: badge.1, bg: badge.2)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(c.subtle)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Focused Modal Bottom Sheets
+
+    private var editProfileSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                PiksCard {
+                    Text("Display name")
+                        .font(.piks(12, weight: .medium))
+                        .foregroundStyle(c.muted)
+                    PiksTextField("Display name", text: $displayNameInput, autocapitalization: .words)
+
+                    if let u = vm.user {
+                        HStack(spacing: 8) {
+                            PhotosPicker(selection: $avatarPickerItem, matching: .images) {
+                                Text(vm.uploadingAvatar ? "Uploading…" : "Change Avatar")
+                                    .font(.piks(13, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 40)
+                                    .background(c.surfaceSubtle)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.borderStrong, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
+                            if u.hasAvatar {
+                                PiksSecondaryButton(title: "Remove", danger: true) {
+                                    Task {
+                                        await vm.deleteAvatar()
+                                        showEditProfile = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    PiksPrimaryButton(
+                        title: "Save Profile",
+                        disabled: displayNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ) {
+                        Task {
+                            await vm.updateDisplayName(displayNameInput)
+                            showEditProfile = false
+                        }
+                    }
+                }
+                Spacer()
+            }
+            .padding(16)
+            .background(c.canvas)
+            .navigationTitle("Edit Profile")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showEditProfile = false } }
             }
         }
+        .presentationDetents([.medium])
+    }
+
+    private var customAccentSheet: some View {
+        let validHex = SettingsStore.normalizeAccentHex(customHexInput)
+        let preview = Color(accentHex: validHex ?? vm.settings.accentColorHex)
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                PiksCard {
+                    Text("Hex color")
+                        .font(.piks(12, weight: .medium))
+                        .foregroundStyle(c.muted)
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(preview)
+                            .frame(width: 40, height: 40)
+                            .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                        PiksTextField("#448AFF", text: $customHexInput)
+                    }
+                    PiksPrimaryButton(title: "Apply", disabled: validHex == nil) {
+                        if let norm = validHex {
+                            PiksHaptics.tap()
+                            vm.settings.setAccentColorHex(norm)
+                            customHexInput = norm
+                            Task { await vm.syncProfilePreferences() }
+                            showCustomAccent = false
+                        }
+                    }
+                }
+                Spacer()
+            }
+            .padding(16)
+            .background(c.canvas)
+            .navigationTitle("Custom Accent Color")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showCustomAccent = false } }
+            }
+        }
+        .presentationDetents([.fraction(0.36), .medium])
+    }
+
+    private var mediaCacheSheet: some View {
+        let maxBytes = Int64(vm.settings.maxCacheSizeMb) * 1024 * 1024
+        let usageFrac = maxBytes > 0
+            ? min(1.0, max(0.0, Double(vm.cacheStats.usedBytes) / Double(maxBytes)))
+            : 0.0
+        let presets: [(Int, String)] = [
+            (0, "Off"),
+            (256, "256M"),
+            (512, "512M"),
+            (1024, "1G"),
+            (2048, "2G"),
+            (5120, "5G"),
+        ]
+
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Viewed photos & video chunks are cached locally so replays don't re-download or re-decrypt.")
+                        .font(.piks(13))
+                        .foregroundStyle(c.muted)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Used: \(FormatUtils.formatBytes(vm.cacheStats.usedBytes))")
+                                .font(.piks(13, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            Text(vm.settings.maxCacheSizeMb == 0 ? "Cache Off" : "Limit: \(FormatUtils.formatBytes(maxBytes))")
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.subtle)
+                        }
+                        if vm.settings.maxCacheSizeMb > 0 {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3).fill(c.border)
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(c.accent)
+                                        .frame(width: geo.size.width * CGFloat(usageFrac))
+                                }
+                            }
+                            .frame(height: 6)
+                        }
+                        if vm.cacheStats.vaultBytes > 0 {
+                            Text("Includes \(FormatUtils.formatBytes(vm.cacheStats.vaultBytes)) decrypted Vault cache (wiped automatically when Vault locks).")
+                                .font(.piks(12))
+                                .foregroundStyle(c.subtle)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Maximum cache size")
+                            .font(.piks(12, weight: .medium))
+                            .foregroundStyle(c.muted)
+                        PiksSegmentedBar(
+                            options: presets,
+                            selected: vm.settings.maxCacheSizeMb
+                        ) { sizeMb in
+                            vm.setMaxCacheSizeMb(sizeMb)
+                        }
+                    }
+
+                    PiksSecondaryButton(
+                        title: "Clear Cache (\(FormatUtils.formatBytes(vm.cacheStats.usedBytes)))",
+                        icon: "trash"
+                    ) {
+                        PiksHaptics.tap()
+                        vm.clearMediaCache()
+                    }
+                    .disabled(vm.cacheStats.usedBytes == 0)
+                    .opacity(vm.cacheStats.usedBytes == 0 ? 0.5 : 1)
+                }
+                .padding(20)
+            }
+            .background(c.surface)
+            .navigationTitle("App Media Cache")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showCacheSheet = false } }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var vaultSettingsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 10) {
+                        if vm.vault.status == .locked {
+                            PiksIconVaultLocked(size: 22)
+                        } else {
+                            PiksIconVaultShield(active: vm.vault.isUnlocked(), size: 22)
+                        }
+                        Text(vaultBadgeText)
+                            .font(.piks(14, weight: .semibold))
+                            .foregroundStyle(vm.vault.isUnlocked() ? c.success : c.warning)
+                        Spacer()
+                    }
+
+                    HStack(spacing: 8) {
+                        if vm.vault.status == .locked {
+                            PiksPrimaryButton(title: "Unlock Vault", icon: "lock.open.fill") {
+                                showVaultSheet = false
+                                vm.showVaultUnlock = true
+                            }
+                        } else if vm.vault.status == .unlocked {
+                            PiksSecondaryButton(title: "Lock Now", icon: "lock.fill") {
+                                vm.lockVault()
+                                showVaultSheet = false
+                            }
+                            PiksSecondaryButton(title: "Change Passphrase", icon: "key.horizontal") {
+                                showVaultSheet = false
+                                vm.showRotatePassphrase = true
+                            }
+                        }
+                    }
+
+                    Rectangle().fill(c.border).frame(height: 1)
+
+                    if vm.container.appLockManager.canUseBiometrics() && vm.vault.status != .notSetup {
+                        Toggle(isOn: Binding(
+                            get: { vm.vault.biometricVaultEnabled },
+                            set: { on in vm.requestEnableBiometricVaultUnlock(on) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Biometric Vault Unlock").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                                Text("1-tap unlock with \(vm.container.appLockManager.biometryDisplayName())")
+                                    .font(.piks(11.5)).foregroundStyle(c.subtle)
+                            }
+                        }
+                        .tint(c.accent)
+                        Rectangle().fill(c.border).frame(height: 1)
+                    }
+
+                    Toggle(isOn: Binding(
+                        get: { vm.user?.encryptByDefault ?? false },
+                        set: { v in Task { await vm.updateEncryptByDefault(v) } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Encrypt uploads by default").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                            Text("Use PIKS1 encryption for manual uploads").font(.piks(11.5)).foregroundStyle(c.subtle)
+                        }
+                    }
+                    .tint(c.accent)
+
+                    Rectangle().fill(c.border).frame(height: 1)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Auto-lock timeout").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
+                        PiksSegmentedBar(
+                            options: [(5, "5m"), (15, "15m"), (30, "30m"), (60, "60m"), (0, "Never")],
+                            selected: vm.user?.autoLockMinutes ?? 30
+                        ) { mins in
+                            Task { await vm.updateAutoLockMinutes(mins) }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+            .background(c.surface)
+            .navigationTitle("Zero-Knowledge Vault")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showVaultSheet = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var appLockSettingsSheet: some View {
+        let lockCfg = vm.settings.appLockSettings
+        let canBio = vm.container.appLockManager.canUseBiometrics()
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Toggle(isOn: Binding(
+                        get: { lockCfg.biometricEnabled && canBio },
+                        set: { v in vm.settings.updateAppLockSettings { $0.biometricEnabled = v } }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Unlock with \(vm.container.appLockManager.biometryDisplayName())")
+                                .font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                            Text(canBio ? "Face ID or Touch ID unlock" : "No biometrics enrolled on device")
+                                .font(.piks(11.5)).foregroundStyle(c.subtle)
+                        }
+                    }
+                    .disabled(!canBio)
+                    .tint(c.accent)
+
+                    if vm.vault.status != .notSetup {
+                        Rectangle().fill(c.border).frame(height: 1)
+                        Toggle(isOn: Binding(
+                            get: { lockCfg.linkVaultUnlock },
+                            set: { v in vm.requestLinkVaultToAppLock(v) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Unlock Vault with App Lock")
+                                    .font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                                Text("Also unlock encrypted media when unlocking Piks with PIN or Biometrics")
+                                    .font(.piks(11.5)).foregroundStyle(c.subtle)
+                            }
+                        }
+                        .tint(c.accent)
+                    }
+
+                    Rectangle().fill(c.border).frame(height: 1)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Lock after leaving app").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
+                        PiksSegmentedBar(
+                            options: [(0, "Now"), (30, "30s"), (60, "1m"), (300, "5m")],
+                            selected: lockCfg.timeoutSeconds
+                        ) { sec in
+                            vm.settings.updateAppLockSettings { $0.timeoutSeconds = sec }
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        PiksSecondaryButton(title: "Change PIN", icon: "number.square") {
+                            showAppLockSheet = false
+                            currentPin = ""; newPin = ""; confirmPin = ""; pinError = nil
+                            pinSheetMode = vm.container.appLockManager.hasPin() ? .change : .setup
+                        }
+                        PiksSecondaryButton(title: "Lock Now", icon: "lock.fill") {
+                            showAppLockSheet = false
+                            vm.lockAppNow()
+                        }
+                    }
+
+                    PiksPrimaryButton(title: "Disable App Lock", danger: true) {
+                        showAppLockSheet = false
+                        currentPin = ""; newPin = ""; confirmPin = ""; pinError = nil
+                        if vm.container.appLockManager.hasPin() {
+                            pinSheetMode = .disableVerify
+                        } else {
+                            vm.settings.updateAppLockSettings {
+                                $0.enabled = false
+                                $0.linkVaultUnlock = false
+                            }
+                            vm.vault.disableAppLockVaultLink()
+                        }
+                    }
+                }
+                .padding(20)
+            }
+            .background(c.surface)
+            .navigationTitle("App Lock")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showAppLockSheet = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var freeUpSpaceSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Removes local copies from your iPhone for photos and videos already safely backed up to Piks. Your cloud copies remain untouched.")
+                        .font(.piks(13))
+                        .foregroundStyle(c.muted)
+
+                    if let prog = vm.localCleanupProgress {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Removing local copies (\(prog.processed)/\(prog.total)) · Freed \(FormatUtils.formatBytes(prog.freedBytes))")
+                                .font(.piks(12.5, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            ProgressView(value: Double(prog.processed), total: Double(max(1, prog.total)))
+                                .tint(c.accent)
+                        }
+                        .padding(14)
+                        .background(c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                    }
+
+                    if let summary = vm.localCleanupSummary {
+                        HStack(alignment: .top, spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 20))
+                                .foregroundStyle(c.success)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("Freed \(FormatUtils.formatBytes(summary.freedBytes))")
+                                    .font(.piks(15, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                Text("\(summary.deletedCount) local \(summary.deletedCount == 1 ? "item" : "items") deleted from this iPhone.")
+                                    .font(.piks(12.5))
+                                    .foregroundStyle(c.ink)
+                                Text("Your cloud copies remain safely stored on Piks.")
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.muted)
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(c.successSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.success.opacity(0.30), lineWidth: 1))
+                    }
+
+                    if vm.localCleanupProgress == nil {
+                        if vm.scanningLocalCleanup {
+                            HStack {
+                                Spacer()
+                                ProgressView("Scanning device library…")
+                                    .tint(c.accent)
+                                    .padding(.vertical, 20)
+                                Spacer()
+                            }
+                        } else if vm.localCleanupScan.items.isEmpty {
+                            if vm.localCleanupSummary == nil {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("All clean!")
+                                        .font(.piks(14, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Text("There are no backed-up local files remaining on this iPhone to remove.")
+                                        .font(.piks(12.5))
+                                        .foregroundStyle(c.muted)
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(c.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            PiksPrimaryButton(title: "Done") {
+                                vm.localCleanupSummary = nil
+                                showFreeUpSpaceSheet = false
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes))
+                                    .font(.piks(22, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                Text("\(vm.localCleanupScan.items.count) backed-up \(vm.localCleanupScan.items.count == 1 ? "item" : "items") ready to remove")
+                                    .font(.piks(12.5))
+                                    .foregroundStyle(c.muted)
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(c.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+
+                            PiksPrimaryButton(
+                                title: "Free Up \(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes))",
+                                icon: "trash"
+                            ) {
+                                confirmCleanup = true
+                            }
+
+                            PiksSecondaryButton(title: "Rescan Device", icon: "magnifyingglass") {
+                                Task { await vm.scanLocalCleanup(clearSummary: true) }
+                            }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+            .background(c.surface)
+            .navigationTitle("Free Up Device Space")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Close") {
+                        vm.localCleanupSummary = nil
+                        showFreeUpSpaceSheet = false
+                    }
+                    .disabled(vm.localCleanupProgress != nil)
+                }
+            }
+            .alert("Remove local copies?", isPresented: $confirmCleanup) {
+                Button("Cancel", role: .cancel) {}
+                Button("Free Up Space", role: .destructive) {
+                    Task { await vm.runLocalCleanup() }
+                }
+            } message: {
+                Text("iOS will ask you to confirm deleting \(vm.localCleanupScan.items.count) backed-up photos/videos from your iPhone. Your Piks server copies remain untouched.")
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var folderStructureSheet: some View {
+        let tree = """
+        \(sanitizedUserFolder)/
+        ├── 2026/12/
+        │   └── a1b2c3d4_photo.jpg
+        └── vault/2026/12/
+            ├── <uuid>.piks.enc
+            └── <uuid>.thumb.piks.enc
+        """
+        return NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Your uploads are organized under your username folder in the configured storage directory:")
+                    .font(.piks(13))
+                    .foregroundStyle(c.muted)
+
+                Text(tree)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(c.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(c.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+
+                Spacer()
+            }
+            .padding(20)
+            .background(c.surface)
+            .navigationTitle("Storage Folder Structure")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Close") { showFolderStructureSheet = false } }
+            }
+        }
+        .presentationDetents([.fraction(0.40), .medium])
     }
 
     // MARK: - Sheets

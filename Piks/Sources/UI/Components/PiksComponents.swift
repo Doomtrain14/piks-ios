@@ -581,6 +581,52 @@ public struct PiksSecondaryButton: View {
     }
 }
 
+public struct PiksSegmentedBar<Value: Hashable>: View {
+    @Environment(\.piksColors) private var c
+    public let options: [(Value, String)]
+    public let selected: Value
+    public let onSelect: (Value) -> Void
+
+    public init(options: [(Value, String)], selected: Value, onSelect: @escaping (Value) -> Void) {
+        self.options = options
+        self.selected = selected
+        self.onSelect = onSelect
+    }
+
+    public var body: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, pair in
+                let isSelected = pair.0 == selected
+                Button {
+                    if !isSelected { PiksHaptics.tick() }
+                    onSelect(pair.0)
+                } label: {
+                    Text(pair.1)
+                        .font(.piks(12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? c.ink : c.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 6)
+                        .background(isSelected ? c.surfaceRaised : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7)
+                                .stroke(isSelected ? c.borderStrong : Color.clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(c.surfaceSubtle)
+        .clipShape(RoundedRectangle(cornerRadius: 9))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(c.border, lineWidth: 1))
+    }
+}
+
 public struct PiksCard<Content: View>: View {
     @Environment(\.piksColors) private var c
     let content: Content

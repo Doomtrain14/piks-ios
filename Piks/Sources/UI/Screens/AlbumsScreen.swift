@@ -11,6 +11,8 @@ public struct AlbumsScreen: View {
     @State private var renamingAlbum: AlbumSummary? = nil
     @State private var renameName = ""
     @State private var renameDesc = ""
+    @State private var deletingAlbum: AlbumSummary? = nil
+    @State private var leavingAlbum: AlbumSummary? = nil
 
     public var body: some View {
         Group {
@@ -18,51 +20,59 @@ public struct AlbumsScreen: View {
                 GalleryScreen(vm: vm)
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
                         // Header + Sort + New Album
                         HStack(spacing: 10) {
-                            Text("Albums")
-                                .font(.piks(20, weight: .bold))
-                                .foregroundStyle(c.ink)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Albums")
+                                    .font(.piks(22, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                Text(albumHeaderSubtitle)
+                                    .font(.piks(12))
+                                    .foregroundStyle(c.muted)
+                            }
                             Spacer()
-                            Menu {
-                                ForEach(AlbumSortMode.allCases, id: \.self) { mode in
-                                    Button {
-                                        vm.settings.setAlbumSortMode(mode)
-                                    } label: {
-                                        if vm.settings.albumSortMode == mode {
-                                            Label(mode.label, systemImage: "checkmark")
-                                        } else {
-                                            Text(mode.label)
+                            if vm.sortedAlbums.count + vm.sortedSharedAlbums.count > 1 {
+                                Menu {
+                                    ForEach(AlbumSortMode.allCases, id: \.self) { mode in
+                                        Button {
+                                            PiksHaptics.tick()
+                                            vm.settings.setAlbumSortMode(mode)
+                                        } label: {
+                                            if vm.settings.albumSortMode == mode {
+                                                Label(mode.label, systemImage: "checkmark")
+                                            } else {
+                                                Text(mode.label)
+                                            }
                                         }
                                     }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
+                                        Text(shortSortLabel(vm.settings.albumSortMode)).font(.piks(12, weight: .semibold))
+                                    }
+                                    .foregroundStyle(c.ink)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .background(c.surfaceSubtle)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
                                 }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
-                                    Text(vm.settings.albumSortMode.label).font(.piks(12, weight: .semibold))
-                                }
-                                .foregroundStyle(c.ink)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
-                                .background(c.surfaceSubtle)
-                                .clipShape(Capsule())
                             }
 
                             Button {
+                                PiksHaptics.tap()
                                 newAlbumName = ""
                                 newAlbumDesc = ""
                                 showCreateAlbum = true
                             } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "plus").font(.system(size: 12, weight: .bold))
-                                    Text("New").font(.piks(12.5, weight: .bold))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(c.accent)
-                                .clipShape(Capsule())
+                                Text("New Album")
+                                    .font(.piks(12.5, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 13)
+                                    .padding(.vertical, 8)
+                                    .background(c.accent)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
                         }
@@ -70,10 +80,10 @@ public struct AlbumsScreen: View {
                         if vm.sortedAlbums.isEmpty && vm.sortedSharedAlbums.isEmpty {
                             VStack(spacing: 12) {
                                 EmptyStateArtwork(kind: .albums)
-                                Text("No Albums Yet")
+                                Text("No albums yet")
                                     .font(.piks(17, weight: .bold))
                                     .foregroundStyle(c.ink)
-                                Text("Organize photos & videos into albums or share them with family and friends.")
+                                Text("Create albums to organize trips, events, or encrypted collections.")
                                     .font(.piks(13))
                                     .foregroundStyle(c.muted)
                                     .multilineTextAlignment(.center)
@@ -82,7 +92,7 @@ public struct AlbumsScreen: View {
                             .padding(.vertical, 64)
                         } else {
                             if !vm.sortedAlbums.isEmpty {
-                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
+                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                                     ForEach(vm.sortedAlbums) { album in
                                         albumCard(album)
                                     }
@@ -90,11 +100,17 @@ public struct AlbumsScreen: View {
                             }
 
                             if !vm.sortedSharedAlbums.isEmpty {
-                                Text("Shared with me")
-                                    .font(.piks(16, weight: .bold))
-                                    .foregroundStyle(c.ink)
-                                    .padding(.top, 8)
-                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 14) {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "person.2")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(c.accent)
+                                    Text("Shared with me (\(vm.sortedSharedAlbums.count))")
+                                        .font(.piks(16, weight: .bold))
+                                        .foregroundStyle(c.ink)
+                                }
+                                .padding(.top, 10)
+
+                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                                     ForEach(vm.sortedSharedAlbums) { album in
                                         albumCard(album)
                                     }
@@ -119,7 +135,7 @@ public struct AlbumsScreen: View {
                 Task { _ = await vm.createAlbum(name: name, description: newAlbumDesc) }
             }
         }
-        .alert("Rename Album", isPresented: Binding(
+        .alert("Edit Album", isPresented: Binding(
             get: { renamingAlbum != nil },
             set: { if !$0 { renamingAlbum = nil } }
         )) {
@@ -133,68 +149,171 @@ public struct AlbumsScreen: View {
                 renamingAlbum = nil
             }
         }
+        .alert(
+            "Delete \"\(deletingAlbum?.name ?? "")\"?",
+            isPresented: Binding(get: { deletingAlbum != nil }, set: { if !$0 { deletingAlbum = nil } })
+        ) {
+            Button("Cancel", role: .cancel) { deletingAlbum = nil }
+            Button("Delete", role: .destructive) {
+                if let a = deletingAlbum {
+                    Task { await vm.deleteAlbum(id: a.id) }
+                }
+                deletingAlbum = nil
+            }
+        } message: {
+            Text("Photos and videos inside this album will remain safely in your library.")
+        }
+        .alert(
+            "Leave \"\(leavingAlbum?.name ?? "")\"?",
+            isPresented: Binding(get: { leavingAlbum != nil }, set: { if !$0 { leavingAlbum = nil } })
+        ) {
+            Button("Cancel", role: .cancel) { leavingAlbum = nil }
+            Button("Leave", role: .destructive) {
+                if let a = leavingAlbum {
+                    Task { await vm.leaveSharedAlbum(id: a.id) }
+                }
+                leavingAlbum = nil
+            }
+        } message: {
+            Text("You will no longer see this shared album. Any photos you uploaded stay in your own library.")
+        }
+    }
+
+    private var albumHeaderSubtitle: String {
+        let ownCount = vm.sortedAlbums.count
+        var s = "\(ownCount) \(ownCount == 1 ? "album" : "albums")"
+        if !vm.sortedSharedAlbums.isEmpty {
+            s += " · \(vm.sortedSharedAlbums.count) shared"
+        }
+        return s
+    }
+
+    private func shortSortLabel(_ mode: AlbumSortMode) -> String {
+        switch mode {
+        case .recent: return "Recent"
+        case .nameAsc: return "A–Z"
+        case .mostItems: return "Items"
+        }
     }
 
     private func albumCard(_ album: AlbumSummary) -> some View {
-        Button {
-            vm.openAlbum(album)
-        } label: {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
+            // 4:3 Cover with Android-matching text pills ("Shared" / "Can upload" / "View only")
+            Button {
+                PiksHaptics.tap()
+                vm.openAlbum(album)
+            } label: {
                 ZStack(alignment: .topTrailing) {
-                    if let coverId = album.coverMediaId {
-                        PiksAlbumCoverView(
-                            coverMediaId: coverId,
-                            isEncrypted: album.coverIsEncrypted,
-                            prefetcher: vm.container.prefetcher,
-                            vaultUnlocked: vm.vault.isUnlocked(),
-                            shareKeyVersion: vm.vault.shareKeyVersion,
-                            maxPixelSize: 420
-                        )
-                        .aspectRatio(1, contentMode: .fit)
-                    } else {
-                        ZStack {
-                            c.surfaceSubtle
-                            Image(systemName: "photo.on.rectangle.angled")
-                                .font(.system(size: 28))
-                                .foregroundStyle(c.subtle)
+                    Color.clear
+                        .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                        .overlay {
+                            if let coverId = album.coverMediaId {
+                                PiksAlbumCoverView(
+                                    coverMediaId: coverId,
+                                    isEncrypted: album.coverIsEncrypted,
+                                    prefetcher: vm.container.prefetcher,
+                                    vaultUnlocked: vm.vault.isUnlocked(),
+                                    shareKeyVersion: vm.vault.shareKeyVersion,
+                                    maxPixelSize: 420
+                                )
+                            } else {
+                                ZStack {
+                                    c.surfaceSubtle
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                        .font(.system(size: 28))
+                                        .foregroundStyle(c.subtle)
+                                }
+                            }
                         }
-                        .aspectRatio(1, contentMode: .fit)
-                    }
+                        .clipped()
 
-                    HStack(spacing: 4) {
-                        if album.isShared || album.hasPublicLink || album.isSharedWithMe {
-                            Image(systemName: album.hasPublicLink ? "link" : "person.2.fill")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .padding(5)
-                                .background(c.accent.opacity(0.9))
-                                .clipShape(Circle())
+                    if album.isSharedWithMe {
+                        Text(album.canUpload ? "Can upload" : "View only")
+                            .font(.piks(10.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(.black.opacity(0.65))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .padding(6)
+                    } else if album.isShared || album.hasPublicLink {
+                        HStack(spacing: 3) {
+                            Image(systemName: album.hasPublicLink ? "globe" : "person.2")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("Shared")
+                                .font(.piks(10.5, weight: .semibold))
                         }
-                    }
-                    .padding(6)
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
-
-                Text(album.name)
-                    .font(.piks(14, weight: .semibold))
-                    .foregroundStyle(c.ink)
-                    .lineLimit(1)
-
-                HStack(spacing: 4) {
-                    Text("\(album.itemCount) item\(album.itemCount == 1 ? "" : "s")")
-                        .font(.piks(11.5))
-                        .foregroundStyle(c.muted)
-                    if album.isSharedWithMe, let owner = album.ownerDisplayName ?? album.ownerUsername {
-                        Text("· \(owner)")
-                            .font(.piks(11.5))
-                            .foregroundStyle(c.accent)
-                            .lineLimit(1)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.65))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .padding(6)
                     }
                 }
             }
+            .buttonStyle(.plain)
+
+            // Footer with title, subtitle, and visible vertical overflow menu button
+            HStack(spacing: 4) {
+                Button {
+                    PiksHaptics.tap()
+                    vm.openAlbum(album)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(album.name)
+                            .font(.piks(13.5, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                            .lineLimit(1)
+                        Text(
+                            album.isSharedWithMe
+                                ? "By \(album.ownerDisplayName ?? album.ownerUsername ?? "user") · \(album.itemCount) \(album.itemCount == 1 ? "item" : "items")"
+                                : "\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")"
+                        )
+                        .font(.piks(11.5))
+                        .foregroundStyle(c.subtle)
+                        .lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Menu {
+                    if !album.isSharedWithMe {
+                        Button("Share", systemImage: "square.and.arrow.up") {
+                            vm.shareAlbumTarget = album
+                        }
+                        Button("Rename", systemImage: "pencil") {
+                            renameName = album.name
+                            renameDesc = album.description
+                            renamingAlbum = album
+                        }
+                        Button("Delete", systemImage: "trash", role: .destructive) {
+                            deletingAlbum = album
+                        }
+                    } else {
+                        Button("Leave album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            leavingAlbum = album
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(c.muted)
+                        .rotationEffect(.degrees(90))
+                        .frame(width: 30, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Album options")
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
+            .padding(.vertical, 8)
         }
-        .buttonStyle(.plain)
+        .background(c.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
         .contextMenu {
             if !album.isSharedWithMe {
                 Button("Share Album", systemImage: "person.2") {
@@ -206,11 +325,11 @@ public struct AlbumsScreen: View {
                     renamingAlbum = album
                 }
                 Button("Delete", systemImage: "trash", role: .destructive) {
-                    Task { await vm.deleteAlbum(id: album.id) }
+                    deletingAlbum = album
                 }
             } else {
                 Button("Leave Shared Album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    Task { await vm.leaveSharedAlbum(id: album.id) }
+                    leavingAlbum = album
                 }
             }
         }

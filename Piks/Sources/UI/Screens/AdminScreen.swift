@@ -137,7 +137,7 @@ public struct AdminScreen: View {
                     }
                 }
                 .chartXAxis {
-                    AxisMarks(values: .stride(by: max(1, sliced.count / 5))) { _ in
+                    AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                         AxisValueLabel().font(.piks(10))
                     }
                 }

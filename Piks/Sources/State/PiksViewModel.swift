@@ -87,7 +87,7 @@ public enum ActiveAppSheet: Identifiable {
 @Observable
 @MainActor
 public final class PiksViewModel {
-    public let container: AppContainer
+    @ObservationIgnored public let container: AppContainer
 
     // Boot & Auth
     public var booting = true
@@ -130,7 +130,7 @@ public final class PiksViewModel {
     public var vaultUnlockSubmitting = false
     public var vaultUnlockStage: String? = nil
     public var vaultUnlockError: String? = nil
-    private var vaultUnlockGeneration: Int = 0
+    @ObservationIgnored private var vaultUnlockGeneration: Int = 0
 
     public var lightboxIndex: Int? = nil
     public var customLightboxItems: [MediaItem]? = nil
@@ -219,13 +219,13 @@ public final class PiksViewModel {
     public var adminSettings: SystemSettings? = nil
     public var adminLoading = false
 
-    private let pathMonitor = NWPathMonitor()
-    private let monitorQueue = DispatchQueue(label: "com.piks.ios.vm.net")
-    private var emptyTrashPollTask: Task<Void, Never>? = nil
-    private var searchDebounceTask: Task<Void, Never>? = nil
-    private var toastSeq: Int64 = 0
-    public var pendingEnableBiometricVault = false
-    public var pendingEnableAppLockVaultLink = false
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let monitorQueue = DispatchQueue(label: "com.piks.ios.vm.net")
+    @ObservationIgnored private var emptyTrashPollTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var searchDebounceTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var toastSeq: Int64 = 0
+    @ObservationIgnored public var pendingEnableBiometricVault = false
+    @ObservationIgnored public var pendingEnableAppLockVaultLink = false
 
     public var settings: SettingsStore { container.settingsStore }
     public var vault: VaultManager { container.vaultManager }
@@ -1478,6 +1478,16 @@ public final class PiksViewModel {
         vaultUnlockError = nil
         vaultUnlockStage = "Checking vault…"
         container.diagnostics.log("Vault", "Unlock requested (recovery=\(useRecoveryKey), section=\(section.rawValue))")
+
+        // 15-second safety watchdog so unlock can never spin indefinitely
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) { [weak self] in
+            guard let self, self.vaultUnlockGeneration == gen, self.vaultUnlockSubmitting else { return }
+            self.vaultUnlockGeneration += 1
+            self.vaultUnlockSubmitting = false
+            self.vaultUnlockStage = nil
+            self.vaultUnlockError = "Unlock timed out. Check connection and try again."
+            self.container.diagnostics.log("Vault", "Unlock timed out after 15s")
+        }
 
         let deriveAndUnlock: (VaultKeyBundle) -> Void = { [weak self] bundle in
             guard let self, self.vaultUnlockGeneration == gen else { return }

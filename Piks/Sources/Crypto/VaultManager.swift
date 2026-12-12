@@ -18,12 +18,13 @@ public final class VaultManager: @unchecked Sendable {
     private static let keyAppLockMk = "vault_applock_master_key"
     private static let keyBiometricVaultMk = "vault_biometric_master_key"
 
-    private let api: PiksApiClient
-    private let keychain: KeychainHelper
-    private let onClearVaultDiskCache: () -> Void
-    private let onLog: @Sendable (String) -> Void
-    private let cryptoQueue = DispatchQueue(label: "com.piks.ios.vault.crypto", qos: .userInitiated, attributes: .concurrent)
+    @ObservationIgnored private let api: PiksApiClient
+    @ObservationIgnored private let keychain: KeychainHelper
+    @ObservationIgnored private let onClearVaultDiskCache: () -> Void
+    @ObservationIgnored private let onLog: @Sendable (String) -> Void
+    @ObservationIgnored private let cryptoQueue = DispatchQueue(label: "com.piks.ios.vault.crypto", qos: .userInitiated, attributes: .concurrent)
 
+    // Observable UI state — MUST only be mutated on the main thread
     public private(set) var status: VaultStatus = .loading
     public private(set) var bundle: VaultKeyBundle? = nil
     public private(set) var backgroundKeyPersisted: Bool = false
@@ -32,17 +33,18 @@ public final class VaultManager: @unchecked Sendable {
     public private(set) var shareKeyVersion: Int64 = 0
     public private(set) var autoLockDeadlineEpochMs: Int64? = nil
 
-    private let lock = NSLock()
-    private var masterKey: Data? = nil
-    private var dedupKey: Data? = nil
-    private var shareKeypair: PiksCryptoEngine.ShareKeypair? = nil
-    private var autoLockMinutes: Int = 30
-    private var autoLockTask: Task<Void, Never>? = nil
+    // Thread-safe internal key material & caches — NEVER trigger SwiftUI observation
+    @ObservationIgnored private let lock = NSLock()
+    @ObservationIgnored private var masterKey: Data? = nil
+    @ObservationIgnored private var dedupKey: Data? = nil
+    @ObservationIgnored private var shareKeypair: PiksCryptoEngine.ShareKeypair? = nil
+    @ObservationIgnored private var autoLockMinutes: Int = 30
+    @ObservationIgnored private var autoLockTask: Task<Void, Never>? = nil
 
-    private var metadataCache: [String: EncryptedMediaMetadata] = [:]
-    private var fileKeyCache: [String: Data] = [:]
-    private var albumShareKeyCache: [String: Data] = [:]
-    private let decryptedThumbCache = NSCache<NSString, NSData>()
+    @ObservationIgnored private var metadataCache: [String: EncryptedMediaMetadata] = [:]
+    @ObservationIgnored private var fileKeyCache: [String: Data] = [:]
+    @ObservationIgnored private var albumShareKeyCache: [String: Data] = [:]
+    @ObservationIgnored private let decryptedThumbCache = NSCache<NSString, NSData>()
 
     public init(
         api: PiksApiClient,
@@ -59,11 +61,11 @@ public final class VaultManager: @unchecked Sendable {
         self.decryptedThumbCache.countLimit = 120
     }
 
+    /// Always reads `status` FIRST so SwiftUI `@Observable` always subscribes to `vault.status`
+    /// even when currently locked (`masterKey == nil`).
     public func isUnlocked() -> Bool {
-        lock.lock()
-        let hasMk = masterKey != nil
-        lock.unlock()
-        return hasMk && status == .unlocked
+        guard status == .unlocked else { return false }
+        return lock.withLock { masterKey != nil }
     }
 
     public func getMasterKeyCopy() -> Data? {
@@ -335,10 +337,18 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     public func lockVault() {
-        clearRamKeys()
+        clearRamKeys(notifyMeta: false)
         onClearVaultDiskCache()
-        Task { @MainActor in
+        let apply: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            self.autoLockDeadlineEpochMs = nil
             self.status = self.bundle != nil ? .locked : .notSetup
+            self.metaVersion += 1
+        }
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
         }
     }
 

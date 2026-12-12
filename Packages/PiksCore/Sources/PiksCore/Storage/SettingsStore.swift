@@ -187,7 +187,7 @@ public final class SettingsStore: @unchecked Sendable {
     public static let defaultMaxCacheMb = 512
     public static let defaultAccentColorHex = "#448AFF"
 
-    private let defaults: UserDefaults
+    @ObservationIgnored private let defaults: UserDefaults
 
     public var serverUrl: String
     public var themeMode: ThemeMode
@@ -322,7 +322,19 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func setLastScanEpochMs(_ epochMs: Int64) {
-        updateBackupSettings { $0.lastScanEpochMs = epochMs }
+        defaults.set(epochMs, forKey: Keys.lastScanMs)
+        if Thread.isMainThread {
+            var next = backupSettings
+            next.lastScanEpochMs = epochMs
+            backupSettings = next
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                var next = self.backupSettings
+                next.lastScanEpochMs = epochMs
+                self.backupSettings = next
+            }
+        }
     }
 
     public func getLastAccountKey() -> String {

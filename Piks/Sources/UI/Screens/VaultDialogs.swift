@@ -127,13 +127,15 @@ public struct VaultUnlockSheet: View {
     @State private var passphrase = ""
     @State private var recoveryKey = ""
     @State private var enableBiometricsAfter = false
+    @State private var deviceHasBiometrics = false
+    @State private var biometryName = "Face ID"
 
     private var canBioUnlock: Bool {
-        vm.vault.biometricVaultEnabled && vm.container.appLockManager.canUseBiometrics()
+        vm.vault.biometricVaultEnabled && deviceHasBiometrics
     }
 
     private var canEnrollBio: Bool {
-        !vm.vault.biometricVaultEnabled && vm.container.appLockManager.canUseBiometrics()
+        !vm.vault.biometricVaultEnabled && deviceHasBiometrics
     }
 
     public var body: some View {
@@ -170,8 +172,8 @@ public struct VaultUnlockSheet: View {
 
                 if canBioUnlock {
                     PiksSecondaryButton(
-                        title: "Unlock with \(vm.container.appLockManager.biometryDisplayName())",
-                        icon: vm.container.appLockManager.biometryDisplayName() == "Face ID" ? "faceid" : "touchid"
+                        title: "Unlock with \(biometryName)",
+                        icon: biometryName == "Face ID" ? "faceid" : "touchid"
                     ) {
                         vm.submitVaultBiometricUnlock()
                     }
@@ -203,7 +205,7 @@ public struct VaultUnlockSheet: View {
                     }
                     if canEnrollBio {
                         Toggle(
-                            "Enable \(vm.container.appLockManager.biometryDisplayName()) unlock next time",
+                            "Enable \(biometryName) unlock next time",
                             isOn: $enableBiometricsAfter
                         )
                         .font(.piks(13))
@@ -241,6 +243,10 @@ public struct VaultUnlockSheet: View {
             .shadow(color: .black.opacity(0.35), radius: 20, y: 8)
             .padding(.horizontal, 20)
             .frame(maxWidth: 420)
+        }
+        .onAppear {
+            deviceHasBiometrics = vm.container.appLockManager.canUseBiometrics()
+            biometryName = vm.container.appLockManager.biometryDisplayName()
         }
     }
 

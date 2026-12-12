@@ -5,10 +5,10 @@ import PiksCore
 /// Caches reverse-geocoded place names via Piks server's `/api/media/place-name` endpoint.
 @Observable
 public final class PlaceNameResolver: @unchecked Sendable {
-    private let api: PiksApiClient
-    private let lock = NSLock()
-    private var cache: [String: String] = [:]
-    private var inflight = Set<String>()
+    @ObservationIgnored private let api: PiksApiClient
+    @ObservationIgnored private let lock = NSLock()
+    @ObservationIgnored private var cache: [String: String] = [:]
+    @ObservationIgnored private var inflight = Set<String>()
 
     public private(set) var version: Int64 = 0
 

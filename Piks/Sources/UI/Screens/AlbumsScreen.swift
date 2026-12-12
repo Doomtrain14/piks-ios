@@ -369,18 +369,15 @@ public struct AlbumPickerSheet: View {
 
                 Section("Existing albums") {
                     ForEach(vm.sortedAlbums) { album in
-                        Button {
-                            Task {
-                                await vm.addItemsToAlbum(albumId: album.id, mediaIds: mediaIds)
-                                dismiss()
-                            }
-                        } label: {
-                            HStack {
-                                Image(systemName: "rectangle.stack").foregroundStyle(c.accent)
-                                Text(album.name).font(.piks(14, weight: .semibold)).foregroundStyle(c.ink)
-                                Spacer()
-                                Text("\(album.itemCount)").font(.piks(12)).foregroundStyle(c.muted)
-                            }
+                        albumPickerRow(album)
+                    }
+                }
+
+                let uploadableShared = vm.sortedSharedAlbums.filter(\.canUpload)
+                if !uploadableShared.isEmpty {
+                    Section("Shared albums (Can upload)") {
+                        ForEach(uploadableShared) { album in
+                            albumPickerRow(album)
                         }
                     }
                 }
@@ -394,6 +391,29 @@ public struct AlbumPickerSheet: View {
                         dismiss()
                     }
                 }
+            }
+        }
+    }
+
+    private func albumPickerRow(_ album: AlbumSummary) -> some View {
+        Button {
+            PiksHaptics.tap()
+            Task {
+                await vm.addItemsToAlbum(albumId: album.id, mediaIds: mediaIds)
+                dismiss()
+            }
+        } label: {
+            HStack {
+                Image(systemName: album.isSharedWithMe ? "person.2" : "rectangle.stack")
+                    .foregroundStyle(c.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(album.name).font(.piks(14, weight: .semibold)).foregroundStyle(c.ink)
+                    if album.isSharedWithMe, let owner = album.ownerDisplayName ?? album.ownerUsername {
+                        Text("Shared by \(owner)").font(.piks(11)).foregroundStyle(c.muted)
+                    }
+                }
+                Spacer()
+                Text("\(album.itemCount)").font(.piks(12)).foregroundStyle(c.muted)
             }
         }
     }

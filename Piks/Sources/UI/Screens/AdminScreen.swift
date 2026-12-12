@@ -2,13 +2,48 @@ import SwiftUI
 import Charts
 import PiksCore
 
-/// Portrait-friendly Administrator Dashboard powered by Swift Charts,
-/// matching Android's AdminScreen 1:1.
+private enum AdminUserFilter: String, CaseIterable {
+    case all = "All"
+    case active = "Active"
+    case admins = "Admins"
+    case vault = "Vault"
+    case disabled = "Disabled"
+}
+
+private enum AdminUserSort: String, CaseIterable {
+    case storage = "Storage"
+    case media = "Media"
+    case lastActive = "Last active"
+    case name = "Name"
+    case newest = "Newest"
+}
+
+private let ADMIN_POLICY_QUOTA_PRESETS_GB = [0, 10, 25, 50, 100]
+private let ADMIN_USER_QUOTA_PRESETS_GB = [0, 5, 25, 50, 100, 250]
+private let ADMIN_TRASH_PRESETS_DAYS = [7, 14, 30, 60, 90]
+private let ADMIN_VIDEO_COLOR = Color(hex: 0x06B6D4)
+private let ADMIN_USER_PALETTE: [Color] = [
+    Color(hex: 0x448AFF),
+    Color(hex: 0x06B6D4),
+    Color(hex: 0x10B981),
+    Color(hex: 0xF59E0B),
+    Color(hex: 0x8B5CF6),
+    Color(hex: 0xF43F5E),
+]
+
+/// Portrait-friendly Administrator Dashboard matching Android's AdminScreen 1:1.
 public struct AdminScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
 
     @State private var chartRangeDays: Int = 14
+    @State private var chartMetric: String = "count" // "count" | "bytes"
+    @State private var selectedChartIndex: Int? = nil
+
+    @State private var userQuery = ""
+    @State private var userFilter: AdminUserFilter = .all
+    @State private var userSort: AdminUserSort = .storage
+
     @State private var showCreateUser = false
     @State private var managingUser: AdminUserSummary? = nil
 
@@ -18,15 +53,44 @@ public struct AdminScreen: View {
     @State private var trashRetentionDays = ""
     @State private var savingPolicies = false
 
+    private var filteredUsers: [AdminUserSummary] {
+        let q = userQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = vm.adminUsers.filter { u in
+            let matchesFilter: Bool = switch userFilter {
+            case .all: true
+            case .active: !u.isDisabled
+            case .admins: u.role == "admin"
+            case .vault: u.hasVault
+            case .disabled: u.isDisabled
+            }
+            guard matchesFilter else { return false }
+            if q.isEmpty { return true }
+            return u.username.lowercased().contains(q) || u.displayName.lowercased().contains(q)
+        }
+        switch userSort {
+        case .storage: return filtered.sorted { $0.usedBytes > $1.usedBytes }
+        case .media: return filtered.sorted { $0.mediaCount > $1.mediaCount }
+        case .lastActive: return filtered.sorted { ($0.lastActiveAt ?? "") > ($1.lastActiveAt ?? "") }
+        case .name: return filtered.sorted { $0.displayName.lowercased() < $1.displayName.lowercased() }
+        case .newest: return filtered.sorted { $0.createdAt > $1.createdAt }
+        }
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text("Admin Dashboard")
-                        .font(.piks(20, weight: .bold))
-                        .foregroundStyle(c.ink)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Administration")
+                            .font(.piks(22, weight: .bold))
+                            .foregroundStyle(c.ink)
+                        Text("Analytics, storage health, policies & accounts")
+                            .font(.piks(12))
+                            .foregroundStyle(c.muted)
+                    }
                     Spacer()
                     Button {
+                        PiksHaptics.tap()
                         Task { await vm.loadAdminDashboard() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -98,59 +162,141 @@ public struct AdminScreen: View {
         }
     }
 
-    // MARK: - 14D / 30D Interactive Upload Activity Chart
+    // MARK: - Interactive 14D / 30D Upload Activity Chart (Items vs Volume + Tap-to-Inspect)
 
     private func uploadActivityChartCard(_ timeline: [AdminUploadTimelinePoint]) -> some View {
         let sliced = Array(timeline.suffix(chartRangeDays))
+        let totalCount = sliced.reduce(0) { $0 + $1.count }
+        let totalPhotos = sliced.reduce(0) { $0 + $1.photos }
+        let totalVideos = sliced.reduce(0) { $0 + $1.videos }
+        let totalBytes = sliced.reduce(Int64(0)) { $0 + $1.bytes }
+        let maxVal: Int64 = max(1, sliced.map { chartMetric == "count" ? Int64($0.count) : $0.bytes }.max() ?? 1)
+        let selectedPoint: AdminUploadTimelinePoint? = selectedChartIndex.flatMap { idx in
+            idx >= 0 && idx < sliced.count ? sliced[idx] : nil
+        }
+
         return PiksCard {
-            HStack {
+            VStack(alignment: .leading, spacing: 2) {
                 Text("Upload Activity")
                     .font(.piks(15, weight: .bold))
                     .foregroundStyle(c.ink)
-                Spacer()
-                Picker("Days", selection: $chartRangeDays) {
-                    Text("14D").tag(14)
-                    Text("30D").tag(30)
+                Text("\(totalCount) items (\(totalPhotos) photos · \(totalVideos) videos) · \(FormatUtils.formatBytes(totalBytes))")
+                    .font(.piks(11.5))
+                    .foregroundStyle(c.muted)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 8) {
+                PiksSegmentedBar(
+                    options: [("count", "Items"), ("bytes", "Volume")],
+                    selected: chartMetric
+                ) { next in
+                    chartMetric = next
                 }
-                .pickerStyle(.segmented)
-                .frame(width: 110)
+                .frame(maxWidth: .infinity)
+
+                PiksSegmentedBar(
+                    options: [(14, "14D"), (30, "30D")],
+                    selected: chartRangeDays
+                ) { days in
+                    chartRangeDays = days
+                    selectedChartIndex = nil
+                }
+                .frame(width: 112)
             }
 
             if sliced.isEmpty {
                 Text("No upload activity yet.").font(.piks(12.5)).foregroundStyle(c.muted).padding(.vertical, 16)
             } else {
-                Chart {
-                    ForEach(sliced) { pt in
-                        BarMark(
-                            x: .value("Date", String(pt.date.suffix(5))),
-                            y: .value("Uploads", pt.photos)
-                        )
-                        .foregroundStyle(by: .value("Type", "Photos"))
-                        .cornerRadius(3)
-
-                        BarMark(
-                            x: .value("Date", String(pt.date.suffix(5))),
-                            y: .value("Uploads", pt.videos)
-                        )
-                        .foregroundStyle(by: .value("Type", "Videos"))
-                        .cornerRadius(3)
+                if let pt = selectedPoint {
+                    HStack {
+                        Text("\(formatShortDate(pt.date)): \(pt.count) uploads (\(pt.photos)p · \(pt.videos)v)")
+                            .font(.piks(11.5, weight: .semibold))
+                            .foregroundStyle(c.accentInk)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(FormatUtils.formatBytes(pt.bytes))
+                            .font(.piks(11.5, weight: .semibold))
+                            .foregroundStyle(c.accentInk)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(c.accentSoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                } else {
+                    HStack(spacing: 12) {
+                        legendDot(color: c.accent, label: "Photos")
+                        legendDot(color: ADMIN_VIDEO_COLOR, label: "Videos")
+                        Spacer()
+                        Text("Tap a bar for details")
+                            .font(.piks(11))
+                            .foregroundStyle(c.subtle)
                     }
                 }
-                .chartForegroundStyleScale([
-                    "Photos": c.accent,
-                    "Videos": c.warning,
-                ])
-                .chartLegend(.hidden)
-                .chartXAxis {
-                    AxisMarks(values: .automatic(desiredCount: 5)) { _ in
-                        AxisValueLabel().font(.piks(10))
+
+                // Interactive tap-to-inspect stacked bar chart
+                GeometryReader { geo in
+                    let barSpacing: CGFloat = chartRangeDays == 14 ? 5 : 2
+                    HStack(alignment: .bottom, spacing: barSpacing) {
+                        ForEach(Array(sliced.enumerated()), id: \.offset) { idx, pt in
+                            let val = chartMetric == "count" ? Int64(pt.count) : pt.bytes
+                            let frac: CGFloat = val > 0 ? min(1, max(0.08, CGFloat(Double(val) / Double(maxVal)))) : 0.03
+                            let videoRatio: CGFloat = pt.count > 0 ? CGFloat(pt.videos) / CGFloat(pt.count) : 0
+                            let isSelected = selectedChartIndex == idx
+                            let barH = max(3, geo.size.height * frac)
+
+                            Button {
+                                PiksHaptics.tick()
+                                selectedChartIndex = isSelected ? nil : idx
+                            } label: {
+                                VStack(spacing: 0) {
+                                    Spacer(minLength: 0)
+                                    if val == 0 {
+                                        RoundedRectangle(cornerRadius: 2)
+                                            .fill(c.border)
+                                            .frame(height: 3)
+                                    } else {
+                                        VStack(spacing: 0) {
+                                            if videoRatio > 0 {
+                                                Rectangle()
+                                                    .fill(ADMIN_VIDEO_COLOR)
+                                                    .frame(height: barH * videoRatio)
+                                            }
+                                            if videoRatio < 1 {
+                                                Rectangle()
+                                                    .fill(c.accent)
+                                                    .frame(height: barH * (1 - videoRatio))
+                                            }
+                                        }
+                                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .stroke(isSelected ? c.ink : Color.clear, lineWidth: 1.5)
+                                        )
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
-                .frame(height: 170)
+                .frame(height: 118)
+                .padding(.top, 4)
 
-                HStack(spacing: 14) {
-                    legendDot(color: c.accent, label: "Photos")
-                    legendDot(color: c.warning, label: "Videos")
+                HStack {
+                    if let first = sliced.first {
+                        Text(formatShortDate(first.date)).font(.piks(10.5)).foregroundStyle(c.subtle)
+                    }
+                    Spacer()
+                    if sliced.count >= 3 {
+                        Text(formatShortDate(sliced[sliced.count / 2].date)).font(.piks(10.5)).foregroundStyle(c.subtle)
+                    }
+                    Spacer()
+                    if let last = sliced.last {
+                        Text(formatShortDate(last.date)).font(.piks(10.5)).foregroundStyle(c.subtle)
+                    }
                 }
             }
         }
@@ -169,13 +315,13 @@ public struct AdminScreen: View {
                     SectorMark(angle: .value("Photos", max(0, t.photoCount)), innerRadius: .ratio(0.58), angularInset: 2)
                         .foregroundStyle(c.accent)
                     SectorMark(angle: .value("Videos", max(0, t.videoCount)), innerRadius: .ratio(0.58), angularInset: 2)
-                        .foregroundStyle(c.warning)
+                        .foregroundStyle(ADMIN_VIDEO_COLOR)
                 }
                 .frame(width: 110, height: 110)
 
                 VStack(alignment: .leading, spacing: 6) {
                     breakdownRow("Photos", "\(t.photoCount) (\(FormatUtils.formatBytes(t.photoBytes)))", color: c.accent)
-                    breakdownRow("Videos", "\(t.videoCount) (\(FormatUtils.formatBytes(t.videoBytes)))", color: c.warning)
+                    breakdownRow("Videos", "\(t.videoCount) (\(FormatUtils.formatBytes(t.videoBytes)))", color: ADMIN_VIDEO_COLOR)
                     Divider().background(c.border)
                     breakdownRow("Encrypted", "\(t.encryptedCount) (\(FormatUtils.formatBytes(t.encryptedBytes)))", color: c.success)
                     breakdownRow("Storage Saver", "\(t.storageSaverCount) · Original: \(t.originalQualityCount)", color: c.muted)
@@ -193,79 +339,152 @@ public struct AdminScreen: View {
         }
     }
 
-    // MARK: - Storage by User
+    // MARK: - Clickable Storage by User
 
     private var storageByUserCard: some View {
-        let maxBytes = max(1, vm.adminUsers.map(\.usedBytes).max() ?? 1)
+        let sorted = Array(vm.adminUsers.sorted { $0.usedBytes > $1.usedBytes }.prefix(8))
+        let maxBytes = max(1, sorted.map(\.usedBytes).max() ?? 1)
         return PiksCard {
-            Text("Storage by User")
-                .font(.piks(15, weight: .bold))
-                .foregroundStyle(c.ink)
+            HStack {
+                Text("Storage by User")
+                    .font(.piks(15, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Spacer()
+                Text("Tap to manage")
+                    .font(.piks(11))
+                    .foregroundStyle(c.subtle)
+            }
 
-            ForEach(vm.adminUsers.sorted { $0.usedBytes > $1.usedBytes }.prefix(8)) { u in
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(u.displayName).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.ink)
-                        Spacer()
-                        Text(FormatUtils.formatBytes(u.usedBytes)).font(.piks(12)).foregroundStyle(c.muted)
-                    }
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(c.surfaceSubtle)
-                            Capsule().fill(c.accent)
-                                .frame(width: max(4, geo.size.width * CGFloat(Double(u.usedBytes) / Double(maxBytes))))
+            ForEach(Array(sorted.enumerated()), id: \.element.id) { idx, u in
+                let barColor = ADMIN_USER_PALETTE[idx % ADMIN_USER_PALETTE.count]
+                Button {
+                    PiksHaptics.tap()
+                    managingUser = u
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(u.displayName)
+                                .font(.piks(12.5, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                                .lineLimit(1)
+                            Spacer()
+                            Text("\(FormatUtils.formatBytes(u.usedBytes)) · \(u.mediaCount) items")
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.muted)
                         }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(c.surfaceSubtle)
+                                Capsule().fill(barColor)
+                                    .frame(width: max(4, geo.size.width * CGFloat(Double(u.usedBytes) / Double(maxBytes))))
+                            }
+                        }
+                        .frame(height: 6)
                     }
-                    .frame(height: 6)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
         }
     }
 
-    // MARK: - Runtime & Storage Health
+    // MARK: - Runtime & Storage Health (Disk Usage Progress Bar + Mini Boxes)
 
     private func runtimeAndStorageCard(_ sys: AdminSystemRuntime) -> some View {
         PiksCard {
-            Text("Runtime & Storage Health")
-                .font(.piks(15, weight: .bold))
-                .foregroundStyle(c.ink)
-
-            if let st = vm.adminStorage {
-                HStack {
-                    Image(systemName: st.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(st.ok ? c.success : c.danger)
-                    Text("\(st.driver.uppercased()) · \(st.message)")
-                        .font(.piks(13, weight: .semibold))
-                        .foregroundStyle(c.ink)
-                }
-                if let total = st.totalBytes, let free = st.freeBytes {
-                    Text("Disk free: \(FormatUtils.formatBytes(free)) / \(FormatUtils.formatBytes(total))")
-                        .font(.piks(12))
-                        .foregroundStyle(c.muted)
-                }
-                if st.pendingSyncCount > 0 || st.failedSyncCount > 0 {
-                    HStack {
-                        Text("Sync pending: \(st.pendingSyncCount) · failed: \(st.failedSyncCount)")
-                            .font(.piks(12))
-                            .foregroundStyle(st.failedSyncCount > 0 ? c.danger : c.warning)
-                        Spacer()
-                        Button("Retry Sync") {
-                            Task { await vm.adminRetryStorageSync() }
-                        }
-                        .font(.piks(12, weight: .bold))
-                        .foregroundStyle(c.accent)
+            HStack {
+                Text("Storage & Runtime")
+                    .font(.piks(15, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Spacer()
+                if let st = vm.adminStorage {
+                    HStack(spacing: 4) {
+                        Image(systemName: st.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.system(size: 12))
+                        Text(st.ok ? "Connected" : "Error")
+                            .font(.piks(11, weight: .bold))
                     }
+                    .foregroundStyle(st.ok ? c.success : c.danger)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(st.ok ? c.successSoft : c.dangerSoft)
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
                 }
             }
 
-            Divider().background(c.border)
-            Text("Node \(sys.nodeVersion) · Uptime \(sys.uptimeSeconds / 3600)h · DB \(FormatUtils.formatBytes(sys.dbSizeBytes)) · RSS \(FormatUtils.formatBytes(sys.memoryRssBytes))")
-                .font(.piks(11.5))
-                .foregroundStyle(c.muted)
+            if let st = vm.adminStorage {
+                Text("Driver: \(st.driver) · Target: \(st.target)")
+                    .font(.piks(12))
+                    .foregroundStyle(c.muted)
+
+                if let total = st.totalBytes, total > 0, let free = st.freeBytes {
+                    let used = st.usedBytes ?? max(0, total - free)
+                    let usedFrac = min(1.0, max(0.0, Double(used) / Double(total)))
+                    let usedPct = Int(usedFrac * 100.0)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Text("\(FormatUtils.formatBytes(used)) used (\(usedPct)%)")
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            Text("\(FormatUtils.formatBytes(free)) free")
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.subtle)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 3).fill(c.border)
+                                RoundedRectangle(cornerRadius: 3)
+                                    .fill(usedFrac > 0.9 ? c.danger : c.accent)
+                                    .frame(width: geo.size.width * max(0.02, CGFloat(usedFrac)))
+                            }
+                        }
+                        .frame(height: 6)
+                    }
+                }
+
+                if st.pendingSyncCount > 0 || st.failedSyncCount > 0 {
+                    HStack {
+                        Text("Sync queue: \(st.pendingSyncCount) pending · \(st.failedSyncCount) failed")
+                            .font(.piks(12, weight: .medium))
+                            .foregroundStyle(st.failedSyncCount > 0 ? c.danger : c.warning)
+                        Spacer()
+                        if st.failedSyncCount > 0 {
+                            Button("Retry Sync") {
+                                PiksHaptics.tap()
+                                Task { await vm.adminRetryStorageSync() }
+                            }
+                            .font(.piks(12, weight: .bold))
+                            .foregroundStyle(c.accent)
+                        }
+                    }
+                }
+                if !st.ok && !st.message.isEmpty {
+                    Text(st.message).font(.piks(12)).foregroundStyle(c.danger)
+                }
+            }
+
+            HStack(spacing: 8) {
+                miniRuntimeBox("SQLite DB", FormatUtils.formatBytes(sys.dbSizeBytes))
+                miniRuntimeBox("Memory", FormatUtils.formatBytes(sys.memoryRssBytes))
+                miniRuntimeBox("Uptime", formatUptime(sys.uptimeSeconds))
+            }
         }
     }
 
-    // MARK: - System Policies
+    private func miniRuntimeBox(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.piks(10.5)).foregroundStyle(c.subtle)
+            Text(value).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.ink).lineLimit(1)
+        }
+        .padding(9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(c.surfaceSubtle)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    // MARK: - System Policies with Quota & Retention Preset Chips
 
     private var systemPoliciesCard: some View {
         PiksCard {
@@ -277,18 +496,38 @@ public struct AdminScreen: View {
                 .font(.piks(13.5))
                 .tint(c.accent)
 
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Default Quota (GB, 0=∞)").font(.piks(11.5)).foregroundStyle(c.muted)
-                    PiksTextField("0", text: $defaultQuotaGb, keyboard: .numberPad)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Default User Quota (GB, 0 = Unlimited)").font(.piks(11.5)).foregroundStyle(c.muted)
+                PiksTextField("0", text: $defaultQuotaGb, keyboard: .numberPad)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(ADMIN_POLICY_QUOTA_PRESETS_GB, id: \.self) { gb in
+                            let selected = Int(defaultQuotaGb) == gb
+                            presetChip(label: gb == 0 ? "Unlimited" : "\(gb) GB", selected: selected) {
+                                defaultQuotaGb = "\(gb)"
+                            }
+                        }
+                    }
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Trash Retention (days)").font(.piks(11.5)).foregroundStyle(c.muted)
-                    PiksTextField("30", text: $trashRetentionDays, keyboard: .numberPad)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Trash Retention (days)").font(.piks(11.5)).foregroundStyle(c.muted)
+                PiksTextField("30", text: $trashRetentionDays, keyboard: .numberPad)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(ADMIN_TRASH_PRESETS_DAYS, id: \.self) { days in
+                            let selected = Int(trashRetentionDays) == days
+                            presetChip(label: "\(days)d", selected: selected) {
+                                trashRetentionDays = "\(days)"
+                            }
+                        }
+                    }
                 }
             }
 
             PiksPrimaryButton(title: "Save System Policies", icon: "checkmark", loading: savingPolicies) {
+                PiksHaptics.tap()
                 Task {
                     savingPolicies = true
                     let qBytes = (Int64(defaultQuotaGb) ?? 0) * 1_073_741_824
@@ -309,16 +548,18 @@ public struct AdminScreen: View {
         }
     }
 
-    // MARK: - Users List
+    // MARK: - Users List with Search, Filter Chips, Sort Dropdown & Relative Last Active
 
     private var usersManagementCard: some View {
-        PiksCard {
+        let shown = filteredUsers
+        return PiksCard {
             HStack {
-                Text("Users (\(vm.adminUsers.count))")
+                Text(shown.count == vm.adminUsers.count ? "Users (\(vm.adminUsers.count))" : "Users (\(shown.count)/\(vm.adminUsers.count))")
                     .font(.piks(15, weight: .bold))
                     .foregroundStyle(c.ink)
                 Spacer()
                 Button {
+                    PiksHaptics.tap()
                     showCreateUser = true
                 } label: {
                     Label("Add User", systemImage: "person.badge.plus")
@@ -332,47 +573,168 @@ public struct AdminScreen: View {
                 .buttonStyle(.plain)
             }
 
-            ForEach(vm.adminUsers) { u in
-                Button {
-                    managingUser = u
-                } label: {
-                    HStack(spacing: 10) {
-                        PiksAvatarView(
-                            userId: u.id,
-                            displayName: u.displayName,
-                            hasAvatar: u.hasAvatar,
-                            avatarVersion: u.avatarUpdatedAt,
-                            prefetcher: vm.container.prefetcher,
-                            size: 36
-                        )
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text(u.displayName).font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink)
-                                if u.role == "admin" {
-                                    Text("ADMIN").font(.piks(9.5, weight: .bold)).foregroundStyle(c.accent)
-                                        .padding(.horizontal, 6).padding(.vertical, 2)
-                                        .background(c.accentSoft).clipShape(Capsule())
-                                }
-                                if u.isDisabled {
-                                    Text("DISABLED").font(.piks(9.5, weight: .bold)).foregroundStyle(c.danger)
-                                        .padding(.horizontal, 6).padding(.vertical, 2)
-                                        .background(c.dangerSoft).clipShape(Capsule())
-                                }
+            // Search + Sort row
+            HStack(spacing: 8) {
+                PiksTextField("Name or @username", text: $userQuery, leadingIcon: "magnifyingglass")
+                Menu {
+                    ForEach(AdminUserSort.allCases, id: \.self) { option in
+                        Button {
+                            PiksHaptics.tick()
+                            userSort = option
+                        } label: {
+                            if userSort == option {
+                                Label("Sort by \(option.rawValue)", systemImage: "checkmark")
+                            } else {
+                                Text("Sort by \(option.rawValue)")
                             }
-                            Text("@\(u.username) · \(u.mediaCount) items · \(FormatUtils.formatBytes(u.usedBytes))")
-                                .font(.piks(11.5))
-                                .foregroundStyle(c.muted)
                         }
-                        Spacer()
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.subtle)
                     }
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3").font(.system(size: 13))
+                        Text(userSort.rawValue).font(.piks(12, weight: .semibold)).lineLimit(1)
+                    }
+                    .foregroundStyle(c.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 42)
+                    .background(c.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.borderStrong, lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+            }
+
+            // Filter chips strip
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(AdminUserFilter.allCases, id: \.self) { f in
+                        let cnt = countForFilter(f)
+                        presetChip(label: "\(f.rawValue) (\(cnt))", selected: userFilter == f) {
+                            userFilter = f
+                        }
+                    }
+                }
+            }
+
+            if shown.isEmpty {
+                Text("No users match your filter.")
+                    .font(.piks(12.5))
+                    .foregroundStyle(c.subtle)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+            } else {
+                ForEach(Array(shown.enumerated()), id: \.element.id) { idx, u in
+                    if idx > 0 { Divider().background(c.border) }
+                    Button {
+                        PiksHaptics.tap()
+                        managingUser = u
+                    } label: {
+                        HStack(spacing: 10) {
+                            PiksAvatarView(
+                                userId: u.id,
+                                displayName: u.displayName,
+                                hasAvatar: u.hasAvatar,
+                                avatarVersion: u.avatarUpdatedAt,
+                                prefetcher: vm.container.prefetcher,
+                                size: 36
+                            )
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(u.displayName).font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink).lineLimit(1)
+                                    if u.role == "admin" {
+                                        Text("ADMIN").font(.piks(9.5, weight: .bold)).foregroundStyle(c.accent)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(c.accentSoft).clipShape(Capsule())
+                                    }
+                                    if u.hasVault {
+                                        Image(systemName: "shield.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(c.success)
+                                    }
+                                    if u.isDisabled {
+                                        Text("DISABLED").font(.piks(9.5, weight: .bold)).foregroundStyle(c.danger)
+                                            .padding(.horizontal, 6).padding(.vertical, 2)
+                                            .background(c.dangerSoft).clipShape(Capsule())
+                                    }
+                                }
+                                Text("@\(u.username) · \(u.mediaCount) items · \(FormatUtils.formatBytes(u.usedBytes))")
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.muted)
+                                    .lineLimit(1)
+                                Text("Last active: \(formatRelativeActive(u.lastActiveAt))\(u.activeSessionCount > 0 ? " · \(u.activeSessionCount) active" : "")")
+                                    .font(.piks(10.5))
+                                    .foregroundStyle(c.subtle)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.subtle)
+                        }
+                        .padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
+    }
+
+    private func countForFilter(_ f: AdminUserFilter) -> Int {
+        switch f {
+        case .all: return vm.adminUsers.count
+        case .active: return vm.adminUsers.filter { !$0.isDisabled }.count
+        case .admins: return vm.adminUsers.filter { $0.role == "admin" }.count
+        case .vault: return vm.adminUsers.filter(\.hasVault).count
+        case .disabled: return vm.adminUsers.filter(\.isDisabled).count
+        }
+    }
+
+    private func presetChip(label: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            PiksHaptics.tick()
+            action()
+        } label: {
+            Text(label)
+                .font(.piks(11.5, weight: selected ? .semibold : .medium))
+                .foregroundStyle(selected ? c.accentInk : c.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(selected ? c.accentSoft : c.surfaceSubtle)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(selected ? c.accent.opacity(0.45) : c.border, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func formatUptime(_ totalSeconds: Int64) -> String {
+        let s = max(0, totalSeconds)
+        let days = s / 86_400
+        let hours = (s % 86_400) / 3_600
+        let mins = (s % 3_600) / 60
+        if days > 0 { return "\(days)d \(hours)h" }
+        if hours > 0 { return "\(hours)h \(mins)m" }
+        return "\(max(1, mins))m"
+    }
+
+    private func formatRelativeActive(_ iso: String?) -> String {
+        guard let iso, !iso.isEmpty else { return "Never" }
+        guard let date = FormatUtils.parseIsoDate(iso) else { return "—" }
+        let diff = max(0, Int64(Date().timeIntervalSince(date)))
+        if diff < 60 { return "Just now" }
+        if diff < 3_600 { return "\(diff / 60)m ago" }
+        if diff < 86_400 { return "\(diff / 3_600)h ago" }
+        if diff < 86_400 * 30 { return "\(diff / 86_400)d ago" }
+        return String(iso.prefix(10))
+    }
+
+    private func formatShortDate(_ yyyyMmDd: String) -> String {
+        guard let date = FormatUtils.parseIsoDate(yyyyMmDd) else { return String(yyyyMmDd.suffix(5)) }
+        let cal = Calendar.current
+        let comps = cal.dateComponents([.month, .day], from: date)
+        let mIdx = max(1, min(12, comps.month ?? 1)) - 1
+        return "\(cal.shortMonthSymbols[mIdx]) \(comps.day ?? 1)"
     }
 
     private func legendDot(color: Color, label: String) -> some View {
@@ -410,6 +772,27 @@ private struct AdminCreateUserSheet: View {
                     }
                     .pickerStyle(.segmented)
                     PiksTextField("Quota GB (0 = unlimited)", text: $quotaGb, keyboard: .numberPad)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(ADMIN_USER_QUOTA_PRESETS_GB, id: \.self) { gb in
+                                let sel = Int(quotaGb) == gb
+                                Button {
+                                    PiksHaptics.tick()
+                                    quotaGb = "\(gb)"
+                                } label: {
+                                    Text(gb == 0 ? "Unlimited" : "\(gb) GB")
+                                        .font(.piks(11.5, weight: sel ? .semibold : .medium))
+                                        .foregroundStyle(sel ? c.accentInk : c.muted)
+                                        .padding(.horizontal, 9)
+                                        .padding(.vertical, 5)
+                                        .background(sel ? c.accentSoft : c.surfaceSubtle)
+                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(sel ? c.accent.opacity(0.45) : c.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                     Toggle("Hide from share search", isOn: $hideFromShare).font(.piks(13.5)).tint(c.accent)
                     if let error { Text(error).font(.piks(12.5)).foregroundStyle(c.danger) }
                     PiksPrimaryButton(
@@ -503,6 +886,27 @@ private struct AdminManageUserSheet: View {
                                 .foregroundStyle(c.muted)
                         }
                         PiksTextField("Quota GB (0 = unlimited)", text: $quotaGb, keyboard: .numberPad)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(ADMIN_USER_QUOTA_PRESETS_GB, id: \.self) { gb in
+                                    let sel = Int(quotaGb) == gb
+                                    Button {
+                                        PiksHaptics.tick()
+                                        quotaGb = "\(gb)"
+                                    } label: {
+                                        Text(gb == 0 ? "Unlimited" : "\(gb) GB")
+                                            .font(.piks(11.5, weight: sel ? .semibold : .medium))
+                                            .foregroundStyle(sel ? c.accentInk : c.muted)
+                                            .padding(.horizontal, 9)
+                                            .padding(.vertical, 5)
+                                            .background(sel ? c.accentSoft : c.surfaceSubtle)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(sel ? c.accent.opacity(0.45) : c.border, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
                         Toggle("Account disabled", isOn: $isDisabled)
                             .font(.piks(13.5))
                             .tint(c.danger)

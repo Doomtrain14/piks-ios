@@ -22,8 +22,10 @@ public final class MediaPrefetcher: @unchecked Sendable {
     private let inflightLock = NSLock()
     private var inflightThumbs: [String: Task<UIImage?, Never>] = [:]
     private var inflightFull: [String: Task<UIImage?, Never>] = [:]
+    private var videoThumbRepairAttempted = Set<String>()
     private let decodeQueue = DispatchQueue(label: "com.piks.ios.media.decode", qos: .userInitiated, attributes: .concurrent)
     private let thumbConcurrency = AsyncSemaphore(value: 6)
+    private let videoRepairConcurrency = AsyncSemaphore(value: 2)
 
     public init(api: PiksApiClient, vault: VaultManager, cache: PiksMediaCache) {
         self.api = api
@@ -48,6 +50,9 @@ public final class MediaPrefetcher: @unchecked Sendable {
     public func clearVaultMemoryCaches() {
         vaultThumbRamCache.removeAllObjects()
         vaultFullRamCache.removeAllObjects()
+        inflightLock.withLock {
+            videoThumbRepairAttempted.removeAll()
+        }
     }
 
     public func cachedThumbnail(mediaId: String, isEncrypted: Bool) -> UIImage? {
@@ -98,6 +103,12 @@ public final class MediaPrefetcher: @unchecked Sendable {
                     ramCache.setObject(diskImg, forKey: item.id as NSString)
                 }
                 return diskImg
+            }
+
+            // Encrypted videos missing `hasThumb`: auto-repair directly from the gallery grid via HTTP 206 streaming
+            // (matches Android PiksCoilComponents + PiksEncryptedMediaDataSource — never downloads full video blob).
+            if item.isEncrypted && item.isVideo && !item.hasThumb {
+                return await self.repairEncryptedVideoThumbnailFromGrid(item: item)
             }
 
             let url = item.hasThumb ? self.api.mediaThumbUrl(mediaId: item.id) : self.api.mediaBlobUrl(mediaId: item.id)
@@ -319,6 +330,56 @@ public final class MediaPrefetcher: @unchecked Sendable {
             return img
         }
         return nil
+    }
+
+    /// Repairs a missing encrypted video thumbnail directly from the Gallery Grid via HTTP 206 Range streaming
+    /// (`PiksEncryptedResourceLoader`), decrypting only the minimal MP4 moov + initial keyframe chunks.
+    private func repairEncryptedVideoThumbnailFromGrid(item: MediaItem) async -> UIImage? {
+        let shouldAttempt: Bool = inflightLock.withLock {
+            if videoThumbRepairAttempted.contains(item.id) { return false }
+            videoThumbRepairAttempted.insert(item.id)
+            return true
+        }
+        guard shouldAttempt else { return nil }
+
+        await videoRepairConcurrency.wait()
+        defer { Task { await videoRepairConcurrency.signal() } }
+
+        guard var fek = vault.unwrapItemFileKey(item) else { return nil }
+        defer { fek.zeroOut() }
+
+        let mime = vault.getCachedMetadata(mediaId: item.id)?.mimeType ?? item.mimeType ?? "video/mp4"
+        let loader = PiksEncryptedResourceLoader(
+            api: api,
+            mediaId: item.id,
+            mediaUrl: api.mediaBlobUrl(mediaId: item.id),
+            mimeType: mime,
+            fileKey: fek,
+            cache: cache,
+            encryptedSizeBytes: item.encryptedSizeBytes ?? item.sizeBytes
+        )
+        defer { loader.release() }
+
+        let asset = loader.makeAsset()
+        let gen = AVAssetImageGenerator(asset: asset)
+        gen.appliesPreferredTrackTransform = true
+        gen.maximumSize = CGSize(width: 640, height: 640)
+
+        do {
+            let (cgImage, _) = try await gen.image(at: CMTime(seconds: 0.5, preferredTimescale: 600))
+            let uiImg = UIImage(cgImage: cgImage)
+            guard let jpeg = uiImg.jpegData(compressionQuality: 0.78) else { return uiImg }
+            let encThumb = try PiksCryptoEngine.encryptBufferPiks1(plaintext: jpeg, fileKey: fek)
+            _ = try? await api.updateEncryptedThumb(mediaId: item.id, bytes: encThumb)
+            if vault.isUnlocked() {
+                vault.putCachedDecryptedThumb(mediaId: item.id, bytes: jpeg)
+                cache.putAsync(key: PiksMediaCache.photoThumbKey(item.id), bytes: jpeg, vault: true)
+                vaultThumbRamCache.setObject(uiImg, forKey: item.id as NSString)
+            }
+            return uiImg
+        } catch {
+            return nil
+        }
     }
 
     /// Generates & uploads an encrypted JPEG thumbnail for an encrypted video missing `hasThumb`.

@@ -8,8 +8,23 @@ public struct DeviceMediaFolder: Equatable, Identifiable, Sendable {
     public let displayName: String
     public let relativePath: String
     public let itemCount: Int
+    public let coverAssetLocalId: String?
 
     public var id: String { bucketId }
+
+    public init(
+        bucketId: String,
+        displayName: String,
+        relativePath: String,
+        itemCount: Int,
+        coverAssetLocalId: String? = nil
+    ) {
+        self.bucketId = bucketId
+        self.displayName = displayName
+        self.relativePath = relativePath
+        self.itemCount = itemCount
+        self.coverAssetLocalId = coverAssetLocalId
+    }
 }
 
 public struct ScannedDeviceAsset: Sendable {
@@ -60,6 +75,9 @@ public final class DeviceMediaScanner: NSObject, PHPhotoLibraryChangeObserver, @
         var folders: [DeviceMediaFolder] = []
         var seen = Set<String>()
 
+        let latestOpts = PHFetchOptions()
+        latestOpts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+
         let smartSubtypes: [PHAssetCollectionSubtype] = [
             .smartAlbumUserLibrary,
             .smartAlbumFavorites,
@@ -71,13 +89,15 @@ public final class DeviceMediaScanner: NSObject, PHPhotoLibraryChangeObserver, @
             let res = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: subtype, options: nil)
             res.enumerateObjects { col, _, _ in
                 guard seen.insert(col.localIdentifier).inserted else { return }
-                let count = PHAsset.fetchAssets(in: col, options: nil).count
+                let fetched = PHAsset.fetchAssets(in: col, options: latestOpts)
+                let count = fetched.count
                 if count > 0 || subtype == .smartAlbumUserLibrary {
                     folders.append(DeviceMediaFolder(
                         bucketId: col.localIdentifier,
                         displayName: col.localizedTitle ?? "Recents",
                         relativePath: "Photos / Smart Album",
-                        itemCount: count
+                        itemCount: count,
+                        coverAssetLocalId: fetched.firstObject?.localIdentifier
                     ))
                 }
             }
@@ -86,13 +106,15 @@ public final class DeviceMediaScanner: NSObject, PHPhotoLibraryChangeObserver, @
         let userAlbums = PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil)
         userAlbums.enumerateObjects { col, _, _ in
             guard seen.insert(col.localIdentifier).inserted else { return }
-            let count = PHAsset.fetchAssets(in: col, options: nil).count
+            let fetched = PHAsset.fetchAssets(in: col, options: latestOpts)
+            let count = fetched.count
             if count > 0 {
                 folders.append(DeviceMediaFolder(
                     bucketId: col.localIdentifier,
                     displayName: col.localizedTitle ?? "Album",
                     relativePath: "Photos / Album",
-                    itemCount: count
+                    itemCount: count,
+                    coverAssetLocalId: fetched.firstObject?.localIdentifier
                 ))
             }
         }

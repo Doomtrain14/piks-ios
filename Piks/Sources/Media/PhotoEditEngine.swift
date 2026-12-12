@@ -1,6 +1,8 @@
 import Foundation
 import UIKit
 import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
 import PiksCore
 
 /// CoreImage-backed photo editing engine matching Android's PhotoEditEngine 1:1.
@@ -69,8 +71,86 @@ public enum PhotoEditEngine {
         return UIImage(cgImage: cgOut, scale: 1.0, orientation: .up)
     }
 
-    public static func exportJpeg(image: UIImage, params: PhotoEditParams, quality: CGFloat = 0.92) -> Data? {
-        render(image: image, params: params, applyCrop: true)?.jpegData(compressionQuality: quality)
+    /// Exports the edited JPEG while preserving original EXIF (DateTimeOriginal, GPS, Make/Model/Lens/ISO/Exposure)
+    /// when `originalBytesForExif` is provided, matching Android's PhotoEditEngine 1:1.
+    public static func exportJpeg(
+        image: UIImage,
+        params: PhotoEditParams,
+        originalBytesForExif: Data? = nil,
+        quality: CGFloat = 0.92
+    ) -> Data? {
+        guard let rendered = render(image: image, params: params, applyCrop: true) else { return nil }
+        guard let cgImage = rendered.cgImage else {
+            return rendered.jpegData(compressionQuality: quality)
+        }
+
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return rendered.jpegData(compressionQuality: quality)
+        }
+
+        var props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: quality,
+            kCGImagePropertyOrientation: 1, // Rotation & flip are already baked into output pixels
+        ]
+
+        if let origBytes = originalBytesForExif,
+           let src = CGImageSourceCreateWithData(origBytes as CFData, nil),
+           let srcProps = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            if let srcExif = srcProps[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+                var keptExif: [CFString: Any] = [:]
+                let exifKeys: [CFString] = [
+                    kCGImagePropertyExifDateTimeOriginal,
+                    kCGImagePropertyExifDateTimeDigitized,
+                    kCGImagePropertyExifOffsetTimeOriginal,
+                    kCGImagePropertyExifSubsecTimeOriginal,
+                    kCGImagePropertyExifLensMake,
+                    kCGImagePropertyExifLensModel,
+                    kCGImagePropertyExifISOSpeedRatings,
+                    kCGImagePropertyExifExposureTime,
+                    kCGImagePropertyExifFNumber,
+                    kCGImagePropertyExifFocalLength,
+                    kCGImagePropertyExifFocalLenIn35mmFilm,
+                    kCGImagePropertyExifWhiteBalance,
+                    kCGImagePropertyExifFlash,
+                ]
+                for key in exifKeys {
+                    if let val = srcExif[key] { keptExif[key] = val }
+                }
+                if !keptExif.isEmpty {
+                    props[kCGImagePropertyExifDictionary] = keptExif
+                }
+            }
+            if let srcTiff = srcProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+                var keptTiff: [CFString: Any] = [
+                    kCGImagePropertyTIFFOrientation: 1,
+                ]
+                let tiffKeys: [CFString] = [
+                    kCGImagePropertyTIFFMake,
+                    kCGImagePropertyTIFFModel,
+                    kCGImagePropertyTIFFDateTime,
+                    kCGImagePropertyTIFFSoftware,
+                ]
+                for key in tiffKeys {
+                    if let val = srcTiff[key] { keptTiff[key] = val }
+                }
+                props[kCGImagePropertyTIFFDictionary] = keptTiff
+            }
+            if let srcGps = srcProps[kCGImagePropertyGPSDictionary] as? [CFString: Any], !srcGps.isEmpty {
+                props[kCGImagePropertyGPSDictionary] = srcGps
+            }
+        }
+
+        CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            return rendered.jpegData(compressionQuality: quality)
+        }
+        return mutableData as Data
     }
 
     /// Downsamples a full-resolution photo for fast interactive editor previews.

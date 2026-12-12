@@ -123,41 +123,71 @@ public struct PhotoEditorScreen: View {
             .padding(.vertical, 10)
             .background(Self.studioBg)
 
-            // Main live preview stage
-            ZStack {
-                Self.studioBg
-                if let img = previewImage ?? previewBaseImage ?? sourceImage {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFit()
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                } else if loadFailed {
-                    VStack(spacing: 12) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 30))
-                            .foregroundStyle(Color(hex: 0xFB7185))
-                        Text("Couldn't load photo for editing")
-                            .font(.piks(14, weight: .semibold))
-                            .foregroundStyle(.white)
-                        Button("Retry") {
-                            Task { await loadSourceImage() }
+            // Main live preview stage + interactive draggable crop frame
+            GeometryReader { geo in
+                ZStack {
+                    Self.studioBg
+                    if let img = previewImage ?? previewBaseImage ?? sourceImage {
+                        let stageSize = CGSize(
+                            width: max(1, geo.size.width - 32),
+                            height: max(1, geo.size.height - 16)
+                        )
+                        let fitted = fittedImageRect(stageSize: stageSize, imageSize: img.size)
+
+                        ZStack {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: stageSize.width, height: stageSize.height)
+
+                            if activeTab == .crop && fitted.width > 1 && fitted.height > 1 {
+                                PhotoCropOverlay(
+                                    imageBounds: fitted,
+                                    crop: $params.crop,
+                                    aspectRatio: selectedAspect.ratio,
+                                    accentColor: c.accent
+                                )
+                                .frame(width: stageSize.width, height: stageSize.height)
+                            } else if !params.crop.isFullFrame && fitted.width > 1 && fitted.height > 1 {
+                                PhotoCropScrimCanvas(
+                                    imageBounds: fitted,
+                                    crop: params.crop,
+                                    drawGuides: false,
+                                    accentColor: c.accent
+                                )
+                                .frame(width: stageSize.width, height: stageSize.height)
+                                .allowsHitTesting(false)
+                            }
                         }
-                        .font(.piks(13.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(c.accent)
-                        .clipShape(Capsule())
-                    }
-                } else {
-                    VStack(spacing: 10) {
-                        ProgressView().tint(c.accent)
-                        Text("Loading full photo…")
-                            .font(.piks(12.5))
-                            .foregroundStyle(.white.opacity(0.72))
+                        .frame(width: stageSize.width, height: stageSize.height)
+                    } else if loadFailed {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 30))
+                                .foregroundStyle(Color(hex: 0xFB7185))
+                            Text("Couldn't load photo for editing")
+                                .font(.piks(14, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Button("Retry") {
+                                Task { await loadSourceImage() }
+                            }
+                            .font(.piks(13.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(c.accent)
+                            .clipShape(Capsule())
+                        }
+                    } else {
+                        VStack(spacing: 10) {
+                            ProgressView().tint(c.accent)
+                            Text("Loading full photo…")
+                                .font(.piks(12.5))
+                                .foregroundStyle(.white.opacity(0.72))
+                        }
                     }
                 }
+                .frame(width: geo.size.width, height: geo.size.height)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -286,12 +316,39 @@ public struct PhotoEditorScreen: View {
         .task {
             await loadSourceImage()
         }
-        .onChange(of: params) { _, _ in
+        .onChange(of: previewRenderSignature) { _, _ in
             schedulePreviewRender()
         }
         .onDisappear {
             previewRenderTask?.cancel()
         }
+    }
+
+    private var previewRenderSignature: String {
+        "\(params.rotationDegrees)_\(params.flipHorizontal)_\(params.brightness)_\(params.contrast)_\(params.saturation)_\(params.warmth)"
+    }
+
+    private func fittedImageRect(stageSize: CGSize, imageSize: CGSize) -> CGRect {
+        guard stageSize.width > 0, stageSize.height > 0, imageSize.width > 0, imageSize.height > 0 else {
+            return .zero
+        }
+        let stageAspect = stageSize.width / stageSize.height
+        let imgAspect = imageSize.width / imageSize.height
+        let fittedW: CGFloat
+        let fittedH: CGFloat
+        if imgAspect > stageAspect {
+            fittedW = stageSize.width
+            fittedH = fittedW / imgAspect
+        } else {
+            fittedH = stageSize.height
+            fittedW = fittedH * imgAspect
+        }
+        return CGRect(
+            x: (stageSize.width - fittedW) / 2,
+            y: (stageSize.height - fittedH) / 2,
+            width: fittedW,
+            height: fittedH
+        )
     }
 
     private func isChannelModified(_ channel: AdjustChannel) -> Bool {
@@ -411,7 +468,8 @@ public struct PhotoEditorScreen: View {
             try? await Task.sleep(nanoseconds: 16_000_000)
             guard !Task.isCancelled else { return }
             let rendered = await Task.detached(priority: .userInitiated) {
-                PhotoEditEngine.render(image: base, params: currentParams, applyCrop: true)
+                // Keep preview uncropped so the interactive CropOverlay sits directly over the full rotated/color-adjusted frame
+                PhotoEditEngine.render(image: base, params: currentParams, applyCrop: false)
             }.value
             guard !Task.isCancelled, let rendered else { return }
             previewImage = rendered
@@ -422,8 +480,16 @@ public struct PhotoEditorScreen: View {
         guard let img = sourceImage else { return nil }
         let currentParams = params
         let baseName = ((item.filename ?? "photo") as NSString).deletingPathExtension
+        let mediaCache = vm.container.mediaCache
+        let cacheKey = PiksMediaCache.photoFullKey(item.id)
+        let isVault = item.isEncrypted
         return await Task.detached(priority: .userInitiated) {
-            guard let jpeg = PhotoEditEngine.exportJpeg(image: img, params: currentParams) else {
+            let origBytes = mediaCache.get(key: cacheKey, vault: isVault)
+            guard let jpeg = PhotoEditEngine.exportJpeg(
+                image: img,
+                params: currentParams,
+                originalBytesForExif: origBytes
+            ) else {
                 return nil
             }
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("piks_edited", isDirectory: true)
@@ -480,5 +546,186 @@ public struct PhotoEditorScreen: View {
             return
         }
         vm.presentSheetAfterDismiss(.shareActivity([fileURL]))
+    }
+}
+
+// MARK: - Interactive 4-Corner + Move Crop Overlay (matches Android CropOverlay 1:1)
+
+private enum CropDragHandle {
+    case topLeft, topRight, bottomLeft, bottomRight, move
+}
+
+private struct PhotoCropOverlay: View {
+    let imageBounds: CGRect
+    @Binding var crop: NormalizedCropRect
+    let aspectRatio: Float?
+    let accentColor: Color
+
+    @State private var activeHandle: CropDragHandle? = nil
+    @State private var dragStartCrop: NormalizedCropRect = NormalizedCropRect()
+
+    var body: some View {
+        PhotoCropScrimCanvas(
+            imageBounds: imageBounds,
+            crop: crop,
+            drawGuides: true,
+            accentColor: accentColor
+        )
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { val in
+                    guard imageBounds.width > 1, imageBounds.height > 1 else { return }
+                    if activeHandle == nil {
+                        let l = imageBounds.minX + CGFloat(crop.left) * imageBounds.width
+                        let t = imageBounds.minY + CGFloat(crop.top) * imageBounds.height
+                        let r = imageBounds.minX + CGFloat(crop.right) * imageBounds.width
+                        let b = imageBounds.minY + CGFloat(crop.bottom) * imageBounds.height
+                        let slop: CGFloat = 34
+                        let p = val.startLocation
+                        if abs(p.x - l) < slop && abs(p.y - t) < slop {
+                            activeHandle = .topLeft
+                        } else if abs(p.x - r) < slop && abs(p.y - t) < slop {
+                            activeHandle = .topRight
+                        } else if abs(p.x - l) < slop && abs(p.y - b) < slop {
+                            activeHandle = .bottomLeft
+                        } else if abs(p.x - r) < slop && abs(p.y - b) < slop {
+                            activeHandle = .bottomRight
+                        } else if p.x >= l && p.x <= r && p.y >= t && p.y <= b {
+                            activeHandle = .move
+                        } else {
+                            return
+                        }
+                        dragStartCrop = crop
+                        PiksHaptics.tick()
+                    }
+                    guard let handle = activeHandle else { return }
+                    let dx = Float(val.translation.width / imageBounds.width)
+                    let dy = Float(val.translation.height / imageBounds.height)
+                    let minSpan = NormalizedCropRect.minCropSpan
+                    let imgAspect = Float(imageBounds.width / imageBounds.height)
+                    let cur = dragStartCrop
+
+                    switch handle {
+                    case .move:
+                        let w = cur.right - cur.left
+                        let h = cur.bottom - cur.top
+                        let nl = min(max(cur.left + dx, 0), 1 - w)
+                        let nt = min(max(cur.top + dy, 0), 1 - h)
+                        crop = NormalizedCropRect(left: nl, top: nt, right: nl + w, bottom: nt + h)
+
+                    case .topLeft:
+                        var nl = min(max(cur.left + dx, 0), cur.right - minSpan)
+                        var nt = min(max(cur.top + dy, 0), cur.bottom - minSpan)
+                        if let ratio = aspectRatio {
+                            let newW = cur.right - nl
+                            let neededH = (newW * imgAspect) / ratio
+                            nt = min(max(cur.bottom - neededH, 0), cur.bottom - minSpan)
+                            let clampedW = ((cur.bottom - nt) * ratio) / imgAspect
+                            nl = min(max(cur.right - clampedW, 0), cur.right - minSpan)
+                        }
+                        crop = NormalizedCropRect(left: nl, top: nt, right: cur.right, bottom: cur.bottom)
+
+                    case .topRight:
+                        var nr = min(max(cur.right + dx, cur.left + minSpan), 1)
+                        var nt = min(max(cur.top + dy, 0), cur.bottom - minSpan)
+                        if let ratio = aspectRatio {
+                            let newW = nr - cur.left
+                            let neededH = (newW * imgAspect) / ratio
+                            nt = min(max(cur.bottom - neededH, 0), cur.bottom - minSpan)
+                            let clampedW = ((cur.bottom - nt) * ratio) / imgAspect
+                            nr = min(max(cur.left + clampedW, cur.left + minSpan), 1)
+                        }
+                        crop = NormalizedCropRect(left: cur.left, top: nt, right: nr, bottom: cur.bottom)
+
+                    case .bottomLeft:
+                        var nl = min(max(cur.left + dx, 0), cur.right - minSpan)
+                        var nb = min(max(cur.bottom + dy, cur.top + minSpan), 1)
+                        if let ratio = aspectRatio {
+                            let newW = cur.right - nl
+                            let neededH = (newW * imgAspect) / ratio
+                            nb = min(max(cur.top + neededH, cur.top + minSpan), 1)
+                            let clampedW = ((nb - cur.top) * ratio) / imgAspect
+                            nl = min(max(cur.right - clampedW, 0), cur.right - minSpan)
+                        }
+                        crop = NormalizedCropRect(left: nl, top: cur.top, right: cur.right, bottom: nb)
+
+                    case .bottomRight:
+                        var nr = min(max(cur.right + dx, cur.left + minSpan), 1)
+                        var nb = min(max(cur.bottom + dy, cur.top + minSpan), 1)
+                        if let ratio = aspectRatio {
+                            let newW = nr - cur.left
+                            let neededH = (newW * imgAspect) / ratio
+                            nb = min(max(cur.top + neededH, cur.top + minSpan), 1)
+                            let clampedW = ((nb - cur.top) * ratio) / imgAspect
+                            nr = min(max(cur.left + clampedW, cur.left + minSpan), 1)
+                        }
+                        crop = NormalizedCropRect(left: cur.left, top: cur.top, right: nr, bottom: nb)
+                    }
+                }
+                .onEnded { _ in
+                    activeHandle = nil
+                }
+        )
+    }
+}
+
+private struct PhotoCropScrimCanvas: View {
+    let imageBounds: CGRect
+    let crop: NormalizedCropRect
+    let drawGuides: Bool
+    let accentColor: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let l = imageBounds.minX + CGFloat(crop.left) * imageBounds.width
+            let t = imageBounds.minY + CGFloat(crop.top) * imageBounds.height
+            let r = imageBounds.minX + CGFloat(crop.right) * imageBounds.width
+            let b = imageBounds.minY + CGFloat(crop.bottom) * imageBounds.height
+            let scrim = Color.black.opacity(0.56)
+
+            // Exterior scrim bands
+            ctx.fill(Path(CGRect(x: 0, y: 0, width: size.width, height: max(0, t))), with: .color(scrim))
+            ctx.fill(Path(CGRect(x: 0, y: b, width: size.width, height: max(0, size.height - b))), with: .color(scrim))
+            ctx.fill(Path(CGRect(x: 0, y: t, width: max(0, l), height: max(0, b - t))), with: .color(scrim))
+            ctx.fill(Path(CGRect(x: r, y: t, width: max(0, size.width - r), height: max(0, b - t))), with: .color(scrim))
+
+            guard drawGuides else { return }
+
+            let w = max(1, r - l)
+            let h = max(1, b - t)
+
+            // Outer frame border
+            ctx.stroke(
+                Path(CGRect(x: l, y: t, width: w, height: h)),
+                with: .color(.white.opacity(0.9)),
+                style: StrokeStyle(lineWidth: 1.5)
+            )
+
+            // Rule-of-thirds interior lines
+            var grid = Path()
+            grid.move(to: CGPoint(x: l + w / 3, y: t)); grid.addLine(to: CGPoint(x: l + w / 3, y: b))
+            grid.move(to: CGPoint(x: l + 2 * w / 3, y: t)); grid.addLine(to: CGPoint(x: l + 2 * w / 3, y: b))
+            grid.move(to: CGPoint(x: l, y: t + h / 3)); grid.addLine(to: CGPoint(x: r, y: t + h / 3))
+            grid.move(to: CGPoint(x: l, y: t + 2 * h / 3)); grid.addLine(to: CGPoint(x: r, y: t + 2 * h / 3))
+            ctx.stroke(grid, with: .color(.white.opacity(0.32)), style: StrokeStyle(lineWidth: 0.8))
+
+            // Accent L-bracket corners
+            let arm = min(20, min(w, h) * 0.35)
+            var brackets = Path()
+            // Top-left
+            brackets.move(to: CGPoint(x: l, y: t)); brackets.addLine(to: CGPoint(x: l + arm, y: t))
+            brackets.move(to: CGPoint(x: l, y: t)); brackets.addLine(to: CGPoint(x: l, y: t + arm))
+            // Top-right
+            brackets.move(to: CGPoint(x: r - arm, y: t)); brackets.addLine(to: CGPoint(x: r, y: t))
+            brackets.move(to: CGPoint(x: r, y: t)); brackets.addLine(to: CGPoint(x: r, y: t + arm))
+            // Bottom-left
+            brackets.move(to: CGPoint(x: l, y: b)); brackets.addLine(to: CGPoint(x: l + arm, y: b))
+            brackets.move(to: CGPoint(x: l, y: b - arm)); brackets.addLine(to: CGPoint(x: l, y: b))
+            // Bottom-right
+            brackets.move(to: CGPoint(x: r - arm, y: b)); brackets.addLine(to: CGPoint(x: r, y: b))
+            brackets.move(to: CGPoint(x: r, y: b - arm)); brackets.addLine(to: CGPoint(x: r, y: b))
+            ctx.stroke(brackets, with: .color(accentColor), style: StrokeStyle(lineWidth: 3.5, lineCap: .square))
+        }
     }
 }

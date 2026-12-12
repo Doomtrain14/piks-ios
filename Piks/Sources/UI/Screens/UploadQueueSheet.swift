@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 import PhotosUI
 import UniformTypeIdentifiers
 import AVFoundation
@@ -17,6 +18,15 @@ public struct UploadQueueSheet: View {
     @State private var uploadQuality: UploadQuality = .storageSaver
     @State private var saverTarget: StorageSaverTarget = .imagesOnly
     @State private var selectedAlbumId: String = ""
+    @State private var showVaultPromptAlert = false
+
+    private var uploadableAlbums: [AlbumSummary] {
+        vm.sortedAlbums + vm.sortedSharedAlbums.filter(\.canUpload)
+    }
+
+    private var needsVaultActionForEncrypt: Bool {
+        encryptUploads && !vm.vault.isUnlocked()
+    }
 
     public var body: some View {
         NavigationStack {
@@ -35,30 +45,50 @@ public struct UploadQueueSheet: View {
 
                         uploadOptionsForm
 
-                        PhotosPicker(
-                            selection: $pickerItems,
-                            maxSelectionCount: 50,
-                            matching: .any(of: [.images, .videos]),
-                            photoLibrary: .shared()
-                        ) {
-                            HStack(spacing: 6) {
-                                if importingPicker {
-                                    ProgressView().tint(.white).scaleEffect(0.8)
-                                } else {
-                                    Image(systemName: "photo.badge.plus").font(.system(size: 14, weight: .semibold))
+                        if needsVaultActionForEncrypt {
+                            Button {
+                                PiksHaptics.tap()
+                                showVaultPromptAlert = true
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: vm.vault.status == .notSetup ? "key.fill" : "lock.open.fill")
+                                        .font(.system(size: 14, weight: .semibold))
+                                    Text(vm.vault.status == .notSetup ? "Set Up Vault to Upload Encrypted" : "Unlock Vault to Upload Encrypted")
+                                        .font(.piks(14, weight: .semibold))
                                 }
-                                Text(importingPicker ? "Preparing selected media..." : "Choose from Photo Library")
-                                    .font(.piks(14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 42)
+                                .background(c.warning)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 42)
-                            .background(c.accent)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                        }
-                        .onChange(of: pickerItems) { _, items in
-                            guard !items.isEmpty else { return }
-                            Task { await importPickedItems(items) }
+                            .buttonStyle(.plain)
+                        } else {
+                            PhotosPicker(
+                                selection: $pickerItems,
+                                maxSelectionCount: 50,
+                                matching: .any(of: [.images, .videos]),
+                                photoLibrary: .shared()
+                            ) {
+                                HStack(spacing: 6) {
+                                    if importingPicker {
+                                        ProgressView().tint(.white).scaleEffect(0.8)
+                                    } else {
+                                        Image(systemName: "photo.badge.plus").font(.system(size: 14, weight: .semibold))
+                                    }
+                                    Text(importingPicker ? "Preparing selected media..." : "Choose from Photo Library")
+                                        .font(.piks(14, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 42)
+                                .background(c.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            }
+                            .onChange(of: pickerItems) { _, items in
+                                guard !items.isEmpty else { return }
+                                Task { await importPickedItems(items) }
+                            }
                         }
                     }
 
@@ -116,22 +146,64 @@ public struct UploadQueueSheet: View {
                 }
             }
             .onAppear {
-                encryptUploads = (vm.user?.encryptByDefault == true) && vm.vault.isUnlocked()
+                encryptUploads = (vm.user?.encryptByDefault == true)
                 uploadQuality = vm.settings.backupSettings.uploadQuality
                 saverTarget = vm.settings.backupSettings.storageSaverTarget
                 selectedAlbumId = vm.selectedAlbumId ?? ""
+            }
+            .alert(
+                vm.vault.status == .notSetup ? "Set Up Encryption Vault?" : "Unlock Encryption Vault?",
+                isPresented: $showVaultPromptAlert
+            ) {
+                Button("Upload Unencrypted") {
+                    encryptUploads = false
+                }
+                Button(vm.vault.status == .notSetup ? "Set Up Vault" : "Unlock Vault") {
+                    if vm.vault.status == .notSetup {
+                        vm.presentSheetAfterDismiss(.vaultSetup)
+                    } else {
+                        dismiss()
+                        vm.showVaultUnlock = true
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(
+                    vm.vault.status == .notSetup
+                        ? "Zero-knowledge encryption requires setting up your Vault passphrase first."
+                        : "Your Vault is currently locked. Unlock it to encrypt uploads on-device with PIKS1."
+                )
             }
         }
     }
 
     private var uploadOptionsForm: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if vm.vault.status != .notSetup {
-                Toggle("Encrypt with Vault (PIKS1)", isOn: $encryptUploads)
-                    .font(.piks(13.5, weight: .medium))
-                    .tint(c.accent)
-                    .disabled(!vm.vault.isUnlocked())
+            Toggle(isOn: Binding(
+                get: { encryptUploads },
+                set: { next in
+                    encryptUploads = next
+                    if next && !vm.vault.isUnlocked() {
+                        showVaultPromptAlert = true
+                    }
+                }
+            )) {
+                HStack(spacing: 6) {
+                    Text("Encrypt with Vault (PIKS1)")
+                        .font(.piks(13.5, weight: .medium))
+                        .foregroundStyle(c.ink)
+                    if encryptUploads && !vm.vault.isUnlocked() {
+                        Text(vm.vault.status == .notSetup ? "Setup needed" : "Locked")
+                            .font(.piks(10, weight: .bold))
+                            .foregroundStyle(c.warning)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(c.warningSoft)
+                            .clipShape(Capsule())
+                    }
+                }
             }
+            .tint(c.accent)
 
             Picker("Quality", selection: $uploadQuality) {
                 Text("Storage Saver").tag(UploadQuality.storageSaver)
@@ -148,14 +220,14 @@ public struct UploadQueueSheet: View {
                 .pickerStyle(.segmented)
             }
 
-            if !vm.sortedAlbums.isEmpty {
+            if !uploadableAlbums.isEmpty {
                 HStack {
                     Text("Target Album").font(.piks(13)).foregroundStyle(c.muted)
                     Spacer()
                     Picker("Target Album", selection: $selectedAlbumId) {
                         Text("None (Library only)").tag("")
-                        ForEach(vm.sortedAlbums) { album in
-                            Text(album.name).tag(album.id)
+                        ForEach(uploadableAlbums) { album in
+                            Text(album.isSharedWithMe ? "\(album.name) (Shared)" : album.name).tag(album.id)
                         }
                     }
                     .tint(c.accent)
@@ -226,10 +298,8 @@ public struct UploadQueueSheet: View {
 
     private func uploadTaskRow(_ task: UploadTaskEntity) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: task.mediaType == "video" ? "video.fill" : "photo.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(c.accent)
+            HStack(spacing: 10) {
+                UploadTaskThumbnailView(task: task)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(task.displayName)
                         .font(.piks(13, weight: .semibold))
@@ -396,6 +466,107 @@ private struct LocalFilePreviewTile: View {
                 }
             } else if let data = try? Data(contentsOf: url) {
                 thumb = MediaPrefetcher.decodeImage(from: data, maxPixelSize: 160)
+            }
+        }
+    }
+}
+
+private struct UploadTaskThumbnailView: View {
+    @Environment(\.piksColors) private var c
+    let task: UploadTaskEntity
+    @State private var image: UIImage? = nil
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Color.clear
+                .background(c.surfaceSubtle)
+                .overlay {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: task.mediaType == "video" ? "video.fill" : "photo.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(c.accent)
+                    }
+                }
+                .clipped()
+
+            if task.mediaType == "video" && image != nil {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(3)
+                    .background(.black.opacity(0.65))
+                    .clipShape(Circle())
+                    .padding(3)
+            }
+        }
+        .frame(width: 44, height: 44)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+        .task(id: task.uriString) {
+            image = await loadThumb()
+        }
+    }
+
+    private func loadThumb() async -> UIImage? {
+        if task.uriString.hasPrefix("phasset://") {
+            let lid = String(task.uriString.dropFirst("phasset://".count))
+            return await loadPhotoKitThumbnail(localId: lid, targetPx: 120)
+        }
+        if let lid = task.assetLocalId, !lid.isEmpty {
+            if let img = await loadPhotoKitThumbnail(localId: lid, targetPx: 120) {
+                return img
+            }
+        }
+        let fileURL: URL? = {
+            if let u = URL(string: task.uriString), u.isFileURL, FileManager.default.fileExists(atPath: u.path) {
+                return u
+            }
+            if FileManager.default.fileExists(atPath: task.uriString) {
+                return URL(fileURLWithPath: task.uriString)
+            }
+            return nil
+        }()
+        guard let url = fileURL else { return nil }
+        if task.mediaType == "video" {
+            let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            gen.appliesPreferredTrackTransform = true
+            gen.maximumSize = CGSize(width: 140, height: 140)
+            if let (cg, _) = try? await gen.image(at: CMTime(seconds: 0.2, preferredTimescale: 600)) {
+                return UIImage(cgImage: cg)
+            }
+            return nil
+        }
+        return await Task.detached(priority: .utility) {
+            guard let data = try? Data(contentsOf: url) else { return nil }
+            return MediaPrefetcher.decodeImage(from: data, maxPixelSize: 140)
+        }.value
+    }
+
+    private func loadPhotoKitThumbnail(localId: String, targetPx: CGFloat) async -> UIImage? {
+        let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [localId], options: nil)
+        guard let asset = fetched.firstObject else { return nil }
+        return await withCheckedContinuation { cont in
+            let opts = PHImageRequestOptions()
+            opts.deliveryMode = .opportunistic
+            opts.resizeMode = .fast
+            opts.isNetworkAccessAllowed = false
+            opts.isSynchronous = false
+            var resumed = false
+            PHImageManager.default().requestImage(
+                for: asset,
+                targetSize: CGSize(width: targetPx, height: targetPx),
+                contentMode: .aspectFill,
+                options: opts
+            ) { img, info in
+                let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                if !resumed && (img != nil || !isDegraded) {
+                    resumed = true
+                    cont.resume(returning: img)
+                }
             }
         }
     }

@@ -234,7 +234,7 @@ public final class UploadPipeline: @unchecked Sendable {
         uploadQuality: String,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) async throws -> String {
-        let initResp = try await api.initUpload(payload: InitUploadPayload(
+        let initPayload = InitUploadPayload(
             isEncrypted: false,
             mediaType: task.mediaType,
             filename: displayName,
@@ -248,17 +248,109 @@ public final class UploadPipeline: @unchecked Sendable {
             takenAt: extracted.takenAtIso,
             albumId: task.albumId,
             uploadQuality: uploadQuality
-        ))
-        if let dup = initResp.duplicateOf {
-            return dup.id
+        )
+
+        var uploadId: String
+        var chunkSize: Int = 5 * 1024 * 1024
+        var offset: Int64 = 0
+
+        // Resume existing server upload session when available and file size matches
+        if let existingId = task.serverUploadId, !existingId.isEmpty,
+           task.totalBytes == actualSize, task.uploadedBytes > 0, task.uploadedBytes < actualSize {
+            uploadId = existingId
+            offset = task.uploadedBytes
+        } else {
+            let initResp = try await api.initUpload(payload: initPayload)
+            if let dup = initResp.duplicateOf {
+                return dup.id
+            }
+            uploadId = initResp.uploadId
+            chunkSize = max(256 * 1024, min(initResp.chunkSize, 8 * 1024 * 1024))
+            offset = initResp.uploadedBytes
+            db.updateProgress(
+                id: task.id,
+                status: UploadTaskStatus.uploading,
+                progress: 20,
+                uploadedBytes: offset,
+                totalBytes: actualSize,
+                serverUploadId: uploadId,
+                contentHash: contentHash
+            )
         }
 
-        let uploadId = initResp.uploadId
-        let chunkSize = max(1024 * 1024, min(initResp.chunkSize, 5 * 1024 * 1024))
-        var offset = initResp.uploadedBytes
+        // Stream remaining chunks with automatic 404 (session expired) & 409 (expectedOffset) recovery
+        do {
+            try await streamStandardChunks(
+                taskId: task.id,
+                fileURL: fileURL,
+                actualSize: actualSize,
+                uploadId: uploadId,
+                startOffset: offset,
+                chunkSize: chunkSize,
+                contentHash: contentHash,
+                onProgress: onProgress
+            )
+        } catch let err as ApiException {
+            if err.status == 404 {
+                // Previous session expired on server — start fresh session from byte 0
+                let fresh = try await api.initUpload(payload: initPayload)
+                if let dup = fresh.duplicateOf {
+                    return dup.id
+                }
+                uploadId = fresh.uploadId
+                chunkSize = max(256 * 1024, min(fresh.chunkSize, 8 * 1024 * 1024))
+                db.updateProgress(
+                    id: task.id,
+                    status: UploadTaskStatus.uploading,
+                    progress: 15,
+                    uploadedBytes: 0,
+                    totalBytes: actualSize,
+                    serverUploadId: uploadId,
+                    contentHash: contentHash
+                )
+                try await streamStandardChunks(
+                    taskId: task.id,
+                    fileURL: fileURL,
+                    actualSize: actualSize,
+                    uploadId: uploadId,
+                    startOffset: 0,
+                    chunkSize: chunkSize,
+                    contentHash: contentHash,
+                    onProgress: onProgress
+                )
+            } else if err.status == 409, let expected = err.expectedOffset, expected >= 0, expected <= actualSize {
+                try await streamStandardChunks(
+                    taskId: task.id,
+                    fileURL: fileURL,
+                    actualSize: actualSize,
+                    uploadId: uploadId,
+                    startOffset: expected,
+                    chunkSize: chunkSize,
+                    contentHash: contentHash,
+                    onProgress: onProgress
+                )
+            } else {
+                throw err
+            }
+        }
 
+        let item = try await api.completeUpload(uploadId: uploadId)
+        return item.id
+    }
+
+    private func streamStandardChunks(
+        taskId: Int64,
+        fileURL: URL,
+        actualSize: Int64,
+        uploadId: String,
+        startOffset: Int64,
+        chunkSize: Int,
+        contentHash: String,
+        onProgress: @escaping @Sendable (Int, String) -> Void
+    ) async throws {
         let handle = try FileHandle(forReadingFrom: fileURL)
         defer { try? handle.close() }
+        var offset = startOffset
         if offset > 0 { try handle.seek(toOffset: UInt64(offset)) }
 
         while offset < actualSize {
@@ -269,7 +361,7 @@ public final class UploadPipeline: @unchecked Sendable {
             offset = chunkResp.uploadedBytes
             let pct = min(98, max(20, 20 + Int((offset * 78) / max(1, actualSize))))
             db.updateProgress(
-                id: task.id,
+                id: taskId,
                 status: UploadTaskStatus.uploading,
                 progress: pct,
                 uploadedBytes: offset,
@@ -279,9 +371,6 @@ public final class UploadPipeline: @unchecked Sendable {
             )
             onProgress(pct, "Uploading \(FormatUtils.formatBytes(offset)) / \(FormatUtils.formatBytes(actualSize))")
         }
-
-        let item = try await api.completeUpload(uploadId: uploadId)
-        return item.id
     }
 
     private func uploadEncrypted(
@@ -365,44 +454,50 @@ public final class UploadPipeline: @unchecked Sendable {
         var pendingBuffer = Data()
         var uploadedOffset: Int64 = 0
 
-        try await PiksCryptoEngine.encryptStreamPiks1(
-            fileURL: fileURL,
-            plaintextSize: actualSize,
-            fileKey: fileKey
-        ) { segment in
-            if Task.isCancelled { throw CancellationExceptionError() }
-            pendingBuffer.append(segment)
-            if pendingBuffer.count >= batchTargetBytes {
-                let resp = try await self.api.uploadChunk(uploadId: uploadId, offset: uploadedOffset, data: pendingBuffer)
-                uploadedOffset = resp.uploadedBytes
-                pendingBuffer.removeAll(keepingCapacity: true)
-                let pct = min(94, max(22, 22 + Int((uploadedOffset * 72) / max(1, encryptedTotalSize))))
-                self.db.updateProgress(
-                    id: task.id,
-                    status: UploadTaskStatus.uploading,
-                    progress: pct,
-                    uploadedBytes: uploadedOffset,
-                    totalBytes: encryptedTotalSize,
-                    serverUploadId: uploadId,
-                    contentHash: contentHash
-                )
-                onProgress(pct, "Uploading encrypted \(FormatUtils.formatBytes(uploadedOffset))")
+        do {
+            try await PiksCryptoEngine.encryptStreamPiks1(
+                fileURL: fileURL,
+                plaintextSize: actualSize,
+                fileKey: fileKey
+            ) { segment in
+                if Task.isCancelled { throw CancellationExceptionError() }
+                pendingBuffer.append(segment)
+                if pendingBuffer.count >= batchTargetBytes {
+                    let resp = try await self.api.uploadChunk(uploadId: uploadId, offset: uploadedOffset, data: pendingBuffer)
+                    uploadedOffset = resp.uploadedBytes
+                    pendingBuffer.removeAll(keepingCapacity: true)
+                    let pct = min(94, max(22, 22 + Int((uploadedOffset * 72) / max(1, encryptedTotalSize))))
+                    self.db.updateProgress(
+                        id: task.id,
+                        status: UploadTaskStatus.uploading,
+                        progress: pct,
+                        uploadedBytes: uploadedOffset,
+                        totalBytes: encryptedTotalSize,
+                        serverUploadId: uploadId,
+                        contentHash: contentHash
+                    )
+                    onProgress(pct, "Uploading encrypted \(FormatUtils.formatBytes(uploadedOffset))")
+                }
             }
-        }
 
-        if !pendingBuffer.isEmpty {
-            let resp = try await api.uploadChunk(uploadId: uploadId, offset: uploadedOffset, data: pendingBuffer)
-            uploadedOffset = resp.uploadedBytes
-            pendingBuffer.removeAll()
-        }
+            if !pendingBuffer.isEmpty {
+                let resp = try await api.uploadChunk(uploadId: uploadId, offset: uploadedOffset, data: pendingBuffer)
+                uploadedOffset = resp.uploadedBytes
+                pendingBuffer.removeAll()
+            }
 
-        if let thumbJpeg = extracted.thumbnailJpeg, !thumbJpeg.isEmpty {
-            let encThumb = try PiksCryptoEngine.encryptBufferPiks1(plaintext: thumbJpeg, fileKey: fileKey)
-            _ = try? await api.uploadEncryptedThumb(uploadId: uploadId, bytes: encThumb)
-        }
+            if let thumbJpeg = extracted.thumbnailJpeg, !thumbJpeg.isEmpty {
+                let encThumb = try PiksCryptoEngine.encryptBufferPiks1(plaintext: thumbJpeg, fileKey: fileKey)
+                _ = try? await api.uploadEncryptedThumb(uploadId: uploadId, bytes: encThumb)
+            }
 
-        let item = try await api.completeUpload(uploadId: uploadId)
-        return item.id
+            let item = try await api.completeUpload(uploadId: uploadId)
+            return item.id
+        } catch {
+            // Encrypted sessions use a fresh per-attempt random FEK, so always abort incomplete server sessions cleanly
+            try? await api.abortUpload(uploadId: uploadId)
+            throw error
+        }
     }
 
     private func resolveSourceFile(for task: UploadTaskEntity) async -> (url: URL, isTemporary: Bool)? {

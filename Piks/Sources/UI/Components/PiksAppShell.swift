@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PiksCore
 
 /// Main Piks navigation shell matching Android's PiksAppShell 1:1:
@@ -44,7 +45,14 @@ public struct PiksAppShell<Content: View>: View {
         min(1, max(0, (drawerOffsetX + drawerWidth) / drawerWidth))
     }
 
+    private func dismissSearchKeyboard() {
+        searchFieldFocused = false
+        searchFocused = false
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     private func openDrawer() {
+        dismissSearchKeyboard()
         withAnimation(.spring(response: 0.28, dampingFraction: 0.9)) {
             drawerOpen = true
             drawerDragOffset = 0
@@ -68,7 +76,21 @@ public struct PiksAppShell<Content: View>: View {
                 ZStack(alignment: .top) {
                     content
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .scrollDismissesKeyboard(.immediately)
+                        .simultaneousGesture(
+                            TapGesture().onEnded {
+                                if searchFocused || searchFieldFocused {
+                                    dismissSearchKeyboard()
+                                }
+                            }
+                        )
                     if searchFocused && vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Color.black.opacity(0.001)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                dismissSearchKeyboard()
+                            }
                         searchSuggestionsPanel
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
@@ -138,6 +160,16 @@ public struct PiksAppShell<Content: View>: View {
                         }
                 )
                 .zIndex(11)
+            .onChange(of: vm.section) { _, _ in
+                if searchFocused || searchFieldFocused {
+                    dismissSearchKeyboard()
+                }
+            }
+            .onChange(of: vm.lightboxIndex) { _, idx in
+                if idx != nil && (searchFocused || searchFieldFocused) {
+                    dismissSearchKeyboard()
+                }
+            }
         }
         .animation(.easeOut(duration: 0.18), value: searchFocused)
         .task(id: "\(vm.vault.status)_\(vm.vault.autoLockDeadlineEpochMs ?? 0)") {
@@ -194,6 +226,7 @@ public struct PiksAppShell<Content: View>: View {
             .buttonStyle(.plain)
 
             Button {
+                dismissSearchKeyboard()
                 if hasActiveBackgroundTask {
                     showActivityPopover.toggle()
                 } else {
@@ -253,6 +286,7 @@ public struct PiksAppShell<Content: View>: View {
 
             // Upload button with live inline count (matches Android PiksTopBar)
             Button {
+                dismissSearchKeyboard()
                 vm.showUploadSheet = true
             } label: {
                 HStack(spacing: 4) {
@@ -309,8 +343,7 @@ public struct PiksAppShell<Content: View>: View {
                 Spacer()
                 Button {
                     PiksHaptics.tap()
-                    searchFieldFocused = false
-                    searchFocused = false
+                    dismissSearchKeyboard()
                 } label: {
                     Text("Close")
                         .font(.piks(11.5, weight: .semibold))
@@ -324,19 +357,19 @@ public struct PiksAppShell<Content: View>: View {
                 HStack(spacing: 8) {
                     quickFilterChip(label: "Photos", icon: "photo", active: vm.typeFilter == "photo") {
                         vm.applyQuickSearchFilter("photo")
-                        searchFieldFocused = false
+                        dismissSearchKeyboard()
                     }
                     quickFilterChip(label: "Videos", icon: "video", active: vm.typeFilter == "video") {
                         vm.applyQuickSearchFilter("video")
-                        searchFieldFocused = false
+                        dismissSearchKeyboard()
                     }
                     quickFilterChip(label: "Favorites", icon: "heart", active: vm.section == .favorites) {
                         vm.applyQuickSearchFilter("favorite")
-                        searchFieldFocused = false
+                        dismissSearchKeyboard()
                     }
                     quickFilterChip(label: "Encrypted", icon: "lock.shield", active: vm.encFilter == "true") {
                         vm.applyQuickSearchFilter("encrypted")
-                        searchFieldFocused = false
+                        dismissSearchKeyboard()
                     }
                 }
             }
@@ -355,7 +388,7 @@ public struct PiksAppShell<Content: View>: View {
                     HStack(spacing: 4) {
                         Button {
                             vm.setSearchQuery(q)
-                            searchFieldFocused = false
+                            dismissSearchKeyboard()
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "clock.arrow.circlepath").font(.system(size: 11))
@@ -385,7 +418,7 @@ public struct PiksAppShell<Content: View>: View {
                 FlowChipsView(items: vm.topTags) { tag in
                     Button {
                         vm.setSearchQuery(tag)
-                        searchFieldFocused = false
+                        dismissSearchKeyboard()
                     } label: {
                         Text("#\(tag)")
                             .font(.piks(12, weight: .semibold))
@@ -529,6 +562,7 @@ public struct PiksAppShell<Content: View>: View {
         let activeTint = tabActiveColor(target)
         let labelColor = active ? activeTint : c.subtle
         return Button {
+            dismissSearchKeyboard()
             if !active { PiksHaptics.tick() }
             vm.navigate(to: target)
         } label: {

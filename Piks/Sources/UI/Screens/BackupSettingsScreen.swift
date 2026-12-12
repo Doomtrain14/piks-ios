@@ -1,4 +1,5 @@
 import SwiftUI
+import Photos
 import PiksCore
 
 /// Background Auto-Backup screen matching Android's BackupSettingsScreen 1:1.
@@ -63,6 +64,9 @@ public struct BackupSettingsScreen: View {
                             Text("\(vm.backedUpCount) device item\(vm.backedUpCount == 1 ? "" : "s") tracked · \(vm.pendingUploadCount) queued")
                                 .font(.piks(12))
                                 .foregroundStyle(c.muted)
+                            Text(lastScanText)
+                                .font(.piks(11))
+                                .foregroundStyle(c.subtle)
                         }
                     }
                     .tint(c.accent)
@@ -171,8 +175,8 @@ public struct BackupSettingsScreen: View {
                                 set: { aid in vm.settings.updateBackupSettings { $0.targetAlbumId = aid } }
                             )) {
                                 Text("Library only").tag("")
-                                ForEach(vm.sortedAlbums) { album in
-                                    Text(album.name).tag(album.id)
+                                ForEach(vm.sortedAlbums + vm.sortedSharedAlbums.filter(\.canUpload)) { album in
+                                    Text(album.isSharedWithMe ? "\(album.name) (Shared)" : album.name).tag(album.id)
                                 }
                             }
                             .tint(c.accent)
@@ -188,6 +192,7 @@ public struct BackupSettingsScreen: View {
                             .foregroundStyle(c.ink)
                         Spacer()
                         Button("Refresh") {
+                            PiksHaptics.tap()
                             Task { await vm.loadDeviceFolders() }
                         }
                         .font(.piks(12.5, weight: .semibold))
@@ -210,11 +215,14 @@ public struct BackupSettingsScreen: View {
                                 get: { enabledSet.contains(folder.bucketId) },
                                 set: { on in vm.toggleBackupFolder(folder, enabled: on) }
                             )) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(folder.displayName).font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink)
-                                    Text("\(folder.itemCount) item\(folder.itemCount == 1 ? "" : "s")")
-                                        .font(.piks(11.5))
-                                        .foregroundStyle(c.muted)
+                                HStack(spacing: 10) {
+                                    PhotoKitFolderThumbView(assetLocalId: folder.coverAssetLocalId)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(folder.displayName).font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink)
+                                        Text("\(folder.itemCount) item\(folder.itemCount == 1 ? "" : "s")")
+                                            .font(.piks(11.5))
+                                            .foregroundStyle(c.muted)
+                                    }
                                 }
                             }
                             .tint(c.accent)
@@ -235,5 +243,66 @@ public struct BackupSettingsScreen: View {
             .padding(14)
         }
         .background(c.canvas)
+    }
+
+    private var lastScanText: String {
+        guard cfg.lastScanEpochMs > 0 else { return "Last scanned: Never" }
+        let date = Date(timeIntervalSince1970: Double(cfg.lastScanEpochMs) / 1000.0)
+        let rel = RelativeDateTimeFormatter()
+        rel.unitsStyle = .abbreviated
+        return "Last scanned: \(rel.localizedString(for: date, relativeTo: Date()))"
+    }
+}
+
+private struct PhotoKitFolderThumbView: View {
+    @Environment(\.piksColors) private var c
+    let assetLocalId: String?
+    @State private var image: UIImage? = nil
+
+    var body: some View {
+        Color.clear
+            .background(c.surfaceSubtle)
+            .overlay {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: "photo.on.rectangle")
+                        .font(.system(size: 16))
+                        .foregroundStyle(c.subtle)
+                }
+            }
+            .clipped()
+            .frame(width: 44, height: 44)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+            .task(id: assetLocalId) {
+                guard let lid = assetLocalId, !lid.isEmpty else {
+                    image = nil
+                    return
+                }
+                let fetched = PHAsset.fetchAssets(withLocalIdentifiers: [lid], options: nil)
+                guard let asset = fetched.firstObject else { return }
+                image = await withCheckedContinuation { cont in
+                    let opts = PHImageRequestOptions()
+                    opts.deliveryMode = .opportunistic
+                    opts.resizeMode = .fast
+                    opts.isNetworkAccessAllowed = false
+                    var resumed = false
+                    PHImageManager.default().requestImage(
+                        for: asset,
+                        targetSize: CGSize(width: 120, height: 120),
+                        contentMode: .aspectFill,
+                        options: opts
+                    ) { img, info in
+                        let isDegraded = (info?[PHImageResultIsDegradedKey] as? Bool) ?? false
+                        if !resumed && (img != nil || !isDegraded) {
+                            resumed = true
+                            cont.resume(returning: img)
+                        }
+                    }
+                }
+            }
     }
 }

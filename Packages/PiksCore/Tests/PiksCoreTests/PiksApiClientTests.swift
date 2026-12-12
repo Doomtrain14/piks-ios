@@ -166,7 +166,7 @@ final class PiksApiClientTests: XCTestCase {
             if req.url!.path == "/api/media/bulk" {
                 return (resp, Data(#"{"ok":true,"affected":2}"#.utf8))
             }
-            return (resp, Data(#"{"ok":true,"deleted":true}"#.utf8))
+            return (resp, Data(#"{"ok":true,"permanent":false}"#.utf8))
         }
 
         _ = try await client.deleteMedia(id: "enc1", permanent: false, vaultUnlocked: true)

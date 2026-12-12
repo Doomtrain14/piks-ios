@@ -73,6 +73,21 @@ public enum PhotoEditEngine {
         render(image: image, params: params, applyCrop: true)?.jpegData(compressionQuality: quality)
     }
 
+    /// Downsamples a full-resolution photo for fast interactive editor previews.
+    public static func downsampleForPreview(_ image: UIImage, maxDimension: CGFloat = 1200) -> UIImage {
+        let size = image.size
+        let longest = max(size.width, size.height)
+        guard longest > maxDimension, longest > 0 else { return image }
+        let scale = maxDimension / longest
+        let targetSize = CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+        return renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+    }
+
     private static func normalizeOrientation(_ image: UIImage) -> CGImage? {
         if image.imageOrientation == .up, let cg = image.cgImage { return cg }
         let format = UIGraphicsImageRendererFormat()

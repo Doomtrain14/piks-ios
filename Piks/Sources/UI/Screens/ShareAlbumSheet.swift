@@ -374,11 +374,17 @@ public struct ShareAlbumSheet: View {
         allowDownload: Bool? = nil,
         includeEncrypted: Bool? = nil
     ) async {
+        busy = true
+        defer { busy = false }
         do {
             var wrappedAsk: PiksCryptoEngine.RecipientWrappedAsk? = nil
-            if includeEncrypted == true, let pub = r.sharePublicKeyB64, !pub.isEmpty {
-                let ask = try await ensureAlbumShareKey()
-                wrappedAsk = try PiksCryptoEngine.wrapAlbumShareKeyForRecipient(recipientPublicKeyB64: pub, albumShareKey: ask)
+            if includeEncrypted == true {
+                if let pub = r.sharePublicKeyB64, !pub.isEmpty {
+                    let ask = try await ensureAlbumShareKey()
+                    wrappedAsk = try PiksCryptoEngine.wrapAlbumShareKeyForRecipient(recipientPublicKeyB64: pub, albumShareKey: ask)
+                } else {
+                    vm.showToast("\(r.displayName) needs to enable & unlock their Vault first")
+                }
             }
             details = try await vm.container.api.updateAlbumUserShare(
                 albumId: album.id,
@@ -388,7 +394,11 @@ public struct ShareAlbumSheet: View {
                 includeEncrypted: includeEncrypted,
                 wrappedAsk: wrappedAsk
             )
-            await vm.loadAlbums()
+            if includeEncrypted == true {
+                await syncOrRotateKeys(rotate: false)
+            } else {
+                await vm.loadAlbums()
+            }
         } catch {
             vm.showToast("Update failed: \(error.localizedDescription)")
         }

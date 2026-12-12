@@ -69,7 +69,7 @@ public struct GalleryScreen: View {
                             }
 
                             // Active Filter Chips Bar
-                            if vm.typeFilter != "all" || vm.encFilter != "all" || !vm.searchQuery.isEmpty {
+                            if vm.typeFilter != "all" || vm.encFilter != "all" || !vm.searchQuery.isEmpty || !vm.dateFrom.isEmpty || !vm.dateTo.isEmpty {
                                 activeFiltersBar
                             }
 

@@ -162,4 +162,13 @@ final class StorageSaverAndPlacesTests: XCTestCase {
             currentDateModifiedSec: 1_700_000_500
         ))
     }
+
+    func testDateRangeFilterFormatterIncludesFullEndDate() {
+        XCTAssertNil(DateRangeFilterFormatter.isoStartOfDay(""))
+        XCTAssertNil(DateRangeFilterFormatter.isoEndOfDay("   "))
+        XCTAssertEqual(DateRangeFilterFormatter.isoStartOfDay("2026-06-15"), "2026-06-15T00:00:00.000Z")
+        XCTAssertEqual(DateRangeFilterFormatter.isoEndOfDay("2026-06-15"), "2026-06-15T23:59:59.999Z")
+        XCTAssertEqual(DateRangeFilterFormatter.isoStartOfDay("2026-06-15T08:00:00Z"), "2026-06-15T08:00:00Z")
+        XCTAssertEqual(DateRangeFilterFormatter.isoEndOfDay("2026-06-15T18:00:00Z"), "2026-06-15T18:00:00Z")
+    }
 }

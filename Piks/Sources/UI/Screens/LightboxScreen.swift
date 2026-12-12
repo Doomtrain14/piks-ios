@@ -17,6 +17,7 @@ public struct LightboxScreen: View {
 
     @State private var chromeVisible = true
     @State private var dragDismissOffset: CGFloat = 0
+    @State private var isCurrentPageZoomed = false
     @State private var showInfoSheet = false
     @State private var showTagSheet = false
 
@@ -26,9 +27,14 @@ public struct LightboxScreen: View {
         self._currentIndex = State(initialValue: min(max(0, initialIndex), max(0, items.count - 1)))
     }
 
+    private var safeIndex: Int {
+        guard !mediaItems.isEmpty else { return 0 }
+        return min(max(0, currentIndex), mediaItems.count - 1)
+    }
+
     private var currentItem: MediaItem? {
-        guard currentIndex >= 0 && currentIndex < mediaItems.count else { return nil }
-        return mediaItems[currentIndex]
+        guard !mediaItems.isEmpty else { return nil }
+        return mediaItems[safeIndex]
     }
 
     public var body: some View {
@@ -43,7 +49,10 @@ public struct LightboxScreen: View {
                         LightboxPageContent(
                             item: item,
                             vm: vm,
-                            isCurrentPage: idx == currentIndex,
+                            isCurrentPage: idx == safeIndex,
+                            reserveTopChromeSpace: chromeVisible,
+                            reserveBottomFilmstripSpace: chromeVisible && mediaItems.count > 1,
+                            isZoomed: $isCurrentPageZoomed,
                             onTapToggleChrome: { withAnimation(.easeInOut(duration: 0.18)) { chromeVisible.toggle() } }
                         )
                         .tag(idx)
@@ -54,11 +63,16 @@ public struct LightboxScreen: View {
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 24)
                         .onChanged { val in
+                            guard !isCurrentPageZoomed else { return }
                             if abs(val.translation.height) > abs(val.translation.width) * 1.4 && val.translation.height > 0 {
                                 dragDismissOffset = val.translation.height
                             }
                         }
                         .onEnded { val in
+                            guard !isCurrentPageZoomed else {
+                                dragDismissOffset = 0
+                                return
+                            }
                             if dragDismissOffset > 120 {
                                 closeLightbox()
                             } else {
@@ -67,11 +81,26 @@ public struct LightboxScreen: View {
                         }
                 )
                 .onChange(of: currentIndex) { _, newIdx in
-                    vm.container.prefetcher.prefetchNeighbors(items: mediaItems, around: newIdx)
+                    isCurrentPageZoomed = false
+                    dragDismissOffset = 0
+                    let clamped = min(max(0, newIdx), max(0, mediaItems.count - 1))
+                    if clamped != newIdx {
+                        currentIndex = clamped
+                    }
+                    vm.lightboxIndex = mediaItems.isEmpty ? nil : clamped
+                    vm.container.prefetcher.prefetchNeighbors(items: mediaItems, around: clamped)
+                }
+                .onChange(of: isCurrentPageZoomed) { _, zoomed in
+                    if zoomed && dragDismissOffset != 0 {
+                        dragDismissOffset = 0
+                    }
                 }
                 .onAppear {
-                    vm.container.prefetcher.prefetchNeighbors(items: mediaItems, around: currentIndex)
+                    vm.container.prefetcher.prefetchNeighbors(items: mediaItems, around: safeIndex)
                 }
+            } else {
+                Color.clear
+                    .onAppear { closeLightbox() }
             }
 
             // Top & Bottom Chrome
@@ -85,6 +114,14 @@ public struct LightboxScreen: View {
                     bottomFilmstripAndActions(item)
                 }
                 .transition(.opacity)
+            }
+        }
+        .onChange(of: mediaItems.count) { _, newCount in
+            if newCount == 0 {
+                closeLightbox()
+            } else if currentIndex >= newCount {
+                currentIndex = newCount - 1
+                vm.lightboxIndex = currentIndex
             }
         }
         .sheet(isPresented: $showInfoSheet) {
@@ -146,7 +183,7 @@ public struct LightboxScreen: View {
                         .lineLimit(1)
                 }
                 if mediaItems.count > 1 {
-                    Text("\(currentIndex + 1) of \(mediaItems.count)")
+                    Text("\(safeIndex + 1) of \(mediaItems.count)")
                         .font(.piks(11))
                         .foregroundStyle(.white.opacity(0.7))
                 }
@@ -250,7 +287,7 @@ public struct LightboxScreen: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 4) {
                             ForEach(Array(mediaItems.enumerated()), id: \.element.id) { idx, m in
-                                let active = idx == currentIndex
+                                let active = idx == safeIndex
                                 Button {
                                     withAnimation(.easeOut(duration: 0.15)) { currentIndex = idx }
                                 } label: {
@@ -258,6 +295,7 @@ public struct LightboxScreen: View {
                                         item: m,
                                         prefetcher: vm.container.prefetcher,
                                         vaultUnlocked: vm.vault.isUnlocked(),
+                                        shareKeyVersion: vm.vault.shareKeyVersion,
                                         maxPixelSize: 120
                                     )
                                     .frame(width: active ? 46 : 36, height: 46)
@@ -364,6 +402,9 @@ private struct LightboxPageContent: View {
     let item: MediaItem
     @Bindable var vm: PiksViewModel
     let isCurrentPage: Bool
+    let reserveTopChromeSpace: Bool
+    let reserveBottomFilmstripSpace: Bool
+    @Binding var isZoomed: Bool
     let onTapToggleChrome: () -> Void
 
     @State private var fullImage: UIImage?
@@ -371,9 +412,30 @@ private struct LightboxPageContent: View {
     @State private var zoomScale: CGFloat = 1.0
     @State private var lastZoomScale: CGFloat = 1.0
     @State private var panOffset: CGSize = .zero
+    @State private var lastPanOffset: CGSize = .zero
     @State private var player: AVPlayer?
     @State private var encryptedLoader: PiksEncryptedResourceLoader?
     @State private var loadingVideo = false
+
+    private func clampedOffset(_ proposed: CGSize, scale: CGFloat, in containerSize: CGSize) -> CGSize {
+        guard scale > 1.0 else { return .zero }
+        let maxX = max(0, (containerSize.width * (scale - 1.0)) / 2.0)
+        let maxY = max(0, (containerSize.height * (scale - 1.0)) / 2.0)
+        return CGSize(
+            width: min(maxX, max(-maxX, proposed.width)),
+            height: min(maxY, max(-maxY, proposed.height))
+        )
+    }
+
+    private func resetZoom() {
+        zoomScale = 1.0
+        lastZoomScale = 1.0
+        panOffset = .zero
+        lastPanOffset = .zero
+        if isCurrentPage {
+            isZoomed = false
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -399,7 +461,8 @@ private struct LightboxPageContent: View {
                 ZStack {
                     if let player {
                         VideoPlayer(player: player)
-                            .ignoresSafeArea()
+                            .padding(.top, reserveTopChromeSpace ? 54 : 0)
+                            .padding(.bottom, reserveBottomFilmstripSpace ? 72 : 0)
                     } else if let thumbImage {
                         Image(uiImage: thumbImage)
                             .resizable()
@@ -450,56 +513,87 @@ private struct LightboxPageContent: View {
                     player = nil
                 }
             } else {
-                // Progressive low-res -> full-res HD image with pinch & double-tap zoom
-                ZStack {
-                    if let display = fullImage ?? thumbImage {
-                        Image(uiImage: display)
-                            .resizable()
-                            .scaledToFit()
-                            .scaleEffect(zoomScale)
-                            .offset(panOffset)
-                            .gesture(
-                                MagnificationGesture()
-                                    .onChanged { val in
-                                        zoomScale = min(5.0, max(1.0, lastZoomScale * val))
-                                    }
-                                    .onEnded { _ in
-                                        if zoomScale <= 1.05 {
-                                            withAnimation(.spring(response: 0.25)) {
-                                                zoomScale = 1.0
-                                                lastZoomScale = 1.0
-                                                panOffset = .zero
+                // Progressive low-res -> full-res HD image with accumulated/clamped pinch & double-tap zoom
+                GeometryReader { geo in
+                    let isZoomedNow = zoomScale > 1.05
+                    let panGesture = DragGesture(minimumDistance: isZoomedNow ? 5 : 100_000)
+                        .onChanged { val in
+                            guard zoomScale > 1.05 else { return }
+                            let proposed = CGSize(
+                                width: lastPanOffset.width + val.translation.width,
+                                height: lastPanOffset.height + val.translation.height
+                            )
+                            panOffset = clampedOffset(proposed, scale: zoomScale, in: geo.size)
+                        }
+                        .onEnded { val in
+                            guard zoomScale > 1.05 else { return }
+                            let proposed = CGSize(
+                                width: lastPanOffset.width + val.translation.width,
+                                height: lastPanOffset.height + val.translation.height
+                            )
+                            let finalOffset = clampedOffset(proposed, scale: zoomScale, in: geo.size)
+                            panOffset = finalOffset
+                            lastPanOffset = finalOffset
+                        }
+
+                    ZStack {
+                        if let display = fullImage ?? thumbImage {
+                            Image(uiImage: display)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: geo.size.width, height: geo.size.height)
+                                .scaleEffect(zoomScale)
+                                .offset(panOffset)
+                                .gesture(
+                                    MagnificationGesture()
+                                        .onChanged { val in
+                                            let nextScale = min(5.0, max(1.0, lastZoomScale * val))
+                                            zoomScale = nextScale
+                                            panOffset = clampedOffset(lastPanOffset, scale: nextScale, in: geo.size)
+                                            if isCurrentPage { isZoomed = nextScale > 1.05 }
+                                        }
+                                        .onEnded { _ in
+                                            if zoomScale <= 1.05 {
+                                                withAnimation(.spring(response: 0.25)) {
+                                                    resetZoom()
+                                                }
+                                            } else {
+                                                lastZoomScale = zoomScale
+                                                let clamped = clampedOffset(panOffset, scale: zoomScale, in: geo.size)
+                                                panOffset = clamped
+                                                lastPanOffset = clamped
+                                                if isCurrentPage { isZoomed = true }
                                             }
+                                        }
+                                )
+                                .highPriorityGesture(panGesture)
+                                .onTapGesture(count: 2) {
+                                    withAnimation(.spring(response: 0.28)) {
+                                        if zoomScale > 1.2 {
+                                            resetZoom()
                                         } else {
-                                            lastZoomScale = zoomScale
+                                            zoomScale = 2.5
+                                            lastZoomScale = 2.5
+                                            panOffset = .zero
+                                            lastPanOffset = .zero
+                                            if isCurrentPage { isZoomed = true }
                                         }
-                                    }
-                            )
-                            .simultaneousGesture(
-                                DragGesture()
-                                    .onChanged { val in
-                                        if zoomScale > 1.05 {
-                                            panOffset = val.translation
-                                        }
-                                    }
-                            )
-                            .onTapGesture(count: 2) {
-                                withAnimation(.spring(response: 0.28)) {
-                                    if zoomScale > 1.2 {
-                                        zoomScale = 1.0
-                                        lastZoomScale = 1.0
-                                        panOffset = .zero
-                                    } else {
-                                        zoomScale = 2.5
-                                        lastZoomScale = 2.5
                                     }
                                 }
-                            }
-                            .onTapGesture(count: 1) {
-                                onTapToggleChrome()
-                            }
-                    } else {
-                        ProgressView().tint(.white)
+                                .onTapGesture(count: 1) {
+                                    onTapToggleChrome()
+                                }
+                        } else {
+                            ProgressView().tint(.white)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                        }
+                    }
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                }
+                .onChange(of: isCurrentPage) { _, active in
+                    if !active && zoomScale > 1.0 {
+                        resetZoom()
                     }
                 }
                 .task(id: "\(item.id)_\(vm.vault.isUnlocked())") {

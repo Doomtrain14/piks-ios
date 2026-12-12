@@ -11,7 +11,8 @@ public final class AppLockManager: @unchecked Sendable {
 
     private let keychain: KeychainHelper
     private let lock = NSLock()
-    private var backgroundedAtMonotonic: TimeInterval = 0
+    /// Uses `ContinuousClock` (`mach_continuous_time`), which advances even while the iPhone is asleep.
+    private var backgroundedAt: ContinuousClock.Instant? = nil
     private var suppressNextBackgroundLock = false
 
     public init(keychain: KeychainHelper) {
@@ -98,10 +99,10 @@ public final class AppLockManager: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         if suppressNextBackgroundLock {
-            backgroundedAtMonotonic = 0
+            backgroundedAt = nil
             return
         }
-        backgroundedAtMonotonic = ProcessInfo.processInfo.systemUptime
+        backgroundedAt = ContinuousClock.now
     }
 
     public func shouldLockOnForeground(timeoutSeconds: Int) -> Bool {
@@ -109,13 +110,12 @@ public final class AppLockManager: @unchecked Sendable {
         defer { lock.unlock() }
         if suppressNextBackgroundLock {
             suppressNextBackgroundLock = false
-            backgroundedAtMonotonic = 0
+            backgroundedAt = nil
             return false
         }
-        let bgAt = backgroundedAtMonotonic
-        backgroundedAtMonotonic = 0
-        guard bgAt > 0 else { return false }
-        let elapsed = ProcessInfo.processInfo.systemUptime - bgAt
-        return elapsed >= Double(timeoutSeconds)
+        guard let bgAt = backgroundedAt else { return false }
+        backgroundedAt = nil
+        let elapsed = bgAt.duration(to: ContinuousClock.now)
+        return elapsed >= .seconds(max(0, timeoutSeconds))
     }
 }

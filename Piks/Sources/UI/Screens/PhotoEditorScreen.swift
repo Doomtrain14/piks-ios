@@ -10,11 +10,15 @@ public struct PhotoEditorScreen: View {
     let item: MediaItem
 
     @State private var sourceImage: UIImage?
+    @State private var previewBaseImage: UIImage?
     @State private var previewImage: UIImage?
+    @State private var loadingImage = true
+    @State private var loadFailed = false
     @State private var params = PhotoEditParams()
     @State private var selectedAspect: CropAspectPreset = .free
     @State private var activeTab: EditorTab = .adjust
     @State private var exporting = false
+    @State private var previewRenderTask: Task<Void, Never>? = nil
 
     private enum EditorTab: String, CaseIterable {
         case adjust = "Adjust"
@@ -27,11 +31,29 @@ public struct PhotoEditorScreen: View {
                 // Preview canvas
                 ZStack {
                     Color.black
-                    if let img = previewImage ?? sourceImage {
+                    if let img = previewImage ?? previewBaseImage ?? sourceImage {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFit()
                             .padding(12)
+                    } else if loadFailed {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 32))
+                                .foregroundStyle(c.warning)
+                            Text("Couldn't load photo for editing")
+                                .font(.piks(14, weight: .semibold))
+                                .foregroundStyle(.white)
+                            Button("Retry") {
+                                Task { await loadSourceImage() }
+                            }
+                            .font(.piks(13.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 8)
+                            .background(c.accent)
+                            .clipShape(Capsule())
+                        }
                     } else {
                         ProgressView().tint(.white)
                     }
@@ -59,15 +81,12 @@ public struct PhotoEditorScreen: View {
                             HStack(spacing: 10) {
                                 PiksSecondaryButton(title: "Rotate L", icon: "rotate.left") {
                                     params = params.rotatedLeft()
-                                    refreshPreview()
                                 }
                                 PiksSecondaryButton(title: "Rotate R", icon: "rotate.right") {
                                     params = params.rotatedRight()
-                                    refreshPreview()
                                 }
                                 PiksSecondaryButton(title: "Flip", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
                                     params = params.toggledFlip()
-                                    refreshPreview()
                                 }
                             }
 
@@ -99,10 +118,12 @@ public struct PhotoEditorScreen: View {
                         PiksSecondaryButton(title: "Save Device", icon: "square.and.arrow.down") {
                             Task { await exportToDevice() }
                         }
+                        .disabled(exporting || sourceImage == nil)
                         PiksSecondaryButton(title: "Share", icon: "square.and.arrow.up") {
                             Task { await exportAndShare() }
                         }
-                        PiksPrimaryButton(title: "Save to Piks", icon: "icloud.and.arrow.up", loading: exporting) {
+                        .disabled(exporting || sourceImage == nil)
+                        PiksPrimaryButton(title: "Save to Piks", icon: "icloud.and.arrow.up", loading: exporting, disabled: sourceImage == nil) {
                             Task { await exportCopyToPiks() }
                         }
                     }
@@ -121,17 +142,18 @@ public struct PhotoEditorScreen: View {
                         Button("Reset") {
                             params = PhotoEditParams()
                             selectedAspect = .free
-                            refreshPreview()
                         }
                     }
                 }
             }
             .task {
-                sourceImage = await vm.container.prefetcher.loadFullImage(for: item)
-                refreshPreview()
+                await loadSourceImage()
             }
             .onChange(of: params) { _, _ in
-                refreshPreview()
+                schedulePreviewRender()
+            }
+            .onDisappear {
+                previewRenderTask?.cancel()
             }
         }
     }
@@ -147,37 +169,74 @@ public struct PhotoEditorScreen: View {
         }
     }
 
+    private func loadSourceImage() async {
+        loadingImage = true
+        loadFailed = false
+        guard let loaded = await vm.container.prefetcher.loadFullImage(for: item) else {
+            loadingImage = false
+            loadFailed = true
+            return
+        }
+        let downsampled = await Task.detached(priority: .userInitiated) {
+            PhotoEditEngine.downsampleForPreview(loaded, maxDimension: 1200)
+        }.value
+        sourceImage = loaded
+        previewBaseImage = downsampled
+        previewImage = downsampled
+        loadingImage = false
+        if params.hasChanges {
+            schedulePreviewRender()
+        }
+    }
+
     private func applyAspect(_ preset: CropAspectPreset) {
-        guard let img = sourceImage else { return }
+        guard let img = previewBaseImage ?? sourceImage else { return }
         let rotated = (params.rotationDegrees % 180) != 0
         let w = rotated ? img.size.height : img.size.width
         let h = rotated ? img.size.width : img.size.height
         let imgAspect = Float(w / max(1, h))
         params.crop = NormalizedCropRect.forAspectRatio(imageAspect: imgAspect, targetAspect: preset.ratio)
-        refreshPreview()
     }
 
-    private func refreshPreview() {
-        guard let sourceImage else { return }
-        previewImage = PhotoEditEngine.render(image: sourceImage, params: params, applyCrop: true)
-    }
-
-    private func writeEditedTempFile() -> URL? {
-        guard let sourceImage, let jpeg = PhotoEditEngine.exportJpeg(image: sourceImage, params: params) else {
-            return nil
+    private func schedulePreviewRender() {
+        previewRenderTask?.cancel()
+        guard let base = previewBaseImage ?? sourceImage else { return }
+        let currentParams = params
+        previewRenderTask = Task {
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            guard !Task.isCancelled else { return }
+            let rendered = await Task.detached(priority: .userInitiated) {
+                PhotoEditEngine.render(image: base, params: currentParams, applyCrop: true)
+            }.value
+            guard !Task.isCancelled, let rendered else { return }
+            previewImage = rendered
         }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("piks_edited", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let base = ((item.filename ?? "photo") as NSString).deletingPathExtension
-        let out = dir.appendingPathComponent("\(base)_edited_\(Int(Date().timeIntervalSince1970)).jpg")
-        try? jpeg.write(to: out)
-        return out
+    }
+
+    private func writeEditedTempFile() async -> URL? {
+        guard let img = sourceImage else { return nil }
+        let currentParams = params
+        let baseName = ((item.filename ?? "photo") as NSString).deletingPathExtension
+        return await Task.detached(priority: .userInitiated) {
+            guard let jpeg = PhotoEditEngine.exportJpeg(image: img, params: currentParams) else {
+                return nil
+            }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("piks_edited", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let out = dir.appendingPathComponent("\(baseName)_edited_\(Int(Date().timeIntervalSince1970)).jpg")
+            do {
+                try jpeg.write(to: out)
+                return out
+            } catch {
+                return nil
+            }
+        }.value
     }
 
     private func exportCopyToPiks() async {
         exporting = true
         defer { exporting = false }
-        guard let fileURL = writeEditedTempFile() else {
+        guard let fileURL = await writeEditedTempFile() else {
             vm.showToast("Failed to render edited image")
             return
         }
@@ -194,7 +253,10 @@ public struct PhotoEditorScreen: View {
     private func exportToDevice() async {
         exporting = true
         defer { exporting = false }
-        guard let fileURL = writeEditedTempFile() else { return }
+        guard let fileURL = await writeEditedTempFile() else {
+            vm.showToast("Failed to render edited image")
+            return
+        }
         defer { try? FileManager.default.removeItem(at: fileURL) }
         do {
             try await vm.container.downloader.saveFileToPhotos(fileURL: fileURL, isVideo: false)
@@ -206,8 +268,12 @@ public struct PhotoEditorScreen: View {
     }
 
     private func exportAndShare() async {
-        guard let fileURL = writeEditedTempFile() else { return }
-        vm.editingMedia = nil
-        vm.sharingActivityURLs = [fileURL]
+        exporting = true
+        defer { exporting = false }
+        guard let fileURL = await writeEditedTempFile() else {
+            vm.showToast("Failed to render edited image")
+            return
+        }
+        vm.presentSheetAfterDismiss(.shareActivity([fileURL]))
     }
 }

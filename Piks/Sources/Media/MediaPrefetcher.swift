@@ -50,12 +50,12 @@ public final class MediaPrefetcher: @unchecked Sendable {
         vaultFullRamCache.removeAllObjects()
     }
 
-    public func cachedThumbnail(mediaId: String, isEncrypted: Bool = false) -> UIImage? {
+    public func cachedThumbnail(mediaId: String, isEncrypted: Bool) -> UIImage? {
         let cache = isEncrypted ? vaultThumbRamCache : thumbRamCache
         return cache.object(forKey: mediaId as NSString)
     }
 
-    public func cachedFullImage(mediaId: String, isEncrypted: Bool = false) -> UIImage? {
+    public func cachedFullImage(mediaId: String, isEncrypted: Bool) -> UIImage? {
         let cache = isEncrypted ? vaultFullRamCache : fullRamCache
         return cache.object(forKey: mediaId as NSString)
     }
@@ -336,8 +336,11 @@ public final class MediaPrefetcher: @unchecked Sendable {
             guard let jpeg = uiImg.jpegData(compressionQuality: 0.78) else { return }
             let encThumb = try PiksCryptoEngine.encryptBufferPiks1(plaintext: jpeg, fileKey: fek)
             _ = try await api.updateEncryptedThumb(mediaId: item.id, bytes: encThumb)
-            cache.putAsync(key: PiksMediaCache.photoThumbKey(item.id), bytes: jpeg, vault: true)
-            thumbRamCache.setObject(uiImg, forKey: item.id as NSString)
+            if vault.isUnlocked() {
+                vault.putCachedDecryptedThumb(mediaId: item.id, bytes: jpeg)
+                cache.putAsync(key: PiksMediaCache.photoThumbKey(item.id), bytes: jpeg, vault: true)
+                vaultThumbRamCache.setObject(uiImg, forKey: item.id as NSString)
+            }
         } catch {
             // Best-effort thumbnail repair
         }

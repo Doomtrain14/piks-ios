@@ -189,6 +189,23 @@ public final class PiksViewModel {
         set { if let req = newValue { activeSheet = .passwordConfirm(req) } else if passwordPrompt != nil { activeSheet = nil } }
     }
 
+    /// Dismisses the currently presented sheet (if any) and presents `next` cleanly in `onDismiss`
+    /// so SwiftUI/UIKit never drops the replacement sheet during a same-tick transition.
+    public func presentSheetAfterDismiss(_ next: ActiveAppSheet) {
+        if activeSheet == nil {
+            activeSheet = next
+        } else {
+            pendingSheetAfterDismiss = next
+            activeSheet = nil
+        }
+    }
+
+    public func flushPendingSheetAfterDismiss() {
+        guard activeSheet == nil, let next = pendingSheetAfterDismiss else { return }
+        pendingSheetAfterDismiss = nil
+        activeSheet = next
+    }
+
     // Memories & Places
     public var memories: [MemoryYearGroup] = []
     public var placesItems: [MediaItem] = []
@@ -224,6 +241,7 @@ public final class PiksViewModel {
     @ObservationIgnored private var emptyTrashPollTask: Task<Void, Never>? = nil
     @ObservationIgnored private var searchDebounceTask: Task<Void, Never>? = nil
     @ObservationIgnored private var toastSeq: Int64 = 0
+    @ObservationIgnored private var pendingSheetAfterDismiss: ActiveAppSheet? = nil
     @ObservationIgnored public var pendingEnableBiometricVault = false
     @ObservationIgnored public var pendingEnableAppLockVaultLink = false
 
@@ -766,8 +784,8 @@ public final class PiksViewModel {
                 trash: section == .trash,
                 albumId: selectedAlbumId,
                 query: trimmedQuery.isEmpty ? nil : trimmedQuery,
-                from: dateFrom.isEmpty ? nil : dateFrom,
-                to: dateTo.isEmpty ? nil : dateTo
+                from: DateRangeFilterFormatter.isoStartOfDay(dateFrom),
+                to: DateRangeFilterFormatter.isoEndOfDay(dateTo)
             )
             serverUnreachable = false
             if reset {
@@ -965,22 +983,7 @@ public final class PiksViewModel {
     }
 
     private func applyMovedToTrash(ids: [String]) async {
-        let idSet = Set(ids)
-        items.removeAll { idSet.contains($0.id) }
-        if let custom = customLightboxItems {
-            let filtered = custom.filter { !idSet.contains($0.id) }
-            customLightboxItems = filtered.isEmpty ? nil : filtered
-        }
-        placesItems.removeAll { idSet.contains($0.id) }
-        memories = memories.compactMap { group in
-            let filtered = group.items.filter { !idSet.contains($0.id) }
-            return filtered.isEmpty ? nil : MemoryYearGroup(year: group.year, yearsAgo: group.yearsAgo, items: filtered)
-        }
-        selectedIds.subtract(idSet)
-        let activeList = customLightboxItems ?? items
-        if let idx = lightboxIndex, idx >= activeList.count {
-            lightboxIndex = activeList.isEmpty ? nil : activeList.count - 1
-        }
+        removeItemsFromLocalState(ids: ids)
         await refreshUserProfile()
         await loadAlbums()
         showToast(
@@ -994,13 +997,39 @@ public final class PiksViewModel {
         }
     }
 
+    private func removeItemsFromLocalState(ids: [String]) {
+        let idSet = Set(ids)
+        items.removeAll { idSet.contains($0.id) }
+        if let custom = customLightboxItems {
+            let filtered = custom.filter { !idSet.contains($0.id) }
+            customLightboxItems = filtered.isEmpty ? nil : filtered
+        }
+        placesItems.removeAll { idSet.contains($0.id) }
+        memories = memories.compactMap { group in
+            let filtered = group.items.filter { !idSet.contains($0.id) }
+            return filtered.isEmpty ? nil : MemoryYearGroup(year: group.year, yearsAgo: group.yearsAgo, items: filtered)
+        }
+        selectedIds.subtract(idSet)
+        let activeList = customLightboxItems ?? items
+        if activeList.isEmpty {
+            lightboxIndex = nil
+            customLightboxItems = nil
+        } else if let idx = lightboxIndex, idx >= activeList.count {
+            lightboxIndex = activeList.count - 1
+        }
+    }
+
     public func restoreFromTrash(ids: [String]) async {
         guard !ids.isEmpty else { return }
         do {
             _ = try await container.api.bulkMediaAction(ids: ids, action: "restore")
+            if section == .trash {
+                removeItemsFromLocalState(ids: ids)
+            }
             selectedIds = []
             await loadMedia(reset: true)
             await refreshUserProfile()
+            await loadAlbums()
             showToast("Restored \(ids.count) item\(ids.count == 1 ? "" : "s")")
         } catch {
             showToast("Restore failed: \(error.localizedDescription)")
@@ -1031,9 +1060,10 @@ public final class PiksViewModel {
                     vaultUnlocked: self.vault.isUnlocked()
                 )
             }
-            self.selectedIds = []
+            self.removeItemsFromLocalState(ids: ids)
             await self.loadMedia(reset: true)
             await self.refreshUserProfile()
+            await self.loadAlbums()
             self.showToast("Permanently deleted \(ids.count) item\(ids.count == 1 ? "" : "s")")
         }
     }
@@ -1286,6 +1316,12 @@ public final class PiksViewModel {
         guard let y = comps.year, let m = comps.month, let d = comps.day else { return }
         if let resp = try? await container.api.getMemories(month: m, day: d, year: y) {
             memories = resp.years
+            if vault.isUnlocked() {
+                let allMemItems = resp.years.flatMap(\.items)
+                if !allMemItems.isEmpty {
+                    vault.warmDecryptedMetadata(for: allMemItems)
+                }
+            }
         }
     }
 
@@ -1295,6 +1331,9 @@ public final class PiksViewModel {
         defer { placesLoading = false }
         if let fetched = try? await container.api.getPlacesMedia() {
             placesItems = fetched
+            if vault.isUnlocked() {
+                vault.warmDecryptedMetadata(for: fetched)
+            }
         }
     }
 
@@ -1831,6 +1870,27 @@ public final class PiksViewModel {
         }
         if section == .favorites && !updated.isFavorite {
             items.removeAll { $0.id == updated.id }
+        }
+        if var custom = customLightboxItems {
+            if let idx = custom.firstIndex(where: { $0.id == updated.id }) {
+                custom[idx] = updated
+                customLightboxItems = custom
+            }
+        }
+        if let idx = placesItems.firstIndex(where: { $0.id == updated.id }) {
+            placesItems[idx] = updated
+        }
+        memories = memories.map { group in
+            guard group.items.contains(where: { $0.id == updated.id }) else { return group }
+            let nextItems = group.items.map { $0.id == updated.id ? updated : $0 }
+            return MemoryYearGroup(year: group.year, yearsAgo: group.yearsAgo, items: nextItems)
+        }
+        let activeList = customLightboxItems ?? items
+        if activeList.isEmpty {
+            lightboxIndex = nil
+            customLightboxItems = nil
+        } else if let idx = lightboxIndex, idx >= activeList.count {
+            lightboxIndex = activeList.count - 1
         }
     }
 

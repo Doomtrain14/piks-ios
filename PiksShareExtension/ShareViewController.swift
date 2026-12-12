@@ -2,6 +2,7 @@ import UIKit
 import SwiftUI
 import UniformTypeIdentifiers
 import AVFoundation
+import ImageIO
 import PiksCore
 
 @objc(ShareViewController)
@@ -13,8 +14,8 @@ final class ShareViewController: UIViewController {
             onDismiss: { [weak self] in
                 self?.extensionContext?.completeRequest(returningItems: nil)
             },
-            onOpenMainApp: { [weak self] in
-                self?.openMainApp()
+            onOpenMainApp: { [weak self] completion in
+                self?.openMainApp(completion: completion)
             }
         )
         let host = UIHostingController(rootView: rootView)
@@ -25,15 +26,49 @@ final class ShareViewController: UIViewController {
         host.didMove(toParent: self)
     }
 
-    private func openMainApp() {
-        guard let url = URL(string: "\(PiksCoreInfo.urlScheme)://upload-queue") else { return }
-        var responder: UIResponder? = self
-        while let current = responder {
-            if let app = current as? UIApplication {
-                app.open(url, options: [:], completionHandler: nil)
-                break
+    private func openMainApp(completion: @escaping (Bool) -> Void) {
+        guard let url = URL(string: "\(PiksCoreInfo.urlScheme)://upload-queue") else {
+            completion(false)
+            return
+        }
+        var completed = false
+        let finishOnce: (Bool) -> Void = { opened in
+            DispatchQueue.main.async {
+                guard !completed else { return }
+                completed = true
+                completion(opened)
             }
-            responder = current.next
+        }
+
+        // Safety timeout so the Share Extension never hangs if the host blocks app launches
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+            finishOnce(false)
+        }
+
+        let tryResponderOpen: () -> Void = { [weak self] in
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let app = current as? UIApplication {
+                    app.open(url, options: [:]) { opened in
+                        finishOnce(opened)
+                    }
+                    return
+                }
+                responder = current.next
+            }
+            finishOnce(false)
+        }
+
+        if let ctx = extensionContext {
+            ctx.open(url) { opened in
+                if opened {
+                    finishOnce(true)
+                } else {
+                    DispatchQueue.main.async { tryResponderOpen() }
+                }
+            }
+        } else {
+            tryResponderOpen()
         }
     }
 }
@@ -51,7 +86,7 @@ private struct SharedPreviewItem: Identifiable {
 private struct ShareExtensionRootView: View {
     let extensionContext: NSExtensionContext?
     let onDismiss: () -> Void
-    let onOpenMainApp: () -> Void
+    let onOpenMainApp: (@escaping (Bool) -> Void) -> Void
 
     @State private var loading = true
     @State private var items: [SharedPreviewItem] = []
@@ -60,6 +95,7 @@ private struct ShareExtensionRootView: View {
     @State private var saverTarget: StorageSaverTarget = .imagesOnly
     @State private var selectedAlbumId: String = ""
     @State private var queued = false
+    @State private var statusNotice: String? = nil
     @State private var errorMessage: String? = nil
     @State private var stagingSessionDir: URL? = nil
 
@@ -154,7 +190,7 @@ private struct ShareExtensionRootView: View {
                         }
 
                         if queued {
-                            Label("Queued for Piks upload!", systemImage: "checkmark.circle.fill")
+                            Label(statusNotice ?? "Queued for Piks upload!", systemImage: "checkmark.circle.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.green)
                         }
@@ -255,7 +291,7 @@ private struct ShareExtensionRootView: View {
                 } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
                     if let url = await loadFileCopy(provider: provider, typeIdentifier: UTType.image.identifier, stagingDir: stagingDir, fallbackExt: "jpg") {
                         let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
-                        let thumb = UIImage(contentsOfFile: url.path)
+                        let thumb = Self.downsampleImage(at: url, maxPixelSize: 200)
                         loaded.append(SharedPreviewItem(
                             fileURL: url,
                             filename: url.lastPathComponent,
@@ -269,6 +305,24 @@ private struct ShareExtensionRootView: View {
             }
         }
         items = loaded
+    }
+
+    /// Downsamples image files directly via ImageIO without decoding full-resolution bitmaps in the ~120 MB Share Extension.
+    private static func downsampleImage(at url: URL, maxPixelSize: Int) -> UIImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+            return nil
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+            return nil
+        }
+        return UIImage(cgImage: cg)
     }
 
     private func loadFileCopy(
@@ -341,13 +395,22 @@ private struct ShareExtensionRootView: View {
             }
             db.insertTasks(tasks)
             queued = true
+            statusNotice = "Queued for Piks upload!"
             if let staging = stagingSessionDir {
                 try? FileManager.default.removeItem(at: staging)
                 stagingSessionDir = nil
             }
-            onOpenMainApp()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                onDismiss()
+            onOpenMainApp { opened in
+                if opened {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        onDismiss()
+                    }
+                } else {
+                    statusNotice = "Queued! Open Piks to track upload progress."
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+                        onDismiss()
+                    }
+                }
             }
         } catch {
             for moved in movedURLs { try? FileManager.default.removeItem(at: moved) }

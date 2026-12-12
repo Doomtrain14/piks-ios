@@ -132,7 +132,7 @@ private struct PiksRootView: View {
             try? await Task.sleep(nanoseconds: 1_550_000_000)
             minSplashDone = true
         }
-        .sheet(item: $vm.activeSheet) { sheet in
+        .sheet(item: $vm.activeSheet, onDismiss: { vm.flushPendingSheetAfterDismiss() }) { sheet in
             Group {
                 switch sheet {
                 case .upload:

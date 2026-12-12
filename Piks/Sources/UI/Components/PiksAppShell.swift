@@ -407,10 +407,10 @@ public struct PiksAppShell<Content: View>: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            bottomTab(.photos, label: "Photos", icon: "photo.on.rectangle.angled")
-            bottomTab(.favorites, label: "Favorites", icon: "heart")
-            bottomTab(.albums, label: "Albums", icon: "rectangle.stack")
-            bottomTab(.places, label: "Places", icon: "map")
+            bottomTab(.photos, label: "Photos", icon: "photo.on.rectangle", activeIcon: "photo.fill.on.rectangle.fill")
+            bottomTab(.favorites, label: "Favorites", icon: "heart", activeIcon: "heart.fill")
+            bottomTab(.albums, label: "Albums", icon: "rectangle.stack", activeIcon: "rectangle.stack.fill")
+            bottomTab(.places, label: "Places", icon: "map", activeIcon: "map.fill")
         }
         .padding(.top, 8)
         .padding(.bottom, 6)
@@ -418,13 +418,13 @@ public struct PiksAppShell<Content: View>: View {
         .overlay(alignment: .top) { Rectangle().fill(c.border).frame(height: 1) }
     }
 
-    private func bottomTab(_ target: NavSection, label: String, icon: String) -> some View {
+    private func bottomTab(_ target: NavSection, label: String, icon: String, activeIcon: String) -> some View {
         let active = vm.section == target
         return Button {
             vm.navigate(to: target)
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: active ? "\(icon).fill" : icon)
+                Image(systemName: active ? activeIcon : icon)
                     .font(.system(size: 18, weight: active ? .semibold : .regular))
                 Text(label)
                     .font(.piks(11, weight: active ? .semibold : .medium))

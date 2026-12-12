@@ -103,6 +103,22 @@ public enum LocalCleanupPolicy {
     }
 }
 
+// MARK: - Date Range Filter Bounds
+
+public enum DateRangeFilterFormatter {
+    public static func isoStartOfDay(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed.contains("T") ? trimmed : "\(trimmed)T00:00:00.000Z"
+    }
+
+    public static func isoEndOfDay(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return trimmed.contains("T") ? trimmed : "\(trimmed)T23:59:59.999Z"
+    }
+}
+
 // MARK: - Place Clustering
 
 public struct GeotaggedMedia: Equatable, Sendable {

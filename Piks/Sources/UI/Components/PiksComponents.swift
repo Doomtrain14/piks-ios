@@ -522,14 +522,11 @@ public struct PiksMediaThumbView: View {
             ZStack {
                 c.surfaceSubtle
                 if item.isEncrypted && !vaultUnlocked {
-                    VStack(spacing: 4) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(c.muted)
-                        Text("Locked")
-                            .font(.piks(10, weight: .semibold))
-                            .foregroundStyle(c.subtle)
-                    }
+                    c.surfaceRaised
+                    Image(systemName: "lock")
+                        .font(.system(size: 22, weight: .medium))
+                        .foregroundStyle(c.warning)
+                        .accessibilityLabel("Locked encrypted item")
                 } else if let uiImage {
                     Image(uiImage: uiImage)
                         .resizable()
@@ -580,14 +577,11 @@ public struct PiksAlbumCoverView: View {
             ZStack {
                 c.surfaceSubtle
                 if isEncrypted && !vaultUnlocked {
-                    VStack(spacing: 4) {
-                        Image(systemName: "lock.fill")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundStyle(c.muted)
-                        Text("Locked")
-                            .font(.piks(10, weight: .semibold))
-                            .foregroundStyle(c.subtle)
-                    }
+                    c.surfaceRaised
+                    Image(systemName: "lock")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(c.warning)
+                        .accessibilityLabel("Locked encrypted album cover")
                 } else if let uiImage {
                     Image(uiImage: uiImage)
                         .resizable()

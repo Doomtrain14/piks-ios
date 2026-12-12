@@ -38,6 +38,7 @@ public struct PlacesScreen: View {
                 useDarkTiles: useDarkTiles,
                 detailedOsm: detailedOsm,
                 accentColor: UIColor(c.accent),
+                accentKey: vm.settings.accentColorHex,
                 onZoomChanged: { z in zoomLevel = z },
                 onSelectCluster: { cluster in
                     selectedCluster = cluster
@@ -98,9 +99,7 @@ public struct PlacesScreen: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if geotagged.isEmpty {
                 VStack(spacing: 8) {
-                    Image(systemName: "mappin.slash")
-                        .font(.system(size: 32))
-                        .foregroundStyle(c.muted)
+                    PiksIconPlaces(active: false, size: 32, inactiveTint: c.muted)
                     Text("No geotagged photos yet")
                         .font(.piks(14, weight: .bold))
                         .foregroundStyle(c.ink)
@@ -165,6 +164,7 @@ private struct PiksTileMapView: UIViewRepresentable {
     let useDarkTiles: Bool
     let detailedOsm: Bool
     let accentColor: UIColor
+    let accentKey: String
     let onZoomChanged: (Double) -> Void
     let onSelectCluster: (PlaceCluster) -> Void
 
@@ -189,9 +189,14 @@ private struct PiksTileMapView: UIViewRepresentable {
             context.coordinator.lastStyleKey = styleKey
         }
 
-        // Refresh annotations only when cluster IDs change
+        // Refresh annotations when cluster IDs or accent color change
         let newIds = clusters.map(\.id)
-        if context.coordinator.lastClusterIds != newIds {
+        let accentChanged = context.coordinator.lastAccentKey != accentKey
+        if accentChanged {
+            context.coordinator.lastAccentKey = accentKey
+            context.coordinator.pinImageCache.removeAll()
+        }
+        if context.coordinator.lastClusterIds != newIds || accentChanged {
             context.coordinator.lastClusterIds = newIds
             map.removeAnnotations(map.annotations)
             map.addAnnotations(clusters.map(ClusterAnnotation.init))
@@ -232,8 +237,10 @@ private struct PiksTileMapView: UIViewRepresentable {
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: PiksTileMapView
         var lastStyleKey = ""
+        var lastAccentKey = ""
         var lastClusterIds: [String] = []
         var didFitInitialRegion = false
+        var pinImageCache: [String: UIImage] = [:]
 
         init(parent: PiksTileMapView) {
             self.parent = parent
@@ -255,11 +262,11 @@ private struct PiksTileMapView: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
             guard let clusterAnn = annotation as? ClusterAnnotation else { return nil }
             let reuseId = "PiksClusterPin"
-            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseId) as? MKMarkerAnnotationView
-                ?? MKMarkerAnnotationView(annotation: clusterAnn, reuseIdentifier: reuseId)
+            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseId)
+                ?? MKAnnotationView(annotation: clusterAnn, reuseIdentifier: reuseId)
             view.annotation = clusterAnn
-            view.markerTintColor = parent.accentColor
-            view.glyphText = "\(clusterAnn.cluster.count)"
+            view.image = clusterPinImage(count: clusterAnn.cluster.count, accentColor: parent.accentColor)
+            view.centerOffset = .zero
             view.canShowCallout = false
             return view
         }
@@ -269,6 +276,90 @@ private struct PiksTileMapView: UIViewRepresentable {
                 parent.onSelectCluster(ann.cluster)
                 mapView.deselectAnnotation(ann, animated: false)
             }
+        }
+
+        /// Renders a circular canvas cluster pin matching Android's createClusterPinDrawable 1:1:
+        /// soft outer halo, filled accent circle, 2.2pt white border ring, centered white dot (single) or bold count (99+).
+        private func clusterPinImage(count: Int, accentColor: UIColor) -> UIImage {
+            let sizePt: CGFloat
+            if count >= 50 {
+                sizePt = 44
+            } else if count >= 10 {
+                sizePt = 40
+            } else if count > 1 {
+                sizePt = 36
+            } else {
+                sizePt = 28
+            }
+            let label = count > 1 ? (count > 99 ? "99+" : "\(count)") : "dot"
+            let cacheKey = "\(Int(sizePt))_\(label)"
+            if let cached = pinImageCache[cacheKey] {
+                return cached
+            }
+
+            let format = UIGraphicsImageRendererFormat.default()
+            format.opaque = false
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: sizePt, height: sizePt), format: format)
+            let image = renderer.image { ctx in
+                let cg = ctx.cgContext
+                let center = CGPoint(x: sizePt / 2, y: sizePt / 2)
+                let outerR = sizePt / 2 - 2.0
+
+                // Soft outer halo (alpha 0x44 / 255)
+                let haloR = outerR + 1.5
+                cg.setFillColor(accentColor.withAlphaComponent(CGFloat(0x44) / 255.0).cgColor)
+                cg.fillEllipse(in: CGRect(
+                    x: center.x - haloR,
+                    y: center.y - haloR,
+                    width: haloR * 2,
+                    height: haloR * 2
+                ))
+
+                // Crisp accent circle
+                let innerR = outerR - 1.5
+                let innerRect = CGRect(
+                    x: center.x - innerR,
+                    y: center.y - innerR,
+                    width: innerR * 2,
+                    height: innerR * 2
+                )
+                cg.setFillColor(accentColor.cgColor)
+                cg.fillEllipse(in: innerRect)
+
+                // White border ring (2.2pt)
+                cg.setStrokeColor(UIColor.white.cgColor)
+                cg.setLineWidth(2.2)
+                cg.strokeEllipse(in: innerRect)
+
+                if count > 1 {
+                    let fontSize: CGFloat = label.count >= 3 ? 11 : 13
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
+                        .foregroundColor: UIColor.white,
+                    ]
+                    let str = NSString(string: label)
+                    let textSize = str.size(withAttributes: attrs)
+                    let textRect = CGRect(
+                        x: center.x - textSize.width / 2,
+                        y: center.y - textSize.height / 2,
+                        width: textSize.width,
+                        height: textSize.height
+                    )
+                    str.draw(in: textRect, withAttributes: attrs)
+                } else {
+                    // Clean inner white dot for single-photo pin (4pt radius)
+                    let dotR: CGFloat = 4.0
+                    cg.setFillColor(UIColor.white.cgColor)
+                    cg.fillEllipse(in: CGRect(
+                        x: center.x - dotR,
+                        y: center.y - dotR,
+                        width: dotR * 2,
+                        height: dotR * 2
+                    ))
+                }
+            }
+            pinImageCache[cacheKey] = image
+            return image
         }
     }
 }

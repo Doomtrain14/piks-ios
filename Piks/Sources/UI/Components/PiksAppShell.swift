@@ -196,28 +196,25 @@ public struct PiksAppShell<Content: View>: View {
             .clipShape(Capsule())
             .overlay(Capsule().stroke(searchFocused ? c.accent.opacity(0.6) : c.border, lineWidth: 1))
 
-            // Upload button with badge
+            // Upload button with live inline count (matches Android PiksTopBar)
             Button {
                 vm.showUploadSheet = true
             } label: {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 24))
-                        .foregroundStyle(c.accent)
+                HStack(spacing: 4) {
+                    PiksIconUpload(size: 18, color: .white)
                     if vm.pendingUploadCount > 0 {
-                        Text("\(min(99, vm.pendingUploadCount))")
-                            .font(.piks(9.5, weight: .bold))
+                        Text("\(vm.pendingUploadCount)")
+                            .font(.piks(11.5, weight: .bold))
                             .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .background(c.danger)
-                            .clipShape(Capsule())
-                            .offset(x: 5, y: -4)
                     }
                 }
-                .frame(width: 34, height: 34)
+                .padding(.horizontal, vm.pendingUploadCount > 0 ? 10 : 11)
+                .frame(height: 38)
+                .background(c.accent)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Upload")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -411,29 +408,73 @@ public struct PiksAppShell<Content: View>: View {
 
     private var bottomBar: some View {
         HStack(spacing: 0) {
-            bottomTab(.photos, label: "Photos", icon: "photo.on.rectangle", activeIcon: "photo.fill.on.rectangle.fill")
-            bottomTab(.favorites, label: "Favorites", icon: "heart", activeIcon: "heart.fill")
-            bottomTab(.albums, label: "Albums", icon: "rectangle.stack", activeIcon: "rectangle.stack.fill")
-            bottomTab(.places, label: "Places", icon: "map", activeIcon: "map.fill")
+            bottomTab(.photos, label: "Photos")
+            bottomTab(.favorites, label: "Favorites")
+            bottomTab(.albums, label: "Albums")
+            bottomTab(.places, label: "Places")
         }
-        .padding(.top, 8)
+        .padding(.horizontal, 4)
+        .padding(.top, 6)
         .padding(.bottom, 6)
-        .background(c.surface)
+        .background(c.surface.opacity(0.96))
         .overlay(alignment: .top) { Rectangle().fill(c.border).frame(height: 1) }
     }
 
-    private func bottomTab(_ target: NavSection, label: String, icon: String, activeIcon: String) -> some View {
+    private func tabActiveColor(_ target: NavSection) -> Color {
+        switch target {
+        case .favorites: return Color(hex: 0xF43F5E)
+        case .trash: return c.danger
+        default: return c.accent
+        }
+    }
+
+    @ViewBuilder
+    private func navSectionIcon(_ target: NavSection, active: Bool, inactiveTint: Color? = nil) -> some View {
+        switch target {
+        case .photos:
+            PiksIconPhotos(active: active, size: 20, inactiveTint: inactiveTint)
+        case .favorites:
+            PiksIconFavorites(active: active, size: 20, inactiveTint: inactiveTint)
+        case .albums:
+            PiksIconAlbums(active: active, size: 20, inactiveTint: inactiveTint)
+        case .places:
+            PiksIconPlaces(active: active, size: 20, inactiveTint: inactiveTint)
+        case .trash:
+            PiksIconTrash(active: active, size: 20, inactiveTint: inactiveTint)
+        case .settings:
+            PiksIconSettings(active: active, size: 20, inactiveTint: inactiveTint)
+        case .admin:
+            PiksIconAdmin(active: active, size: 20, inactiveTint: inactiveTint)
+        case .backup:
+            Image(systemName: "icloud.and.arrow.up")
+                .font(.system(size: 16, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? c.accent : (inactiveTint ?? c.muted))
+                .frame(width: 20, height: 20)
+        }
+    }
+
+    private func bottomTab(_ target: NavSection, label: String) -> some View {
         let active = vm.section == target
+        let activeTint = tabActiveColor(target)
+        let labelColor = active ? activeTint : c.subtle
         return Button {
             vm.navigate(to: target)
         } label: {
             VStack(spacing: 3) {
-                Image(systemName: active ? activeIcon : icon)
-                    .font(.system(size: 18, weight: active ? .semibold : .regular))
+                navSectionIcon(target, active: active, inactiveTint: c.subtle)
+                    .scaleEffect(active ? 1.08 : 1.0)
+                    .animation(.spring(response: 0.30, dampingFraction: 0.65), value: active)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
+                    .background(active ? activeTint.opacity(0.13) : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .animation(.easeInOut(duration: 0.20), value: active)
                 Text(label)
                     .font(.piks(11, weight: active ? .semibold : .medium))
+                    .foregroundStyle(labelColor)
+                    .animation(.easeInOut(duration: 0.18), value: active)
             }
-            .foregroundStyle(active ? c.accent : c.muted)
+            .padding(.vertical, 2)
             .frame(maxWidth: .infinity)
             .contentShape(Rectangle())
         }
@@ -494,6 +535,16 @@ public struct PiksAppShell<Content: View>: View {
                                         .foregroundStyle(c.muted)
                                 }
                             }
+                            HStack(spacing: 6) {
+                                PiksIconDriveStorage(size: 15)
+                                Text("Storage")
+                                    .font(.piks(11.5, weight: .medium))
+                                    .foregroundStyle(c.muted)
+                                Spacer()
+                                Text(FormatUtils.formatBytes(u.usedBytes))
+                                    .font(.piks(11.5, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                            }
                             if u.quotaBytes > 0 {
                                 let ratio = min(1.0, Double(u.usedBytes) / Double(max(1, u.quotaBytes)))
                                 ProgressView(value: ratio)
@@ -518,9 +569,7 @@ public struct PiksAppShell<Content: View>: View {
                         vm.handleVaultAction()
                     } label: {
                         HStack(spacing: 10) {
-                            Image(systemName: vaultIconName)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(vaultTint)
+                            vaultStatusIcon
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Encryption Vault")
                                     .font(.piks(13, weight: .semibold))
@@ -545,18 +594,18 @@ public struct PiksAppShell<Content: View>: View {
                     Divider().background(c.border)
 
                     // Library section
-                    drawerItem(.photos, label: "Photos", icon: "photo.on.rectangle.angled")
-                    drawerItem(.favorites, label: "Favorites", icon: "heart")
-                    drawerItem(.albums, label: "Albums", icon: "rectangle.stack", badge: vm.albums.count + vm.sharedAlbums.count)
-                    drawerItem(.places, label: "Places", icon: "map")
-                    drawerItem(.trash, label: "Trash", icon: "trash", badge: vm.user?.trashCount ?? 0)
+                    drawerItem(.photos, label: "Photos")
+                    drawerItem(.favorites, label: "Favorites")
+                    drawerItem(.albums, label: "Albums", badge: vm.albums.count + vm.sharedAlbums.count)
+                    drawerItem(.places, label: "Places")
+                    drawerItem(.trash, label: "Trash", badge: vm.user?.trashCount ?? 0)
 
                     Divider().background(c.border)
 
-                    drawerItem(.backup, label: "Auto Backup", icon: "icloud.and.arrow.up", badge: vm.pendingUploadCount)
-                    drawerItem(.settings, label: "Settings", icon: "gearshape")
+                    drawerItem(.backup, label: "Auto Backup", badge: vm.pendingUploadCount)
+                    drawerItem(.settings, label: "Settings")
                     if vm.user?.isAdmin == true {
-                        drawerItem(.admin, label: "Admin Dashboard", icon: "shield.lefthalf.filled")
+                        drawerItem(.admin, label: "Admin Dashboard")
                     }
                 }
                 .padding(16)
@@ -586,15 +635,22 @@ public struct PiksAppShell<Content: View>: View {
         .overlay(alignment: .trailing) { Rectangle().fill(c.borderStrong).frame(width: 1) }
     }
 
-    private func drawerItem(_ target: NavSection, label: String, icon: String, badge: Int = 0) -> some View {
+    private func drawerItem(_ target: NavSection, label: String, badge: Int = 0) -> some View {
         let active = vm.section == target
+        let activeTint = tabActiveColor(target)
+        let activeBg: Color = {
+            switch target {
+            case .favorites: return Color(hex: 0xF43F5E).opacity(c.isDark ? 0.16 : 0.12)
+            case .trash: return c.dangerSoft
+            default: return c.accentSoft
+            }
+        }()
         return Button {
             vm.navigate(to: target)
             closeDrawer()
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .medium))
+                navSectionIcon(target, active: active)
                     .frame(width: 22)
                 Text(label)
                     .font(.piks(14, weight: active ? .semibold : .medium))
@@ -605,27 +661,30 @@ public struct PiksAppShell<Content: View>: View {
                         .foregroundStyle(active ? .white : c.muted)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(active ? c.accent : c.surfaceSubtle)
+                        .background(active ? activeTint : c.surfaceSubtle)
                         .clipShape(Capsule())
                 }
             }
-            .foregroundStyle(active ? c.accent : c.ink)
+            .foregroundStyle(active ? activeTint : c.ink)
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(active ? c.accentSoft : Color.clear)
+            .background(active ? activeBg : Color.clear)
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
-    private var vaultIconName: String {
+    @ViewBuilder
+    private var vaultStatusIcon: some View {
         switch vm.vault.status {
-        case .unlocked: return "lock.open.fill"
-        case .locked: return "lock.fill"
-        case .notSetup: return "shield.slash"
-        case .loading: return "hourglass"
+        case .unlocked:
+            PiksIconVaultShield(active: true, size: 19)
+        case .locked:
+            PiksIconVaultLocked(size: 19)
+        case .notSetup, .loading:
+            PiksIconVaultShield(active: false, size: 19)
         }
     }
 

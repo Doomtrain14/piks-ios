@@ -190,9 +190,16 @@ public struct SettingsScreen: View {
     private var vaultCard: some View {
         PiksCard {
             HStack {
-                Label("Encryption Vault", systemImage: "lock.shield.fill")
-                    .font(.piks(15, weight: .bold))
-                    .foregroundStyle(c.ink)
+                HStack(spacing: 8) {
+                    if vm.vault.status == .locked {
+                        PiksIconVaultLocked(size: 18)
+                    } else {
+                        PiksIconVaultShield(active: vm.vault.isUnlocked(), size: 18)
+                    }
+                    Text("Encryption Vault")
+                        .font(.piks(15, weight: .bold))
+                        .foregroundStyle(c.ink)
+                }
                 Spacer()
                 Text(vaultBadgeText)
                     .font(.piks(11.5, weight: .bold))
@@ -496,9 +503,12 @@ public struct SettingsScreen: View {
     private var cacheCard: some View {
         PiksCard {
             HStack {
-                Text("Media Cache")
-                    .font(.piks(15, weight: .bold))
-                    .foregroundStyle(c.ink)
+                HStack(spacing: 7) {
+                    PiksIconDriveStorage(size: 16)
+                    Text("Media Cache")
+                        .font(.piks(15, weight: .bold))
+                        .foregroundStyle(c.ink)
+                }
                 Spacer()
                 Text("\(FormatUtils.formatBytes(vm.cacheStats.usedBytes)) · \(vm.cacheStats.fileCount) files")
                     .font(.piks(12))

@@ -69,9 +69,7 @@ public struct AlbumsScreen: View {
 
                         if vm.sortedAlbums.isEmpty && vm.sortedSharedAlbums.isEmpty {
                             VStack(spacing: 12) {
-                                Image(systemName: "rectangle.stack")
-                                    .font(.system(size: 42))
-                                    .foregroundStyle(c.subtle)
+                                EmptyStateArtwork(kind: .albums)
                                 Text("No Albums Yet")
                                     .font(.piks(17, weight: .bold))
                                     .foregroundStyle(c.ink)

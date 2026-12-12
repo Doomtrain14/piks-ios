@@ -247,9 +247,17 @@ public struct GalleryScreen: View {
     // MARK: - Media Tile
 
     private func mediaTile(_ item: MediaItem) -> some View {
+        let vaultUnlocked = vm.vault.isUnlocked()
+        let isLocked = item.isEncrypted && !vaultUnlocked
+        let selectionMode = !vm.selectedIds.isEmpty
         let selected = vm.selectedIds.contains(item.id)
+        let showShield = !isLocked && item.isEncrypted && vaultUnlocked
+        let inAlbum = !isLocked && vm.selectedAlbumId == nil && !(item.albumIds?.isEmpty ?? true)
         let aspectRatio: CGFloat = (vm.settings.gridAspect == .portrait) ? 0.75 : 1.0
-        let cornerRadius: CGFloat = vm.settings.roundedGridCorners ? 8 : 0
+        let cornerRadius: CGFloat = (selected || vm.settings.roundedGridCorners) ? 10 : 0
+        let gridColumns = vm.settings.gridDensity.columns
+        let compactDuration = gridColumns >= 4
+        let ultraCompact = gridColumns >= 5
 
         return Color.clear
             .aspectRatio(aspectRatio, contentMode: .fit)
@@ -258,80 +266,139 @@ public struct GalleryScreen: View {
                     PiksMediaThumbView(
                         item: item,
                         prefetcher: vm.container.prefetcher,
-                        vaultUnlocked: vm.vault.isUnlocked(),
+                        vaultUnlocked: vaultUnlocked,
                         shareKeyVersion: vm.vault.shareKeyVersion
                     )
-                    .scaleEffect(selected ? 0.9 : 1.0)
-                    .clipShape(RoundedRectangle(cornerRadius: selected ? 10 : cornerRadius))
 
-                    // Top-left selection check or encrypted badge
-                    VStack {
-                        HStack {
-                            if !vm.selectedIds.isEmpty {
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 20, weight: .bold))
-                                    .foregroundStyle(selected ? c.accent : .white.opacity(0.9))
-                                    .shadow(color: .black.opacity(0.45), radius: 2)
-                                    .padding(6)
-                            } else if item.isEncrypted {
-                                Image(systemName: "lock.fill")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(4)
-                                    .background(.black.opacity(0.55))
-                                    .clipShape(Circle())
-                                    .padding(5)
-                            }
-                            Spacer()
-                            if item.isFavorite {
-                                Image(systemName: "heart.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.white)
-                                    .shadow(color: .black.opacity(0.6), radius: 2)
-                                    .padding(6)
-                            }
-                        }
-                        Spacer()
-                        HStack {
-                            if vm.section == .trash {
-                                let daysLeft = FormatUtils.daysRemainingInTrash(
-                                    deletedAtIso: item.deletedAt,
-                                    retentionDays: vm.user?.trashRetentionDays ?? 30
+                    if !isLocked {
+                        // Subtle bottom scrim + duration pill for videos
+                        if item.isVideo {
+                            VStack(spacing: 0) {
+                                Spacer()
+                                LinearGradient(
+                                    colors: [.clear, .black.opacity(0.6)],
+                                    startPoint: .top,
+                                    endPoint: .bottom
                                 )
-                                Text("\(daysLeft)d left")
-                                    .font(.piks(10, weight: .bold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(daysLeft <= 3 ? c.danger : .black.opacity(0.65))
-                                    .clipShape(Capsule())
+                                .frame(height: compactDuration ? 22 : 28)
+                            }
+                            .allowsHitTesting(false)
+                        }
+
+                        VStack {
+                            // Top row: translucent encrypted shield + album membership (top-left), pink favorite heart (top-right)
+                            HStack(alignment: .top) {
+                                if showShield || inAlbum {
+                                    HStack(spacing: 4) {
+                                        if showShield {
+                                            Image(systemName: "shield")
+                                                .font(.system(size: 11, weight: .semibold))
+                                                .foregroundStyle(.white.opacity(0.72))
+                                                .frame(width: 18, height: 18)
+                                                .background(.black.opacity(0.22))
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        }
+                                        if inAlbum {
+                                            PiksIconAlbumBadge(size: 12, color: .white.opacity(0.72))
+                                                .frame(width: 18, height: 18)
+                                                .background(.black.opacity(0.22))
+                                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        }
+                                    }
                                     .padding(5)
+                                }
+                                Spacer()
+                                if item.isFavorite && !selectionMode {
+                                    Image(systemName: "heart.fill")
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(Color(hex: 0xFF4D6D))
+                                        .shadow(color: .black.opacity(0.35), radius: 2)
+                                        .padding(5)
+                                }
                             }
                             Spacer()
-                            if item.isVideo {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "play.fill").font(.system(size: 8))
-                                    Text(FormatUtils.formatDuration(item.durationSec))
-                                        .font(.piks(10, weight: .bold))
+                            // Bottom row: trash retention countdown (bottom-left) & video duration pill (bottom-right / bottom-center on dense grids)
+                            HStack(alignment: .bottom, spacing: 0) {
+                                if vm.section == .trash {
+                                    let daysLeft = FormatUtils.daysRemainingInTrash(
+                                        deletedAtIso: item.deletedAt,
+                                        retentionDays: vm.user?.trashRetentionDays ?? 30
+                                    )
+                                    Text(daysLeft <= 0 ? "<1d left" : "\(daysLeft)d left")
+                                        .font(.piks(9.5, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(daysLeft <= 3 ? c.danger.opacity(0.88) : .black.opacity(0.6))
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        .padding(.leading, 5)
+                                        .padding(.bottom, 5)
                                 }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(.black.opacity(0.65))
-                                .clipShape(Capsule())
-                                .padding(5)
+                                if !compactDuration || vm.section == .trash {
+                                    Spacer(minLength: 2)
+                                } else {
+                                    Spacer(minLength: 0)
+                                }
+                                if item.isVideo {
+                                    HStack(spacing: compactDuration ? 1.5 : 2) {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: ultraCompact ? 7 : (compactDuration ? 8 : 9)))
+                                        Text(FormatUtils.formatDuration(item.durationSec))
+                                            .font(.piks(ultraCompact ? 8.5 : (compactDuration ? 9 : 10.5), weight: .semibold))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, ultraCompact ? 4 : (compactDuration ? 4.5 : 5))
+                                    .padding(.vertical, compactDuration ? 1.5 : 2)
+                                    .background(.black.opacity(0.58))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    .padding(.horizontal, ultraCompact ? 2 : (compactDuration ? 3 : 5))
+                                    .padding(.bottom, ultraCompact ? 3 : (compactDuration ? 4 : 5))
+                                }
+                                if compactDuration && vm.section != .trash {
+                                    Spacer(minLength: 0)
+                                }
                             }
                         }
+                        .allowsHitTesting(false)
+                    }
+
+                    // Selection indicator (shown in multi-select mode, matching Android)
+                    if selectionMode {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                ZStack {
+                                    Circle()
+                                        .fill(selected ? Color.white : Color.black.opacity(0.35))
+                                        .overlay(
+                                            Circle().stroke(selected ? c.accent : Color.white, lineWidth: 1.5)
+                                        )
+                                    if selected {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.system(size: 22))
+                                            .foregroundStyle(c.accent)
+                                    }
+                                }
+                                .frame(width: 22, height: 22)
+                                .padding(6)
+                            }
+                            Spacer()
+                        }
+                        .allowsHitTesting(false)
                     }
                 }
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
                 .overlay(
-                    RoundedRectangle(cornerRadius: selected ? 10 : cornerRadius)
+                    RoundedRectangle(cornerRadius: cornerRadius)
                         .stroke(selected ? c.accent : Color.clear, lineWidth: 2.5)
                 )
+                .scaleEffect(selected ? 0.92 : 1.0)
+                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: selected)
             }
             .contentShape(Rectangle())
             .onTapGesture {
-                if !vm.selectedIds.isEmpty {
+                if selectionMode {
                     vm.toggleSelection(item.id)
                 } else if let idx = visibleItems.firstIndex(where: { $0.id == item.id }) {
                     vm.customLightboxItems = (visibleItems.count != vm.items.count) ? visibleItems : nil
@@ -802,7 +869,8 @@ public struct GalleryScreen: View {
                     if !isSharedWithMe {
                         dockAction(
                             icon: allSelectedFav ? "heart.fill" : "heart",
-                            label: allSelectedFav ? "Unfav" : "Favorite"
+                            label: allSelectedFav ? "Unfav" : "Favorite",
+                            iconTint: allSelectedFav ? Color(hex: 0xFF4D6D) : nil
                         ) {
                             Task { await vm.bulkFavoriteSelected() }
                         }
@@ -838,15 +906,16 @@ public struct GalleryScreen: View {
         .padding(.bottom, 12)
     }
 
-    private func dockAction(icon: String, label: String, action: @escaping () -> Void) -> some View {
+    private func dockAction(icon: String, label: String, iconTint: Color? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(iconTint ?? c.ink)
                 Text(label)
                     .font(.piks(10.5, weight: .semibold))
+                    .foregroundStyle(c.ink)
             }
-            .foregroundStyle(c.ink)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 4)
         }
@@ -942,9 +1011,7 @@ public struct GalleryScreen: View {
 
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: emptyIcon)
-                .font(.system(size: 44))
-                .foregroundStyle(c.subtle)
+            EmptyStateArtwork(kind: emptyArtKind)
             Text(emptyTitle)
                 .font(.piks(17, weight: .bold))
                 .foregroundStyle(c.ink)
@@ -955,30 +1022,37 @@ public struct GalleryScreen: View {
                 .padding(.horizontal, 32)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 80)
+        .padding(.vertical, 64)
     }
 
-    private var emptyIcon: String {
+    private var hasActiveSearchOrFilters: Bool {
+        vm.activeFilterCount > 0 || !vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var emptyArtKind: EmptyStateKind {
+        if hasActiveSearchOrFilters { return .search }
         switch vm.section {
-        case .favorites: return "heart"
-        case .trash: return "trash"
-        default: return "photo.on.rectangle"
+        case .favorites: return .favorites
+        case .trash: return .trash
+        default: return .photos
         }
     }
 
     private var emptyTitle: String {
+        if hasActiveSearchOrFilters { return "No Matching Items" }
         switch vm.section {
         case .favorites: return "No Favorites Yet"
         case .trash: return "Trash is Empty"
-        default: return vm.searchQuery.isEmpty ? "Your Library is Empty" : "No Matching Results"
+        default: return "No Photos or Videos Yet"
         }
     }
 
     private var emptySubtitle: String {
+        if hasActiveSearchOrFilters { return "Try adjusting or resetting your active filters." }
         switch vm.section {
-        case .favorites: return "Tap the heart icon on any photo or video to pin it here."
-        case .trash: return "Deleted items stay in Trash before permanent removal."
-        default: return vm.searchQuery.isEmpty ? "Tap the Upload button or enable Auto Backup to get started." : "Try another search query or clear your filters."
+        case .favorites: return "Tap the heart on any photo or video to pin it here."
+        case .trash: return "Deleted items appear here before permanent cleanup."
+        default: return "Tap the Upload button or enable Auto Backup to get started."
         }
     }
 }

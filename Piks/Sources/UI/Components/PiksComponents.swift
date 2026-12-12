@@ -106,11 +106,13 @@ public struct PiksPasswordField: View {
     @Environment(\.piksColors) private var c
     let placeholder: String
     @Binding var text: String
+    var onSubmitAction: (() -> Void)? = nil
     @State private var revealed = false
 
-    public init(_ placeholder: String, text: Binding<String>) {
+    public init(_ placeholder: String, text: Binding<String>, onSubmit: (() -> Void)? = nil) {
         self.placeholder = placeholder
         self._text = text
+        self.onSubmitAction = onSubmit
     }
 
     public var body: some View {
@@ -121,12 +123,16 @@ public struct PiksPasswordField: View {
                     .foregroundStyle(c.ink)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { onSubmitAction?() }
             } else {
                 SecureField(placeholder, text: $text)
                     .font(.piks(16, weight: .semibold))
                     .foregroundStyle(c.ink)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { onSubmitAction?() }
             }
             Button {
                 revealed.toggle()
@@ -281,6 +287,7 @@ public struct PiksMediaThumbView: View {
     let item: MediaItem
     let prefetcher: MediaPrefetcher
     let vaultUnlocked: Bool
+    var shareKeyVersion: Int64 = 0
     var maxPixelSize: Int = 360
 
     @State private var uiImage: UIImage?
@@ -314,7 +321,7 @@ public struct PiksMediaThumbView: View {
                 }
             }
         }
-        .task(id: "\(item.id)_\(vaultUnlocked)") {
+        .task(id: "\(item.id)_\(vaultUnlocked)_\(shareKeyVersion)") {
             if let cached = prefetcher.cachedThumbnail(mediaId: item.id) {
                 uiImage = cached
                 loaded = true

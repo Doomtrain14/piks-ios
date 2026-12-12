@@ -109,9 +109,22 @@ public struct LightboxScreen: View {
         }
     }
 
+    private var isTrashView: Bool {
+        vm.section == .trash
+    }
+
+    private func isOwnItem(_ item: MediaItem) -> Bool {
+        guard let uid = vm.user?.id, !item.userId.isEmpty else { return true }
+        return item.userId == uid
+    }
+
+    private var allowDownload: Bool {
+        vm.selectedAlbum?.allowDownload ?? true
+    }
+
     private func topBar(_ item: MediaItem) -> some View {
-        let decName = item.isEncrypted ? vm.vault.getCachedMetadata(mediaId: item.id)?.filename : nil
-        return HStack(spacing: 10) {
+        let own = isOwnItem(item)
+        return HStack(spacing: 8) {
             Button { closeLightbox() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 18, weight: .bold))
@@ -121,24 +134,35 @@ public struct LightboxScreen: View {
             .buttonStyle(.plain)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(decName ?? item.filename ?? (item.isEncrypted ? "Encrypted Media" : "Media"))
-                    .font(.piks(14, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(FormatUtils.formatDateTime(item.takenAt))
-                    .font(.piks(11.5))
-                    .foregroundStyle(.white.opacity(0.75))
+                HStack(spacing: 5) {
+                    if item.isEncrypted {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+                    Text(FormatUtils.formatDateTime(item.takenAt))
+                        .font(.piks(13.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                if mediaItems.count > 1 {
+                    Text("\(currentIndex + 1) of \(mediaItems.count)")
+                        .font(.piks(11))
+                        .foregroundStyle(.white.opacity(0.7))
+                }
             }
 
             Spacer()
 
-            Button { showTagSheet = true } label: {
-                Image(systemName: "tag")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
+            if !isTrashView && own && (!item.isEncrypted || vm.vault.isUnlocked()) {
+                Button { showTagSheet = true } label: {
+                    Image(systemName: "tag")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             Button { showInfoSheet = true } label: {
                 Image(systemName: "info.circle")
@@ -147,6 +171,54 @@ public struct LightboxScreen: View {
                     .frame(width: 34, height: 34)
             }
             .buttonStyle(.plain)
+
+            // Video actions live cleanly in top-right menu so AVPlayer's bottom scrubber stays 100% clear
+            if item.isVideo {
+                Menu {
+                    if isTrashView {
+                        Button("Restore", systemImage: "arrow.uturn.backward") {
+                            Task {
+                                await vm.restoreFromTrash(ids: [item.id])
+                                closeLightbox()
+                            }
+                        }
+                        Button("Delete Forever", systemImage: "trash.fill", role: .destructive) {
+                            vm.requestPermanentDelete(ids: [item.id])
+                        }
+                    } else {
+                        if own {
+                            Button(item.isFavorite ? "Unfavorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
+                                Task { await vm.toggleFavorite(item) }
+                            }
+                            Button("Add to Album", systemImage: "rectangle.stack.badge.plus") {
+                                vm.albumPickerTargetIds = [item.id]
+                            }
+                        }
+                        if allowDownload {
+                            Button("Save to Photos", systemImage: "square.and.arrow.down") {
+                                Task { await vm.downloadSingle(item) }
+                            }
+                            Button("Share", systemImage: "square.and.arrow.up") {
+                                Task { await vm.shareItems([item]) }
+                            }
+                        }
+                        if own {
+                            Divider()
+                            Button("Move to Trash", systemImage: "trash", role: .destructive) {
+                                Task {
+                                    await vm.moveToTrash(ids: [item.id])
+                                    if mediaItems.count <= 1 { closeLightbox() }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                }
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
@@ -211,38 +283,56 @@ public struct LightboxScreen: View {
                 }
             }
 
-            // Action bar
-            HStack(spacing: 0) {
-                lightboxAction(
-                    icon: item.isFavorite ? "heart.fill" : "heart",
-                    label: "Favorite",
-                    tint: item.isFavorite ? c.danger : .white
-                ) {
-                    Task { await vm.toggleFavorite(item) }
-                }
-
-                if !item.isVideo {
-                    lightboxAction(icon: "slider.horizontal.3", label: "Edit") {
-                        vm.editingMedia = item
+            // Action bar (photos only; videos keep controls in top menu so AVPlayer seekbar stays clear)
+            if !item.isVideo {
+                let own = isOwnItem(item)
+                HStack(spacing: 0) {
+                    if isTrashView {
+                        lightboxAction(icon: "arrow.uturn.backward", label: "Restore", tint: c.accent) {
+                            Task {
+                                await vm.restoreFromTrash(ids: [item.id])
+                                closeLightbox()
+                            }
+                        }
+                        lightboxAction(icon: "trash.fill", label: "Delete Forever", tint: c.danger) {
+                            vm.requestPermanentDelete(ids: [item.id])
+                        }
+                    } else {
+                        if own {
+                            lightboxAction(
+                                icon: item.isFavorite ? "heart.fill" : "heart",
+                                label: "Favorite",
+                                tint: item.isFavorite ? c.danger : .white
+                            ) {
+                                Task { await vm.toggleFavorite(item) }
+                            }
+                            lightboxAction(icon: "rectangle.stack.badge.plus", label: "Album") {
+                                vm.albumPickerTargetIds = [item.id]
+                            }
+                            lightboxAction(icon: "slider.horizontal.3", label: "Edit") {
+                                vm.editingMedia = item
+                            }
+                        }
+                        if allowDownload {
+                            lightboxAction(icon: "square.and.arrow.down", label: "Save") {
+                                Task { await vm.downloadSingle(item) }
+                            }
+                            lightboxAction(icon: "square.and.arrow.up", label: "Share") {
+                                Task { await vm.shareItems([item]) }
+                            }
+                        }
+                        if own {
+                            lightboxAction(icon: "trash", label: "Delete", tint: c.danger) {
+                                Task {
+                                    await vm.moveToTrash(ids: [item.id])
+                                    if mediaItems.count <= 1 { closeLightbox() }
+                                }
+                            }
+                        }
                     }
                 }
-
-                lightboxAction(icon: "square.and.arrow.down", label: "Save") {
-                    Task { await vm.downloadSingle(item) }
-                }
-
-                lightboxAction(icon: "square.and.arrow.up", label: "Share") {
-                    Task { await vm.shareItems([item]) }
-                }
-
-                lightboxAction(icon: "trash", label: "Delete", tint: c.danger) {
-                    Task {
-                        await vm.moveToTrash(ids: [item.id])
-                        if mediaItems.count <= 1 { closeLightbox() }
-                    }
-                }
+                .padding(.bottom, 6)
             }
-            .padding(.bottom, 6)
         }
         .padding(.top, 10)
         .background(
@@ -431,6 +521,7 @@ private struct LightboxInfoSheet: View {
     @Bindable var vm: PiksViewModel
 
     @State private var decMeta: EncryptedMediaMetadata?
+    @State private var localUploadMeta: MediaUploadMetaEntity?
     @State private var placeLabel: String?
 
     var body: some View {
@@ -444,10 +535,12 @@ private struct LightboxInfoSheet: View {
                         infoRow("Resolution", "\(w) × \(h)")
                     }
                     infoRow("Size", FormatUtils.formatBytes(decMeta?.originalSize ?? item.sizeBytes))
-                    let quality = decMeta?.uploadQuality ?? item.uploadQuality
+                    let quality = decMeta?.uploadQuality ?? localUploadMeta?.uploadQuality ?? item.uploadQuality
                     infoRow("Upload Quality", quality == "storage_saver" ? "Storage Saver" : "Original")
                     if let saved = decMeta?.savedBytes, saved > 0 {
                         infoRow("Space Saved", FormatUtils.formatBytes(saved))
+                    } else if let lum = localUploadMeta, lum.originalSizeBytes > lum.uploadedSizeBytes {
+                        infoRow("Space Saved", FormatUtils.formatBytes(lum.originalSizeBytes - lum.uploadedSizeBytes))
                     }
                     infoRow("Taken", FormatUtils.formatDateTime(item.takenAt))
                     infoRow("Encryption", item.isEncrypted ? "PIKS1 AES-256-GCM (Zero-Knowledge)" : "Standard")
@@ -467,6 +560,19 @@ private struct LightboxInfoSheet: View {
                             infoRow("Coordinates", String(format: "%.5f, %.5f", lat, lng))
                             if let place = placeLabel ?? item.placeName {
                                 infoRow("Place", place)
+                            }
+                        }
+                    }
+                }
+
+                if let aids = item.albumIds, !aids.isEmpty {
+                    let matched = (vm.albums + vm.sharedAlbums).filter { aids.contains($0.id) }
+                    if !matched.isEmpty {
+                        Section("Albums") {
+                            ForEach(matched) { alb in
+                                Label(alb.name, systemImage: "rectangle.stack")
+                                    .font(.piks(13.5, weight: .medium))
+                                    .foregroundStyle(c.ink)
                             }
                         }
                     }
@@ -495,6 +601,7 @@ private struct LightboxInfoSheet: View {
                 }
             }
             .task {
+                localUploadMeta = vm.container.database.getUploadMeta(serverMediaId: item.id)
                 if item.isEncrypted {
                     decMeta = await vm.vault.getDecryptedMetadata(for: item)
                 }

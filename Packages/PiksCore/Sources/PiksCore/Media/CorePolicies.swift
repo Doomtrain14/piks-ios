@@ -324,6 +324,44 @@ public struct PhotoEditParams: Equatable, Sendable {
 // MARK: - Format Utils
 
 public enum FormatUtils {
+    private static let formatterLock = NSLock()
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let ymdFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+    private static let sameYearDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEEE, MMM d"
+        return f
+    }()
+    private static let fullDayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEEE, MMM d, yyyy"
+        return f
+    }()
+    private static let dateTimeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM d, yyyy · h:mm a"
+        return f
+    }()
+    private static let monthYearFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMM yyyy"
+        return f
+    }()
+
     public static func formatBytes(_ bytes: Int64) -> String {
         if bytes <= 0 { return "0 B" }
         let units = ["B", "KB", "MB", "GB", "TB"]
@@ -350,21 +388,24 @@ public enum FormatUtils {
 
     public static func parseIsoDate(_ iso: String?) -> Date? {
         guard let iso, !iso.isEmpty else { return nil }
-        let f1 = ISO8601DateFormatter()
-        f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = f1.date(from: iso) { return d }
-        let f2 = ISO8601DateFormatter()
-        f2.formatOptions = [.withInternetDateTime]
-        if let d = f2.date(from: iso) { return d }
-        let f3 = DateFormatter()
-        f3.locale = Locale(identifier: "en_US_POSIX")
-        f3.dateFormat = "yyyy-MM-dd"
-        return f3.date(from: String(iso.prefix(10)))
+        return formatterLock.withLock {
+            if let d = isoFractional.date(from: iso) { return d }
+            if let d = isoPlain.date(from: iso) { return d }
+            return ymdFormatter.date(from: String(iso.prefix(10)))
+        }
     }
 
     public static func dayKey(fromIso iso: String, calendar: Calendar = .current) -> Date {
         let d = parseIsoDate(iso) ?? Date()
         return calendar.startOfDay(for: d)
+    }
+
+    public static func formatDayKeyString(_ date: Date) -> String {
+        formatterLock.withLock { ymdFormatter.string(from: date) }
+    }
+
+    public static func formatMonthYear(_ date: Date) -> String {
+        formatterLock.withLock { monthYearFormatter.string(from: date) }
     }
 
     public static func formatDayHeader(_ date: Date, calendar: Calendar = .current) -> String {
@@ -374,17 +415,15 @@ public enum FormatUtils {
         if let yesterday = calendar.date(byAdding: .day, value: -1, to: today), day == yesterday {
             return "Yesterday"
         }
-        let fmt = DateFormatter()
         let sameYear = calendar.component(.year, from: day) == calendar.component(.year, from: today)
-        fmt.dateFormat = sameYear ? "EEEE, MMM d" : "EEEE, MMM d, yyyy"
-        return fmt.string(from: day)
+        return formatterLock.withLock {
+            sameYear ? sameYearDayFormatter.string(from: day) : fullDayFormatter.string(from: day)
+        }
     }
 
     public static func formatDateTime(_ iso: String) -> String {
         guard let date = parseIsoDate(iso) else { return iso }
-        let fmt = DateFormatter()
-        fmt.dateFormat = "MMM d, yyyy · h:mm a"
-        return fmt.string(from: date)
+        return formatterLock.withLock { dateTimeFormatter.string(from: date) }
     }
 
     public static func initials(_ name: String) -> String {

@@ -23,8 +23,9 @@ public struct SettingsScreen: View {
     @State private var confirmPin = ""
     @State private var pinError: String? = nil
 
-    // In-app diagnostics
+    // In-app diagnostics & sign out
     @State private var showDiagnostics = false
+    @State private var showSignOutConfirm = false
 
     public var body: some View {
         ScrollView {
@@ -35,6 +36,7 @@ public struct SettingsScreen: View {
 
                 profileCard
                 vaultCard
+                backupShortcutCard
                 appearanceAndGridCard
                 appLockCard
                 cacheCard
@@ -51,6 +53,44 @@ public struct SettingsScreen: View {
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
         .sheet(isPresented: $showPinSetup) { pinSetupSheet }
         .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
+        .alert("Sign Out?", isPresented: $showSignOutConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign Out", role: .destructive) {
+                Task { await vm.logout() }
+            }
+        } message: {
+            Text("Signing out locks your Vault and clears cached encrypted thumbnails from this iPhone.")
+        }
+    }
+
+    private var backupShortcutCard: some View {
+        PiksCard {
+            Button {
+                vm.navigate(to: .backup)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "icloud.and.arrow.up.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(c.accent)
+                        .frame(width: 34, height: 34)
+                        .background(c.accentSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Auto Backup & Free Up Space")
+                            .font(.piks(14.5, weight: .bold))
+                            .foregroundStyle(c.ink)
+                        Text(vm.settings.backupSettings.autoBackupEnabled
+                             ? "Enabled · \(vm.backedUpCount) backed up · \(vm.settings.backupSettings.uploadQuality == .storageSaver ? "Storage Saver" : "Original")"
+                             : "Off · Configure automatic Photo Library backup")
+                            .font(.piks(12))
+                            .foregroundStyle(c.muted)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.subtle)
+                }
+            }
+            .buttonStyle(.plain)
+        }
     }
 
     // MARK: - Profile & Avatar
@@ -185,15 +225,7 @@ public struct SettingsScreen: View {
                 if vm.container.appLockManager.canUseBiometrics() {
                     Toggle("1-tap \(vm.container.appLockManager.biometryDisplayName()) Vault unlock", isOn: Binding(
                         get: { vm.vault.biometricVaultEnabled },
-                        set: { on in
-                            if on {
-                                if !vm.vault.enableBiometricVaultUnlock() {
-                                    vm.showToast("Unlock Vault first")
-                                }
-                            } else {
-                                vm.vault.disableBiometricVaultUnlock()
-                            }
-                        }
+                        set: { on in vm.requestEnableBiometricVaultUnlock(on) }
                     ))
                     .font(.piks(13.5))
                     .tint(c.accent)
@@ -262,6 +294,21 @@ public struct SettingsScreen: View {
                 .background(c.accent)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .buttonStyle(.plain)
+
+                if vm.settings.accentColorHex.caseInsensitiveCompare(SettingsStore.defaultAccentColorHex) != .orderedSame {
+                    Button {
+                        vm.resetAccentColor()
+                        customHexInput = SettingsStore.defaultAccentColorHex
+                    } label: {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                            .frame(width: 42, height: 42)
+                            .background(c.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
             }
 
             Divider().background(c.border)
@@ -384,9 +431,14 @@ public struct SettingsScreen: View {
             .tint(c.accent)
 
             if lockCfg.enabled {
-                PiksSecondaryButton(title: "Change PIN", icon: "number.square") {
-                    newPin = ""; confirmPin = ""; pinError = nil
-                    showPinSetup = true
+                HStack(spacing: 8) {
+                    PiksSecondaryButton(title: "Change PIN", icon: "number.square") {
+                        newPin = ""; confirmPin = ""; pinError = nil
+                        showPinSetup = true
+                    }
+                    PiksSecondaryButton(title: "Lock Now", icon: "lock.fill") {
+                        vm.lockAppNow()
+                    }
                 }
 
                 if vm.container.appLockManager.canUseBiometrics() {
@@ -401,18 +453,7 @@ public struct SettingsScreen: View {
                 if vm.vault.status != .notSetup {
                     Toggle("Also unlock Vault on App Lock unlock", isOn: Binding(
                         get: { lockCfg.linkVaultUnlock },
-                        set: { v in
-                            if v {
-                                if vm.vault.enableAppLockVaultLink() {
-                                    vm.settings.updateAppLockSettings { $0.linkVaultUnlock = true }
-                                } else {
-                                    vm.showToast("Unlock Vault first")
-                                }
-                            } else {
-                                vm.vault.disableAppLockVaultLink()
-                                vm.settings.updateAppLockSettings { $0.linkVaultUnlock = false }
-                            }
-                        }
+                        set: { v in vm.requestLinkVaultToAppLock(v) }
                     ))
                     .font(.piks(13.5))
                     .tint(c.accent)
@@ -493,6 +534,9 @@ public struct SettingsScreen: View {
             }
             PiksSecondaryButton(title: "In-App Diagnostics", icon: "stethoscope") {
                 showDiagnostics = true
+            }
+            PiksSecondaryButton(title: "Sign Out", icon: "rectangle.portrait.and.arrow.right", danger: true) {
+                showSignOutConfirm = true
             }
         }
     }

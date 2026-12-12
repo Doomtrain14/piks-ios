@@ -82,9 +82,13 @@ public final class AppContainer: @unchecked Sendable {
         }
 
         let cacheRef = self.mediaCache
-        self.vaultManager = VaultManager(api: api, keychain: keychain) {
-            cacheRef.clearVault()
-        }
+        let diagRef = self.diagnostics
+        self.vaultManager = VaultManager(
+            api: api,
+            keychain: keychain,
+            onClearVaultDiskCache: { cacheRef.clearVault() },
+            onLog: { msg in diagRef.log("Vault", msg) }
+        )
         self.appLockManager = AppLockManager(keychain: keychain)
         self.prefetcher = MediaPrefetcher(api: api, vault: vaultManager, cache: mediaCache)
         self.downloader = MediaDownloader(api: api, vault: vaultManager)

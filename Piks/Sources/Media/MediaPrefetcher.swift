@@ -20,6 +20,8 @@ public final class MediaPrefetcher: @unchecked Sendable {
     private let inflightLock = NSLock()
     private var inflightThumbs: [String: Task<UIImage?, Never>] = [:]
     private var inflightFull: [String: Task<UIImage?, Never>] = [:]
+    private let decodeQueue = DispatchQueue(label: "com.piks.ios.media.decode", qos: .userInitiated, attributes: .concurrent)
+    private let thumbConcurrency = AsyncSemaphore(value: 6)
 
     public init(api: PiksApiClient, vault: VaultManager, cache: PiksMediaCache) {
         self.api = api
@@ -60,35 +62,46 @@ public final class MediaPrefetcher: @unchecked Sendable {
             defer {
                 self.inflightLock.withLock { _ = self.inflightThumbs.removeValue(forKey: item.id) }
             }
+            await self.thumbConcurrency.wait()
+            defer { Task { await self.thumbConcurrency.signal() } }
+
             let key = PiksMediaCache.photoThumbKey(item.id)
-            if let diskBytes = self.cache.get(key: key, vault: item.isEncrypted),
-               let img = Self.decodeImage(from: diskBytes, maxPixelSize: maxPixelSize) {
-                self.thumbRamCache.setObject(img, forKey: item.id as NSString)
-                return img
-            }
-            if item.isEncrypted, let ramThumb = self.vault.getCachedDecryptedThumb(mediaId: item.id),
-               let img = Self.decodeImage(from: ramThumb, maxPixelSize: maxPixelSize) {
-                self.thumbRamCache.setObject(img, forKey: item.id as NSString)
-                return img
+            if let diskImg: UIImage = await self.runOnDecodeQueue({
+                if let diskBytes = self.cache.get(key: key, vault: item.isEncrypted) {
+                    return Self.decodeImage(from: diskBytes, maxPixelSize: maxPixelSize)
+                }
+                if item.isEncrypted, let ramThumb = self.vault.getCachedDecryptedThumb(mediaId: item.id) {
+                    return Self.decodeImage(from: ramThumb, maxPixelSize: maxPixelSize)
+                }
+                return nil
+            }) {
+                self.thumbRamCache.setObject(diskImg, forKey: item.id as NSString)
+                return diskImg
             }
 
             let url = item.hasThumb ? self.api.mediaThumbUrl(mediaId: item.id) : self.api.mediaBlobUrl(mediaId: item.id)
             do {
                 let rawBytes = try await self.api.fetchBytes(url: url)
                 guard !rawBytes.isEmpty else { return nil }
-                let plainBytes: Data
-                if item.isEncrypted {
-                    guard var fek = self.vault.unwrapItemFileKey(item) else { return nil }
-                    defer { fek.zeroOut() }
-                    plainBytes = try PiksCryptoEngine.decryptBufferPiks1(ciphertext: rawBytes, fileKey: fek)
-                    self.vault.putCachedDecryptedThumb(mediaId: item.id, bytes: plainBytes)
-                } else {
-                    plainBytes = rawBytes
+                let decoded: UIImage? = await self.runOnDecodeQueue {
+                    let plainBytes: Data
+                    if item.isEncrypted {
+                        guard var fek = self.vault.unwrapItemFileKey(item) else { return nil }
+                        defer { fek.zeroOut() }
+                        guard let dec = try? PiksCryptoEngine.decryptBufferPiks1(ciphertext: rawBytes, fileKey: fek) else {
+                            return nil
+                        }
+                        plainBytes = dec
+                        self.vault.putCachedDecryptedThumb(mediaId: item.id, bytes: plainBytes)
+                    } else {
+                        plainBytes = rawBytes
+                    }
+                    self.cache.putAsync(key: key, bytes: plainBytes, vault: item.isEncrypted)
+                    return Self.decodeImage(from: plainBytes, maxPixelSize: maxPixelSize)
                 }
-                self.cache.putAsync(key: key, bytes: plainBytes, vault: item.isEncrypted)
-                if let img = Self.decodeImage(from: plainBytes, maxPixelSize: maxPixelSize) {
-                    self.thumbRamCache.setObject(img, forKey: item.id as NSString)
-                    return img
+                if let decoded {
+                    self.thumbRamCache.setObject(decoded, forKey: item.id as NSString)
+                    return decoded
                 }
             } catch {
                 return nil
@@ -115,10 +128,12 @@ public final class MediaPrefetcher: @unchecked Sendable {
                 self.inflightLock.withLock { _ = self.inflightFull.removeValue(forKey: item.id) }
             }
             let key = PiksMediaCache.photoFullKey(item.id)
-            if let diskBytes = self.cache.get(key: key, vault: item.isEncrypted),
-               let img = Self.decodeImage(from: diskBytes, maxPixelSize: maxPixelSize) {
-                self.fullRamCache.setObject(img, forKey: item.id as NSString)
-                return img
+            if let diskImg: UIImage = await self.runOnDecodeQueue({
+                guard let diskBytes = self.cache.get(key: key, vault: item.isEncrypted) else { return nil }
+                return Self.decodeImage(from: diskBytes, maxPixelSize: maxPixelSize)
+            }) {
+                self.fullRamCache.setObject(diskImg, forKey: item.id as NSString)
+                return diskImg
             }
 
             do {
@@ -128,18 +143,24 @@ public final class MediaPrefetcher: @unchecked Sendable {
                     expectedTotalBytes: item.encryptedSizeBytes ?? item.sizeBytes,
                     onProgress: { _, _ in }
                 )
-                let plainBytes: Data
-                if item.isEncrypted {
-                    guard var fek = self.vault.unwrapItemFileKey(item) else { return nil }
-                    defer { fek.zeroOut() }
-                    plainBytes = try PiksCryptoEngine.decryptBufferPiks1(ciphertext: rawBytes, fileKey: fek)
-                } else {
-                    plainBytes = rawBytes
+                let decoded: UIImage? = await self.runOnDecodeQueue {
+                    let plainBytes: Data
+                    if item.isEncrypted {
+                        guard var fek = self.vault.unwrapItemFileKey(item) else { return nil }
+                        defer { fek.zeroOut() }
+                        guard let dec = try? PiksCryptoEngine.decryptBufferPiks1(ciphertext: rawBytes, fileKey: fek) else {
+                            return nil
+                        }
+                        plainBytes = dec
+                    } else {
+                        plainBytes = rawBytes
+                    }
+                    self.cache.putAsync(key: key, bytes: plainBytes, vault: item.isEncrypted)
+                    return Self.decodeImage(from: plainBytes, maxPixelSize: maxPixelSize)
                 }
-                self.cache.putAsync(key: key, bytes: plainBytes, vault: item.isEncrypted)
-                if let img = Self.decodeImage(from: plainBytes, maxPixelSize: maxPixelSize) {
-                    self.fullRamCache.setObject(img, forKey: item.id as NSString)
-                    return img
+                if let decoded {
+                    self.fullRamCache.setObject(decoded, forKey: item.id as NSString)
+                    return decoded
                 }
             } catch {
                 return nil
@@ -200,6 +221,14 @@ public final class MediaPrefetcher: @unchecked Sendable {
         }
     }
 
+    private func runOnDecodeQueue<T>(_ work: @escaping @Sendable () -> T) async -> T {
+        await withCheckedContinuation { cont in
+            decodeQueue.async {
+                cont.resume(returning: work())
+            }
+        }
+    }
+
     public static func decodeImage(from data: Data, maxPixelSize: Int) -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else {
             return UIImage(data: data)
@@ -214,5 +243,33 @@ public final class MediaPrefetcher: @unchecked Sendable {
             return UIImage(cgImage: cg)
         }
         return UIImage(data: data)
+    }
+}
+
+private actor AsyncSemaphore {
+    private var value: Int
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(value: Int) {
+        self.value = value
+    }
+
+    func wait() async {
+        if value > 0 {
+            value -= 1
+            return
+        }
+        await withCheckedContinuation { cont in
+            waiters.append(cont)
+        }
+    }
+
+    func signal() {
+        if !waiters.isEmpty {
+            let next = waiters.removeFirst()
+            next.resume()
+        } else {
+            value += 1
+        }
     }
 }

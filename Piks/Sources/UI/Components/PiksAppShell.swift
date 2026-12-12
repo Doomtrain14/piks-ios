@@ -106,19 +106,29 @@ public struct PiksAppShell<Content: View>: View {
                     .presentationCompactAdaptation(.popover)
             }
 
-            // Search bar
+            // Spacious pill search bar matching Android PiksTopBar
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 14))
-                    .foregroundStyle(c.muted)
-                TextField("Search photos, tags, places...", text: Binding(
+                    .foregroundStyle(searchFocused ? c.accent : c.subtle)
+                TextField("Search Piks…", text: Binding(
                     get: { vm.searchQuery },
-                    set: { vm.setSearchQuery($0) }
+                    set: {
+                        vm.setSearchQuery($0)
+                        if vm.section == .settings || vm.section == .admin || vm.section == .backup {
+                            vm.navigate(to: .photos)
+                        }
+                    }
                 ))
                 .font(.piks(13.5))
                 .foregroundStyle(c.ink)
                 .focused($searchFieldFocused)
                 .submitLabel(.search)
+                .onSubmit {
+                    let trimmed = vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.count >= 2 { vm.settings.recordRecentSearch(trimmed) }
+                    searchFieldFocused = false
+                }
                 .onChange(of: searchFieldFocused) { _, focused in
                     searchFocused = focused
                 }
@@ -133,11 +143,11 @@ public struct PiksAppShell<Content: View>: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 38)
-            .background(c.surfaceSubtle)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(c.surfaceSubtle.opacity(0.9))
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(searchFocused ? c.accent.opacity(0.6) : c.border, lineWidth: 1))
 
             // Upload button with badge
             Button {

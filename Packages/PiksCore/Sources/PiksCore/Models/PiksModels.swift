@@ -142,6 +142,16 @@ public struct VaultKdfParams: Codable, Equatable, Sendable {
         self.memoryKiB = memoryKiB
         self.parallelism = parallelism
     }
+
+    enum CodingKeys: String, CodingKey { case algorithm, timeCost, memoryKiB, parallelism }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        algorithm = try c.decodeIfPresent(String.self, forKey: .algorithm) ?? "argon2id"
+        timeCost = try c.decodeIfPresent(Int.self, forKey: .timeCost) ?? 3
+        memoryKiB = try c.decodeIfPresent(Int.self, forKey: .memoryKiB) ?? 32768
+        parallelism = try c.decodeIfPresent(Int.self, forKey: .parallelism) ?? 1
+    }
 }
 
 public struct VaultKeyBundle: Codable, Equatable, Sendable {

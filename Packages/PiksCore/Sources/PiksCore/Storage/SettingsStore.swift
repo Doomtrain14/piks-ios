@@ -203,6 +203,7 @@ public final class SettingsStore: @unchecked Sendable {
     public var recentTags: [String]
     public var recentSearches: [String]
     public var albumSortMode: AlbumSortMode
+    public var cachedAlbumChoices: [(id: String, name: String)] = []
 
     public init(suiteName: String? = PiksCoreInfo.appGroupIdentifier) {
         if let suiteName, let suite = UserDefaults(suiteName: suiteName) {
@@ -242,6 +243,7 @@ public final class SettingsStore: @unchecked Sendable {
         self.recentTags = Self.splitLines(defaults.string(forKey: Keys.recentTags))
         self.recentSearches = Array(Self.splitLines(defaults.string(forKey: Keys.recentSearches)).prefix(6))
         self.albumSortMode = AlbumSortMode.fromKey(defaults.string(forKey: Keys.albumSort))
+        self.cachedAlbumChoices = Self.decodeCachedAlbums(defaults.string(forKey: Keys.cachedAlbums))
     }
 
     public func setServerUrl(_ raw: String) {
@@ -382,6 +384,22 @@ public final class SettingsStore: @unchecked Sendable {
         defaults.set(mode.rawValue, forKey: Keys.albumSort)
     }
 
+    public func saveCachedAlbumChoices(_ albums: [AlbumSummary]) {
+        let pairs = albums.map { ($0.id, $0.name) }
+        cachedAlbumChoices = pairs
+        let encoded = pairs.map { "\($0.0)\t\($0.1)" }.joined(separator: "\n")
+        defaults.set(encoded, forKey: Keys.cachedAlbums)
+    }
+
+    private static func decodeCachedAlbums(_ raw: String?) -> [(id: String, name: String)] {
+        guard let raw, !raw.isEmpty else { return [] }
+        return raw.components(separatedBy: "\n").compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 1)
+            guard parts.count == 2 else { return nil }
+            return (String(parts[0]), String(parts[1]))
+        }
+    }
+
     public static func normalizeAccentHex(_ input: String) -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let withHash = trimmed.hasPrefix("#") ? trimmed : "#\(trimmed)"
@@ -446,5 +464,6 @@ public final class SettingsStore: @unchecked Sendable {
         static let recentTags = "recent_tags"
         static let recentSearches = "recent_searches"
         static let albumSort = "album_sort"
+        static let cachedAlbums = "cached_album_choices"
     }
 }

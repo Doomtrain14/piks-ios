@@ -21,6 +21,8 @@ public final class VaultManager: @unchecked Sendable {
     private let api: PiksApiClient
     private let keychain: KeychainHelper
     private let onClearVaultDiskCache: () -> Void
+    private let onLog: @Sendable (String) -> Void
+    private let cryptoQueue = DispatchQueue(label: "com.piks.ios.vault.crypto", qos: .userInitiated, attributes: .concurrent)
 
     public private(set) var status: VaultStatus = .loading
     public private(set) var bundle: VaultKeyBundle? = nil
@@ -45,11 +47,13 @@ public final class VaultManager: @unchecked Sendable {
     public init(
         api: PiksApiClient,
         keychain: KeychainHelper,
-        onClearVaultDiskCache: @escaping () -> Void = {}
+        onClearVaultDiskCache: @escaping () -> Void = {},
+        onLog: @escaping @Sendable (String) -> Void = { _ in }
     ) {
         self.api = api
         self.keychain = keychain
         self.onClearVaultDiskCache = onClearVaultDiskCache
+        self.onLog = onLog
         self.backgroundKeyPersisted = keychain.contains(key: Self.keyBackgroundMk)
         self.biometricVaultEnabled = keychain.contains(key: Self.keyBiometricVaultMk)
         self.decryptedThumbCache.countLimit = 120
@@ -118,39 +122,49 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     public func setupVault(passphrase: String) async throws -> String {
-        let created = try await Task.detached(priority: .userInitiated) {
+        let t0 = Date()
+        let created = try await runCryptoOffCooperativePool {
             try PiksCryptoEngine.createVaultBundle(passphrase: passphrase)
-        }.value
+        }
+        onLog("Derived new Vault bundle in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
         let savedBundle = try await api.setupVault(payload: created.setupPayload)
         setRamKeys(created.masterKey)
-        await ensureShareKeypairLoaded(mk: created.masterKey, currentBundle: savedBundle)
+        tryUnwrapLocalShareKeypair(mk: created.masterKey, currentBundle: savedBundle)
         await MainActor.run {
             self.bundle = savedBundle
             self.status = .unlocked
         }
         scheduleAutoLock()
+        scheduleShareKeypairBackfillIfNeeded(mk: created.masterKey, currentBundle: savedBundle)
         return created.recoveryKeyText
     }
 
     public func unlockWithPassphrase(_ passphrase: String) async throws {
+        let t0 = Date()
         var currentBundle = await MainActor.run { self.bundle }
         if currentBundle == nil {
+            onLog("Fetching Vault key bundle from server...")
             currentBundle = try await api.getVaultKeyBundle()
             await MainActor.run { self.bundle = currentBundle }
         }
         guard let currentBundle else {
             throw NSError(domain: "VaultManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vault has not been initialized yet"])
         }
-        let mk = try await Task.detached(priority: .userInitiated) {
+        let kp = currentBundle.kdfParams
+        onLog("Unwrapping MK via \(kp.algorithm) (m=\(kp.memoryKiB)KiB, t=\(kp.timeCost), p=\(kp.parallelism))")
+        let mk = try await runCryptoOffCooperativePool {
             try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: currentBundle, passphrase: passphrase)
-        }.value
+        }
+        onLog("Unwrapped MK in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
         setRamKeys(mk)
-        await ensureShareKeypairLoaded(mk: mk, currentBundle: currentBundle)
+        tryUnwrapLocalShareKeypair(mk: mk, currentBundle: currentBundle)
         await MainActor.run { self.status = .unlocked }
         scheduleAutoLock()
+        scheduleShareKeypairBackfillIfNeeded(mk: mk, currentBundle: currentBundle)
     }
 
     public func unlockWithRecoveryKey(_ recoveryKeyText: String) async throws {
+        let t0 = Date()
         var currentBundle = await MainActor.run { self.bundle }
         if currentBundle == nil {
             currentBundle = try await api.getVaultKeyBundle()
@@ -159,24 +173,38 @@ public final class VaultManager: @unchecked Sendable {
         guard let currentBundle else {
             throw NSError(domain: "VaultManager", code: 1, userInfo: [NSLocalizedDescriptionKey: "Vault has not been initialized yet"])
         }
-        let mk = try await Task.detached(priority: .userInitiated) {
+        let mk = try await runCryptoOffCooperativePool {
             try PiksCryptoEngine.unwrapMasterKeyWithRecovery(bundle: currentBundle, recoveryKeyText: recoveryKeyText)
-        }.value
+        }
+        onLog("Unwrapped MK via recovery key in \(Int(Date().timeIntervalSince(t0) * 1000))ms")
         setRamKeys(mk)
-        await ensureShareKeypairLoaded(mk: mk, currentBundle: currentBundle)
+        tryUnwrapLocalShareKeypair(mk: mk, currentBundle: currentBundle)
         await MainActor.run { self.status = .unlocked }
         scheduleAutoLock()
+        scheduleShareKeypairBackfillIfNeeded(mk: mk, currentBundle: currentBundle)
     }
 
     public func rotatePassphrase(newPassphrase: String) async throws {
         guard let mk = getMasterKeyCopy() else {
             throw NSError(domain: "VaultManager", code: 2, userInfo: [NSLocalizedDescriptionKey: "Unlock vault before rotating passphrase"])
         }
-        let payload = try await Task.detached(priority: .userInitiated) {
+        let payload = try await runCryptoOffCooperativePool {
             try PiksCryptoEngine.rewrapMasterKeyForNewPassphrase(masterKey: mk, newPassphrase: newPassphrase)
-        }.value
+        }
         let updated = try await api.rotateVaultPassphrase(payload: payload)
         await MainActor.run { self.bundle = updated }
+    }
+
+    private func runCryptoOffCooperativePool<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { cont in
+            cryptoQueue.async {
+                do {
+                    cont.resume(returning: try work())
+                } catch {
+                    cont.resume(throwing: error)
+                }
+            }
+        }
     }
 
     @discardableResult
@@ -374,7 +402,8 @@ public final class VaultManager: @unchecked Sendable {
         return nil
     }
 
-    private func ensureShareKeypairLoaded(mk: Data, currentBundle: VaultKeyBundle) async {
+    @discardableResult
+    private func tryUnwrapLocalShareKeypair(mk: Data, currentBundle: VaultKeyBundle) -> Bool {
         if let pubB64 = currentBundle.sharePublicKeyB64, !pubB64.isEmpty,
            let privB64 = currentBundle.wrappedSharePrivateKeyB64, !privB64.isEmpty,
            let ivB64 = currentBundle.sharePrivateKeyIvB64, !ivB64.isEmpty,
@@ -384,9 +413,26 @@ public final class VaultManager: @unchecked Sendable {
                wrappedSharePrivateKeyB64: privB64,
                sharePrivateKeyIvB64: ivB64
            ) {
-            lock.lock()
-            shareKeypair = PiksCryptoEngine.ShareKeypair(publicKey: pub, privateKey: priv)
-            lock.unlock()
+            lock.withLock {
+                shareKeypair = PiksCryptoEngine.ShareKeypair(publicKey: pub, privateKey: priv)
+            }
+            return true
+        }
+        return false
+    }
+
+    private func scheduleShareKeypairBackfillIfNeeded(mk: Data, currentBundle: VaultKeyBundle) {
+        let alreadyLoaded = lock.withLock { shareKeypair != nil }
+        guard !alreadyLoaded else { return }
+        let mkCopy = Data(mk)
+        Task.detached(priority: .utility) { [weak self] in
+            guard let self else { return }
+            await self.ensureShareKeypairLoaded(mk: mkCopy, currentBundle: currentBundle)
+        }
+    }
+
+    private func ensureShareKeypairLoaded(mk: Data, currentBundle: VaultKeyBundle) async {
+        if tryUnwrapLocalShareKeypair(mk: mk, currentBundle: currentBundle) {
             return
         }
 
@@ -400,23 +446,10 @@ public final class VaultManager: @unchecked Sendable {
                 sharePrivateKeyIvB64: privIv
             )
             await MainActor.run { self.bundle = saved }
-            if let pubB64 = saved.sharePublicKeyB64, !pubB64.isEmpty,
-               let privB64 = saved.wrappedSharePrivateKeyB64, !privB64.isEmpty,
-               let ivB64 = saved.sharePrivateKeyIvB64, !ivB64.isEmpty,
-               let pub = try? PiksCryptoEngine.fromBase64(pubB64),
-               let priv = try? PiksCryptoEngine.unwrapSharePrivateKey(
-                   masterKey: mk,
-                   wrappedSharePrivateKeyB64: privB64,
-                   sharePrivateKeyIvB64: ivB64
-               ) {
-                kp.privateKey.zeroOut()
-                lock.lock()
-                shareKeypair = PiksCryptoEngine.ShareKeypair(publicKey: pub, privateKey: priv)
-                lock.unlock()
+            if !tryUnwrapLocalShareKeypair(mk: mk, currentBundle: saved) {
+                lock.withLock { shareKeypair = kp }
             } else {
-                lock.lock()
-                shareKeypair = kp
-                lock.unlock()
+                kp.privateKey.zeroOut()
             }
         } catch {
             // Best-effort backfill
@@ -477,11 +510,42 @@ public final class VaultManager: @unchecked Sendable {
         return metadataCache[mediaId]
     }
 
-    public func putCachedMetadata(mediaId: String, meta: EncryptedMediaMetadata) {
-        lock.lock()
-        metadataCache[mediaId] = meta
-        lock.unlock()
-        Task { @MainActor in self.metaVersion += 1 }
+    public func putCachedMetadata(mediaId: String, meta: EncryptedMediaMetadata, notify: Bool = true) {
+        lock.withLock {
+            metadataCache[mediaId] = meta
+        }
+        if notify {
+            Task { @MainActor in self.metaVersion += 1 }
+        }
+    }
+
+    /// Batch-decrypts metadata on a background GCD queue and triggers at most ONE MainActor version bump.
+    public func warmDecryptedMetadata(for items: [MediaItem]) {
+        let encrypted = items.filter { $0.isEncrypted && $0.encryptedMetadataB64 != nil && $0.metadataIvB64 != nil }
+        guard !encrypted.isEmpty else { return }
+        cryptoQueue.async { [weak self] in
+            guard let self else { return }
+            var decryptedCount = 0
+            for item in encrypted {
+                if self.getCachedMetadata(mediaId: item.id) != nil { continue }
+                guard let encMeta = item.encryptedMetadataB64, let metaIv = item.metadataIvB64 else { continue }
+                guard var fek = self.unwrapItemFileKey(item) else { continue }
+                defer { fek.zeroOut() }
+                if let meta = try? PiksCryptoEngine.decryptMetadata(
+                    fileKey: fek,
+                    encryptedMetadataB64: encMeta,
+                    metadataIvB64: metaIv
+                ) {
+                    self.putCachedMetadata(mediaId: item.id, meta: meta, notify: false)
+                    decryptedCount += 1
+                }
+            }
+            if decryptedCount > 0 {
+                Task { @MainActor [weak self] in
+                    self?.metaVersion += 1
+                }
+            }
+        }
     }
 
     public func getDecryptedMetadata(for item: MediaItem) async -> EncryptedMediaMetadata? {

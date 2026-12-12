@@ -99,4 +99,20 @@ final class StorageSaverAndPlacesTests: XCTestCase {
         XCTAssertEqual(SettingsStore.normalizeAccentHex("448aff"), "#448AFF")
         XCTAssertNil(SettingsStore.normalizeAccentHex("#ZZZZZZ"))
     }
+
+    func testVaultKdfParamsDefaultsAndConcurrentDateFormatting() throws {
+        let minimalJson = Data(#"{}"#.utf8)
+        let decoded = try JSONDecoder().decode(VaultKdfParams.self, from: minimalJson)
+        XCTAssertEqual(decoded.algorithm, "argon2id")
+        XCTAssertEqual(decoded.timeCost, 3)
+        XCTAssertEqual(decoded.memoryKiB, 32768)
+        XCTAssertEqual(decoded.parallelism, 1)
+
+        DispatchQueue.concurrentPerform(iterations: 64) { i in
+            let iso = i % 2 == 0 ? "2025-07-04T15:30:00.123Z" : "2025-07-04T15:30:00Z"
+            let day = FormatUtils.dayKey(fromIso: iso)
+            XCTAssertEqual(FormatUtils.formatDayKeyString(day).count, 10)
+            XCTAssertFalse(FormatUtils.formatDayHeader(day).isEmpty)
+        }
+    }
 }

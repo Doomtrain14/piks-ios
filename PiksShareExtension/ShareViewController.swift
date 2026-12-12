@@ -58,6 +58,7 @@ private struct ShareExtensionRootView: View {
     @State private var encrypt = false
     @State private var uploadQuality: UploadQuality = .storageSaver
     @State private var saverTarget: StorageSaverTarget = .imagesOnly
+    @State private var selectedAlbumId: String = ""
     @State private var queued = false
     @State private var errorMessage: String? = nil
 
@@ -129,6 +130,19 @@ private struct ShareExtensionRootView: View {
 
                             Toggle("Encrypt with Vault (PIKS1)", isOn: $encrypt)
                                 .font(.subheadline)
+
+                            if !settings.cachedAlbumChoices.isEmpty {
+                                HStack {
+                                    Text("Target Album").font(.subheadline).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Picker("Target Album", selection: $selectedAlbumId) {
+                                        Text("None (Library only)").tag("")
+                                        ForEach(settings.cachedAlbumChoices, id: \.id) { alb in
+                                            Text(alb.name).tag(alb.id)
+                                        }
+                                    }
+                                }
+                            }
                         }
                         .padding(12)
                         .background(Color(.secondarySystemBackground))
@@ -279,6 +293,7 @@ private struct ShareExtensionRootView: View {
                     fileSize: item.fileSize,
                     encrypt: encrypt,
                     compress: tempCfg.shouldCompress(mediaType: item.mediaType),
+                    albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId,
                     origin: UploadOrigin.share,
                     isLocalCacheCopy: true
                 )

@@ -84,7 +84,16 @@ public struct AuthScreen: View {
                             PiksTextField("Display name (optional)", text: $displayName, autocapitalization: .words, leadingIcon: "person.text.rectangle")
                         }
 
-                        PiksPasswordField("Password", text: $password)
+                        PiksPasswordField("Password", text: $password) {
+                            guard !username.trimmingCharacters(in: .whitespaces).isEmpty && !password.isEmpty && !vm.authSubmitting else { return }
+                            Task {
+                                if effectiveRegisterMode {
+                                    await vm.register(username: username, displayName: displayName, password: password)
+                                } else {
+                                    await vm.login(username: username, password: password)
+                                }
+                            }
+                        }
 
                         if let err = vm.authError {
                             Text(err)

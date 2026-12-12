@@ -16,21 +16,23 @@ public struct GalleryScreen: View {
 
     @State private var showBulkTagSheet = false
     @State private var showAlbumCoverPicker = false
+    @State private var showFilterSheet = false
+    @State private var showLeaveSharedConfirm = false
+    @State private var showEmptyTrashConfirm = false
     @State private var pinchScale: CGFloat = 1.0
     @State private var scrubbingMonth: String? = nil
+
+    private var visibleItems: [MediaItem] {
+        vm.displayedItems
+    }
 
     private var dayGroups: [DayGroup] {
         var order: [String] = []
         var grouped: [String: (Date, [MediaItem])] = [:]
-        let keyFmt = DateFormatter()
-        keyFmt.locale = Locale(identifier: "en_US_POSIX")
-        keyFmt.dateFormat = "yyyy-MM-dd"
-        let monthFmt = DateFormatter()
-        monthFmt.dateFormat = "MMM yyyy"
 
-        for item in vm.items {
+        for item in visibleItems {
             let day = FormatUtils.dayKey(fromIso: item.takenAt)
-            let key = keyFmt.string(from: day)
+            let key = FormatUtils.formatDayKeyString(day)
             if grouped[key] == nil {
                 order.append(key)
                 grouped[key] = (day, [])
@@ -43,7 +45,7 @@ public struct GalleryScreen: View {
                 id: k,
                 date: date,
                 title: FormatUtils.formatDayHeader(date),
-                monthLabel: monthFmt.string(from: date),
+                monthLabel: FormatUtils.formatMonthYear(date),
                 items: list
             )
         }
@@ -72,8 +74,13 @@ public struct GalleryScreen: View {
                             }
 
                             // On This Day Memories Carousel (Photos home only)
-                            if vm.section == .photos && vm.selectedAlbumId == nil && !vm.memories.isEmpty && vm.searchQuery.isEmpty {
+                            if vm.section == .photos && vm.selectedAlbumId == nil && vm.activeFilterCount == 0 && !vm.memories.isEmpty && vm.searchQuery.isEmpty {
                                 memoriesCarousel
+                            }
+
+                            // Matching Albums row when searching by album name
+                            if !vm.matchingAlbums.isEmpty {
+                                matchingAlbumsRow
                             }
 
                             // Trash Summary & Live Empty Trash Progress Header
@@ -81,9 +88,12 @@ public struct GalleryScreen: View {
                                 trashSummaryHeader
                             }
 
-                            if vm.loadingMedia && vm.items.isEmpty {
+                            // Single-row utility bar (count, Reset, Filter sheet trigger, 1-tap Grid Density cycle)
+                            utilityBar
+
+                            if vm.loadingMedia && visibleItems.isEmpty {
                                 skeletonGrid
-                            } else if vm.items.isEmpty {
+                            } else if visibleItems.isEmpty {
                                 emptyState
                             } else {
                                 ForEach(dayGroups) { group in
@@ -167,6 +177,27 @@ public struct GalleryScreen: View {
                 albumCoverPickerSheet(album: album)
             }
         }
+        .sheet(isPresented: $showFilterSheet) {
+            GalleryFilterSheet(vm: vm)
+        }
+        .alert("Empty Trash?", isPresented: $showEmptyTrashConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Empty Trash", role: .destructive) {
+                vm.requestEmptyTrash()
+            }
+        } message: {
+            Text("Permanently delete all items in Trash? You'll be asked to confirm with your account password.")
+        }
+        .alert("Leave Shared Album?", isPresented: $showLeaveSharedConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Leave", role: .destructive) {
+                if let album = vm.selectedAlbum {
+                    Task { await vm.leaveSharedAlbum(id: album.id) }
+                }
+            }
+        } message: {
+            Text("You will lose access to \"\(vm.selectedAlbum?.name ?? "this album")\" unless the owner shares it with you again.")
+        }
     }
 
     // MARK: - Sticky Day Header with One-Tap Select Day Checkbox & Count Pill
@@ -217,7 +248,8 @@ public struct GalleryScreen: View {
                     PiksMediaThumbView(
                         item: item,
                         prefetcher: vm.container.prefetcher,
-                        vaultUnlocked: vm.vault.isUnlocked()
+                        vaultUnlocked: vm.vault.isUnlocked(),
+                        shareKeyVersion: vm.vault.shareKeyVersion
                     )
                     .scaleEffect(selected ? 0.9 : 1.0)
                     .clipShape(RoundedRectangle(cornerRadius: selected ? 10 : cornerRadius))
@@ -291,8 +323,8 @@ public struct GalleryScreen: View {
             .onTapGesture {
                 if !vm.selectedIds.isEmpty {
                     vm.toggleSelection(item.id)
-                } else if let idx = vm.items.firstIndex(where: { $0.id == item.id }) {
-                    vm.customLightboxItems = nil
+                } else if let idx = visibleItems.firstIndex(where: { $0.id == item.id }) {
+                    vm.customLightboxItems = (visibleItems.count != vm.items.count) ? visibleItems : nil
                     vm.lightboxIndex = idx
                 }
             }
@@ -380,7 +412,7 @@ public struct GalleryScreen: View {
                 Spacer()
                 if count > 0 && vm.emptyTrashJob?.isRunning != true {
                     Button {
-                        vm.requestEmptyTrash()
+                        showEmptyTrashConfirm = true
                     } label: {
                         Text("Empty")
                             .font(.piks(12.5, weight: .bold))
@@ -433,11 +465,22 @@ public struct GalleryScreen: View {
             }
             .buttonStyle(.plain)
 
-            VStack(alignment: .leading, spacing: 1) {
-                Text(album.name)
-                    .font(.piks(16, weight: .bold))
-                    .foregroundStyle(c.ink)
-                    .lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(album.name)
+                        .font(.piks(16, weight: .bold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                    if album.isSharedWithMe {
+                        Text(album.canUpload ? "Can upload" : "View only")
+                            .font(.piks(10, weight: .bold))
+                            .foregroundStyle(c.accentInk)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(c.accentSoft)
+                            .clipShape(Capsule())
+                    }
+                }
                 HStack(spacing: 6) {
                     Text("\(album.itemCount) item\(album.itemCount == 1 ? "" : "s")")
                         .font(.piks(12))
@@ -446,6 +489,7 @@ public struct GalleryScreen: View {
                         Text("· Shared by \(owner)")
                             .font(.piks(12))
                             .foregroundStyle(c.accent)
+                            .lineLimit(1)
                     }
                 }
             }
@@ -456,12 +500,15 @@ public struct GalleryScreen: View {
                 Button {
                     vm.shareAlbumTarget = album
                 } label: {
-                    Image(systemName: "person.2.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(c.accent)
-                        .frame(width: 34, height: 34)
-                        .background(c.accentSoft)
-                        .clipShape(Circle())
+                    HStack(spacing: 4) {
+                        Image(systemName: "person.2.fill").font(.system(size: 12, weight: .semibold))
+                        Text(album.isShared ? "Shared" : "Share").font(.piks(12, weight: .semibold))
+                    }
+                    .foregroundStyle(album.isShared ? c.accentInk : c.ink)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(album.isShared ? c.accentSoft : c.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
 
@@ -487,8 +534,24 @@ public struct GalleryScreen: View {
                         .clipShape(Circle())
                 }
             } else {
+                if album.canUpload {
+                    Button {
+                        vm.showUploadSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "icloud.and.arrow.up").font(.system(size: 12, weight: .semibold))
+                            Text("Upload").font(.piks(12, weight: .semibold))
+                        }
+                        .foregroundStyle(c.accentInk)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(c.accentSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button("Leave") {
-                    Task { await vm.leaveSharedAlbum(id: album.id) }
+                    showLeaveSharedConfirm = true
                 }
                 .font(.piks(12.5, weight: .semibold))
                 .foregroundStyle(c.danger)
@@ -500,19 +563,117 @@ public struct GalleryScreen: View {
         .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
     }
 
+    private var matchingAlbumsRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Matching Albums")
+                .font(.piks(11.5, weight: .semibold))
+                .foregroundStyle(c.subtle)
+                .padding(.horizontal, 12)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(vm.matchingAlbums) { alb in
+                        Button {
+                            vm.openAlbum(alb)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "rectangle.stack.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(c.accent)
+                                Text(alb.name)
+                                    .font(.piks(12.5, weight: .semibold))
+                                    .foregroundStyle(c.accentInk)
+                                Text("\(alb.itemCount)")
+                                    .font(.piks(11, weight: .medium))
+                                    .foregroundStyle(c.accentInk.opacity(0.75))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(c.accentSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private var utilityBar: some View {
+        let shownCount = vm.searchQuery.isEmpty ? max(vm.totalCount, visibleItems.count) : visibleItems.count
+        return HStack(spacing: 10) {
+            Text("\(shownCount) \(shownCount == 1 ? "item" : "items")")
+                .font(.piks(12, weight: .medium))
+                .foregroundStyle(c.subtle)
+            if vm.activeFilterCount > 0 {
+                Button("Reset") {
+                    vm.resetFilters()
+                }
+                .font(.piks(12, weight: .semibold))
+                .foregroundStyle(c.accent)
+            }
+            Spacer()
+
+            Button {
+                showFilterSheet = true
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(vm.activeFilterCount > 0 ? "Filters (\(vm.activeFilterCount))" : "Filter")
+                        .font(.piks(12, weight: .semibold))
+                }
+                .foregroundStyle(vm.activeFilterCount > 0 ? c.accentInk : c.muted)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(vm.activeFilterCount > 0 ? c.accentSoft : c.surfaceSubtle)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                let order: [GridDensity] = [.large, .comfortable, .compact, .condensed]
+                let idx = order.firstIndex(of: vm.settings.gridDensity) ?? 1
+                let next = order[(idx + 1) % order.count]
+                vm.settings.setGridDensity(next)
+                Task { await vm.syncProfilePreferences() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "square.grid.3x3")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("\(vm.settings.gridDensity.columns)")
+                        .font(.piks(11.5, weight: .bold))
+                }
+                .foregroundStyle(c.muted)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(c.surfaceSubtle)
+                .clipShape(Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+    }
+
     private var activeFiltersBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 if vm.typeFilter != "all" {
                     removableFilterPill(label: vm.typeFilter == "video" ? "Videos" : "Photos") {
-                        vm.typeFilter = "all"
-                        Task { await vm.loadMedia(reset: true) }
+                        vm.setTypeFilter("all")
                     }
                 }
                 if vm.encFilter != "all" {
                     removableFilterPill(label: vm.encFilter == "true" ? "Encrypted" : "Standard") {
-                        vm.encFilter = "all"
-                        Task { await vm.loadMedia(reset: true) }
+                        vm.setEncFilter("all")
+                    }
+                }
+                if !vm.dateFrom.isEmpty || !vm.dateTo.isEmpty {
+                    removableFilterPill(label: "Date: \(vm.dateFrom.isEmpty ? "…" : vm.dateFrom) → \(vm.dateTo.isEmpty ? "…" : vm.dateTo)") {
+                        vm.setDateRange(from: "", to: "")
                     }
                 }
                 if !vm.searchQuery.isEmpty {
@@ -522,7 +683,7 @@ public struct GalleryScreen: View {
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
         }
     }
 
@@ -786,5 +947,104 @@ public struct GalleryScreen: View {
         case .trash: return "Deleted items stay in Trash before permanent removal."
         default: return vm.searchQuery.isEmpty ? "Tap the Upload button or enable Auto Backup to get started." : "Try another search query or clear your filters."
         }
+    }
+}
+
+private struct GalleryFilterSheet: View {
+    @Environment(\.piksColors) private var c
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var vm: PiksViewModel
+
+    @State private var useDateRange = false
+    @State private var fromDate = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
+    @State private var toDate = Date()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    PiksCard {
+                        Text("Media Type")
+                            .font(.piks(14, weight: .bold))
+                            .foregroundStyle(c.ink)
+                        Picker("Type", selection: Binding(
+                            get: { vm.typeFilter },
+                            set: { vm.setTypeFilter($0) }
+                        )) {
+                            Text("All").tag("all")
+                            Text("Photos").tag("photo")
+                            Text("Videos").tag("video")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    PiksCard {
+                        Text("Encryption")
+                            .font(.piks(14, weight: .bold))
+                            .foregroundStyle(c.ink)
+                        Picker("Privacy", selection: Binding(
+                            get: { vm.encFilter },
+                            set: { vm.setEncFilter($0) }
+                        )) {
+                            Text("All").tag("all")
+                            Text("Encrypted").tag("true")
+                            Text("Standard").tag("false")
+                        }
+                        .pickerStyle(.segmented)
+                    }
+
+                    PiksCard {
+                        Toggle("Filter by Date Range", isOn: $useDateRange)
+                            .font(.piks(14, weight: .bold))
+                            .tint(c.accent)
+                            .onChange(of: useDateRange) { _, on in
+                                if !on {
+                                    vm.setDateRange(from: "", to: "")
+                                } else {
+                                    applyDates()
+                                }
+                            }
+                        if useDateRange {
+                            DatePicker("From", selection: $fromDate, displayedComponents: .date)
+                                .font(.piks(13.5))
+                                .onChange(of: fromDate) { _, _ in applyDates() }
+                            DatePicker("To", selection: $toDate, displayedComponents: .date)
+                                .font(.piks(13.5))
+                                .onChange(of: toDate) { _, _ in applyDates() }
+                        }
+                    }
+
+                    if vm.activeFilterCount > 0 {
+                        PiksSecondaryButton(title: "Reset All Filters", icon: "arrow.counterclockwise") {
+                            useDateRange = false
+                            vm.resetFilters()
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(c.canvas)
+            .navigationTitle("Filter Library")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .onAppear {
+                if !vm.dateFrom.isEmpty || !vm.dateTo.isEmpty {
+                    useDateRange = true
+                    if let d1 = FormatUtils.parseIsoDate(vm.dateFrom) { fromDate = d1 }
+                    if let d2 = FormatUtils.parseIsoDate(vm.dateTo) { toDate = d2 }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func applyDates() {
+        let f = FormatUtils.formatDayKeyString(fromDate)
+        let t = FormatUtils.formatDayKeyString(toDate)
+        vm.setDateRange(from: f, to: t)
     }
 }

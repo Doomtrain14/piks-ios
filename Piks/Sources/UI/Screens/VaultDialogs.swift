@@ -15,6 +15,7 @@ public struct VaultSetupSheet: View {
     @State private var errorMessage: String? = nil
     @State private var recoveryKey: String? = nil
     @State private var copied = false
+    @State private var savedConfirmed = false
 
     public var body: some View {
         NavigationStack {
@@ -25,13 +26,13 @@ public struct VaultSetupSheet: View {
                             HStack(spacing: 8) {
                                 Image(systemName: "checkmark.shield.fill")
                                     .foregroundStyle(c.success)
-                                Text("Vault Initialized!")
+                                Text("Save Your Recovery Key")
                                     .font(.piks(16, weight: .bold))
                                     .foregroundStyle(c.ink)
                             }
-                            Text("Save this Recovery Key somewhere safe (e.g. a password manager). Piks never sees your passphrase — without it or this Recovery Key, encrypted media cannot be recovered.")
+                            Text("Store this one-time Recovery Key in a password manager or offline safe. If you forget your passphrase, this is the ONLY way to recover your encrypted photos.")
                                 .font(.piks(13))
-                                .foregroundStyle(c.muted)
+                                .foregroundStyle(c.warning)
 
                             Text(rec)
                                 .font(.system(.callout, design: .monospaced).weight(.semibold))
@@ -47,7 +48,12 @@ public struct VaultSetupSheet: View {
                                 copied = true
                             }
 
-                            PiksPrimaryButton(title: "I've Saved My Recovery Key", icon: "checkmark.circle") {
+                            Toggle("I have safely stored my Recovery Key.", isOn: $savedConfirmed)
+                                .font(.piks(13, weight: .medium))
+                                .tint(c.accent)
+
+                            PiksPrimaryButton(title: "Done", icon: "checkmark.circle", disabled: !savedConfirmed) {
+                                vm.showVaultSetup = false
                                 vm.onVaultUnlocked()
                                 dismiss()
                             }
@@ -62,14 +68,18 @@ public struct VaultSetupSheet: View {
                                 .foregroundStyle(c.muted)
 
                             PiksPasswordField("Vault passphrase", text: $passphrase)
-                            PiksPasswordField("Confirm passphrase", text: $confirmPassphrase)
+                            PiksPasswordField("Confirm passphrase", text: $confirmPassphrase) {
+                                if passphrase.count >= 8 && passphrase == confirmPassphrase && !submitting {
+                                    Task { await createVault() }
+                                }
+                            }
 
                             if let err = errorMessage {
                                 Text(err).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.danger)
                             }
 
                             PiksPrimaryButton(
-                                title: submitting ? "Deriving Keys..." : "Create Vault",
+                                title: submitting ? "Creating Vault…" : "Create Vault",
                                 icon: "lock.shield",
                                 loading: submitting,
                                 disabled: passphrase.count < 8 || passphrase != confirmPassphrase
@@ -84,10 +94,11 @@ public struct VaultSetupSheet: View {
             .background(c.canvas)
             .navigationTitle("Set Up Vault")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(submitting || recoveryKey != nil)
             .toolbar {
                 if recoveryKey == nil {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") { dismiss() }
+                        Button("Cancel") { dismiss() }.disabled(submitting)
                     }
                 }
             }
@@ -116,6 +127,7 @@ public struct VaultUnlockSheet: View {
     @State private var useRecoveryKey = false
     @State private var passphrase = ""
     @State private var recoveryKey = ""
+    @State private var enableBiometricsAfter = false
     @State private var submitting = false
     @State private var errorMessage: String? = nil
 
@@ -123,37 +135,15 @@ public struct VaultUnlockSheet: View {
         vm.vault.biometricVaultEnabled && vm.container.appLockManager.canUseBiometrics()
     }
 
+    private var canEnrollBio: Bool {
+        !vm.vault.biometricVaultEnabled && vm.container.appLockManager.canUseBiometrics()
+    }
+
     public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     PiksCard {
-                        Text(useRecoveryKey ? "Unlock with Recovery Key" : "Unlock Encryption Vault")
-                            .font(.piks(16, weight: .bold))
-                            .foregroundStyle(c.ink)
-                        Text("Your Master Key stays in memory only and auto-locks automatically.")
-                            .font(.piks(13))
-                            .foregroundStyle(c.muted)
-
-                        if useRecoveryKey {
-                            PiksTextField("XXXX-XXXX-XXXX-...", text: $recoveryKey, leadingIcon: "key")
-                        } else {
-                            PiksPasswordField("Vault passphrase", text: $passphrase)
-                        }
-
-                        if let err = errorMessage {
-                            Text(err).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.danger)
-                        }
-
-                        PiksPrimaryButton(
-                            title: submitting ? "Unlocking..." : "Unlock Vault",
-                            icon: "lock.open.fill",
-                            loading: submitting,
-                            disabled: useRecoveryKey ? recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty : passphrase.isEmpty
-                        ) {
-                            Task { await performUnlock() }
-                        }
-
                         if canBioUnlock {
                             PiksSecondaryButton(
                                 title: "Unlock with \(vm.container.appLockManager.biometryDisplayName())",
@@ -163,17 +153,53 @@ public struct VaultUnlockSheet: View {
                             }
                         }
 
-                        Button {
-                            useRecoveryKey.toggle()
-                            errorMessage = nil
-                        } label: {
-                            Text(useRecoveryKey ? "Use Vault passphrase instead" : "Forgot passphrase? Use Recovery Key")
-                                .font(.piks(12.5, weight: .semibold))
-                                .foregroundStyle(c.accent)
-                                .frame(maxWidth: .infinity)
-                                .padding(.top, 4)
+                        Picker("Mode", selection: $useRecoveryKey) {
+                            Text("Passphrase").tag(false)
+                            Text("Recovery Key").tag(true)
                         }
-                        .buttonStyle(.plain)
+                        .pickerStyle(.segmented)
+                        .disabled(submitting)
+
+                        Text("Your Master Key stays in memory only and auto-locks automatically.")
+                            .font(.piks(12.5))
+                            .foregroundStyle(c.muted)
+
+                        if useRecoveryKey {
+                            PiksTextField("XXXX-XXXX-XXXX-...", text: $recoveryKey, leadingIcon: "key")
+                                .onSubmit {
+                                    if !recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty && !submitting {
+                                        Task { await performUnlock() }
+                                    }
+                                }
+                        } else {
+                            PiksPasswordField("Vault passphrase", text: $passphrase) {
+                                if !passphrase.isEmpty && !submitting {
+                                    Task { await performUnlock() }
+                                }
+                            }
+                            if canEnrollBio {
+                                Toggle(
+                                    "Enable \(vm.container.appLockManager.biometryDisplayName()) unlock next time",
+                                    isOn: $enableBiometricsAfter
+                                )
+                                .font(.piks(13))
+                                .tint(c.accent)
+                                .disabled(submitting)
+                            }
+                        }
+
+                        if let err = errorMessage {
+                            Text(err).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.danger)
+                        }
+
+                        PiksPrimaryButton(
+                            title: submitting ? "Deriving Key…" : "Unlock Vault",
+                            icon: "lock.open.fill",
+                            loading: submitting,
+                            disabled: useRecoveryKey ? recoveryKey.trimmingCharacters(in: .whitespaces).isEmpty : passphrase.isEmpty
+                        ) {
+                            Task { await performUnlock() }
+                        }
                     }
                 }
                 .padding(16)
@@ -181,40 +207,49 @@ public struct VaultUnlockSheet: View {
             .background(c.canvas)
             .navigationTitle("Unlock Vault")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(submitting)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button("Cancel") { dismiss() }.disabled(submitting)
                 }
             }
         }
     }
 
     private func performUnlock() async {
+        guard !submitting else { return }
         submitting = true
         errorMessage = nil
-        defer { submitting = false }
         do {
             if useRecoveryKey {
                 try await vm.vault.unlockWithRecoveryKey(recoveryKey)
             } else {
                 try await vm.vault.unlockWithPassphrase(passphrase)
             }
-            vm.onVaultUnlocked()
-            vm.showToast("Vault unlocked")
+            let enrollBio = !useRecoveryKey && enableBiometricsAfter
+            submitting = false
+            // Close sheet first so SwiftUI dismisses cleanly without animation contention
+            vm.showVaultUnlock = false
             dismiss()
+            vm.onVaultUnlocked(enableBiometrics: enrollBio)
+            vm.showToast("Vault unlocked")
         } catch {
+            submitting = false
             errorMessage = error.localizedDescription
         }
     }
 
     private func unlockWithBiometrics() async {
+        guard !submitting else { return }
         let authed = await vm.container.appLockManager.authenticateBiometrics(reason: "Unlock Piks Vault")
         guard authed else { return }
         let ok = await vm.vault.unlockFromBiometricVault()
         if ok {
+            vm.container.appLockManager.playUnlockChime()
+            vm.showVaultUnlock = false
+            dismiss()
             vm.onVaultUnlocked()
             vm.showToast("Vault unlocked")
-            dismiss()
         } else {
             errorMessage = "Biometric Vault key unavailable. Enter passphrase."
         }

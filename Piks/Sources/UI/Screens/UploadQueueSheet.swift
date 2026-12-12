@@ -312,7 +312,11 @@ public struct UploadQueueSheet: View {
         var urls: [URL] = []
         for (i, item) in items.enumerated() {
             let isVideo = item.supportedContentTypes.contains { $0.conforms(to: .movie) || $0.conforms(to: .video) }
-            if let data = try? await item.loadTransferable(type: Data.self) {
+            if isVideo, let picked = try? await item.loadTransferable(type: PickedVideoFile.self) {
+                urls.append(picked.url)
+            } else if let picked = try? await item.loadTransferable(type: PickedImageFile.self) {
+                urls.append(picked.url)
+            } else if let data = try? await item.loadTransferable(type: Data.self) {
                 let ext = isVideo ? "mp4" : "jpg"
                 let dest = stagingDir.appendingPathComponent("pick_\(Int(Date().timeIntervalSince1970))_\(i).\(ext)")
                 if (try? data.write(to: dest)) != nil {
@@ -329,6 +333,40 @@ public struct UploadQueueSheet: View {
                 albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId,
                 origin: UploadOrigin.manual
             )
+        }
+    }
+}
+
+private struct PickedVideoFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .movie) { file in
+            SentTransferredFile(file.url)
+        } importing: { received in
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("piks_picker", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let ext = received.file.pathExtension.isEmpty ? "mp4" : received.file.pathExtension
+            let base = (received.file.lastPathComponent as NSString).deletingPathExtension
+            let dest = dir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
+        }
+    }
+}
+
+private struct PickedImageFile: Transferable {
+    let url: URL
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(contentType: .image) { file in
+            SentTransferredFile(file.url)
+        } importing: { received in
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("piks_picker", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let ext = received.file.pathExtension.isEmpty ? "jpg" : received.file.pathExtension
+            let base = (received.file.lastPathComponent as NSString).deletingPathExtension
+            let dest = dir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+            try FileManager.default.copyItem(at: received.file, to: dest)
+            return Self(url: dest)
         }
     }
 }

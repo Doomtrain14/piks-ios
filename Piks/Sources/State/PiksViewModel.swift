@@ -151,9 +151,55 @@ public final class PiksViewModel {
     private var emptyTrashPollTask: Task<Void, Never>? = nil
     private var searchDebounceTask: Task<Void, Never>? = nil
     private var toastSeq: Int64 = 0
+    public var pendingEnableBiometricVault = false
+    public var pendingEnableAppLockVaultLink = false
 
     public var settings: SettingsStore { container.settingsStore }
     public var vault: VaultManager { container.vaultManager }
+
+    public var activeFilterCount: Int {
+        (typeFilter != "all" ? 1 : 0) +
+        (encFilter != "all" ? 1 : 0) +
+        (!dateFrom.isEmpty || !dateTo.isEmpty ? 1 : 0)
+    }
+
+    public var matchingAlbums: [AlbumSummary] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty, selectedAlbumId == nil else { return [] }
+        return (albums + sharedAlbums).filter {
+            $0.name.lowercased().contains(q) || $0.description.lowercased().contains(q)
+        }
+    }
+
+    /// Applies client-side filtering across unlocked encrypted items (filenames, cameras, lenses, tags, places)
+    /// when a search query is active, matching Android 1:1.
+    public var displayedItems: [MediaItem] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty, vault.isUnlocked() else { return items }
+        // Reference metaVersion so SwiftUI re-evaluates when batch decryption completes
+        _ = vault.metaVersion
+        return items.filter { item in
+            if !item.isEncrypted { return true }
+            guard let meta = vault.getCachedMetadata(mediaId: item.id) else { return true }
+            if meta.filename.lowercased().contains(q) { return true }
+            if meta.tags.contains(where: { $0.lowercased().contains(q) }) { return true }
+            if let desc = meta.description, desc.lowercased().contains(q) { return true }
+            if let exif = meta.exif {
+                if exif.cameraMake?.lowercased().contains(q) == true { return true }
+                if exif.cameraModel?.lowercased().contains(q) == true { return true }
+                if exif.lensModel?.lowercased().contains(q) == true { return true }
+                if let place = container.placeNameResolver.cachedLabel(lat: exif.latitude, lng: exif.longitude),
+                   place.lowercased().contains(q) { return true }
+            }
+            if let aids = item.albumIds {
+                let allAlbs = albums + sharedAlbums
+                if aids.contains(where: { aid in allAlbs.first(where: { $0.id == aid })?.name.lowercased().contains(q) == true }) {
+                    return true
+                }
+            }
+            return false
+        }
+    }
 
     public var offlineBannerState: String {
         if !isOnline { return "offline" }
@@ -560,6 +606,30 @@ public final class PiksViewModel {
         Task { await loadMedia(reset: true) }
     }
 
+    public func resetFilters() {
+        typeFilter = "all"
+        encFilter = "all"
+        dateFrom = ""
+        dateTo = ""
+        Task { await loadMedia(reset: true) }
+    }
+
+    public func setDateRange(from: String, to: String) {
+        dateFrom = from
+        dateTo = to
+        Task { await loadMedia(reset: true) }
+    }
+
+    public func setTypeFilter(_ type: String) {
+        typeFilter = type
+        Task { await loadMedia(reset: true) }
+    }
+
+    public func setEncFilter(_ enc: String) {
+        encFilter = enc
+        Task { await loadMedia(reset: true) }
+    }
+
     public func loadMedia(reset: Bool = false) async {
         guard user != nil else { return }
         if loadingMedia && !reset { return }
@@ -573,6 +643,9 @@ public final class PiksViewModel {
         }
 
         do {
+            let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            // When searching with an unlocked vault, avoid sending `q` only if server drops encrypted items;
+            // send server query as normal (Piks server returns matching unencrypted + encrypted candidates)
             let resp = try await container.api.listMedia(
                 cursor: cursor,
                 limit: 120,
@@ -581,7 +654,7 @@ public final class PiksViewModel {
                 favorite: section == .favorites,
                 trash: section == .trash,
                 albumId: selectedAlbumId,
-                query: searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : searchQuery,
+                query: trimmedQuery.isEmpty ? nil : trimmedQuery,
                 from: dateFrom.isEmpty ? nil : dateFrom,
                 to: dateTo.isEmpty ? nil : dateTo
             )
@@ -595,14 +668,9 @@ public final class PiksViewModel {
             nextCursor = resp.nextCursor
             totalCount = resp.totalCount
 
-            // Warm decrypted metadata in background for unlocked encrypted items
+            // Batch-decrypt metadata on background GCD queue (1 MainActor notification at end)
             if vault.isUnlocked() {
-                let encryptedBatch = resp.items.filter(\.isEncrypted)
-                Task.detached(priority: .utility) { [vault] in
-                    for item in encryptedBatch {
-                        _ = await vault.getDecryptedMetadata(for: item)
-                    }
-                }
+                vault.warmDecryptedMetadata(for: resp.items)
             }
         } catch let err as ApiException where err.status == 401 {
             await logout()
@@ -925,6 +993,7 @@ public final class PiksViewModel {
             let resp = try await container.api.listAlbumsWithShared()
             albums = resp.albums
             sharedAlbums = resp.sharedAlbums
+            settings.saveCachedAlbumChoices(resp.albums)
         } catch {
             container.diagnostics.log("Albums", "Load failed: \(error.localizedDescription)")
         }
@@ -1263,14 +1332,86 @@ public final class PiksViewModel {
         }
     }
 
-    public func onVaultUnlocked() {
-        let resumed = container.database.resumeVaultPaused()
-        if resumed > 0 {
-            container.backupCoordinator.triggerQueueProcessing(force: true)
+    public func resetAccentColor() {
+        settings.setAccentColorHex(SettingsStore.defaultAccentColorHex)
+        Task { await syncProfilePreferences() }
+        showToast("Accent color reset")
+    }
+
+    public func lockAppNow() {
+        if settings.appLockSettings.enabled && container.appLockManager.hasPin() {
+            isAppLocked = true
         }
-        Task {
-            await loadMedia(reset: true)
-            await loadAlbums()
+    }
+
+    public func requestEnableBiometricVaultUnlock(_ enable: Bool) {
+        if enable {
+            if vault.isUnlocked() {
+                if vault.enableBiometricVaultUnlock() {
+                    showToast("\(container.appLockManager.biometryDisplayName()) Vault unlock enabled")
+                }
+            } else {
+                pendingEnableBiometricVault = true
+                showVaultUnlock = true
+                showToast("Unlock your Vault once to enable \(container.appLockManager.biometryDisplayName())")
+            }
+        } else {
+            pendingEnableBiometricVault = false
+            vault.disableBiometricVaultUnlock()
+            showToast("\(container.appLockManager.biometryDisplayName()) Vault unlock disabled")
+        }
+    }
+
+    public func requestLinkVaultToAppLock(_ enable: Bool) {
+        if enable {
+            if vault.isUnlocked() {
+                if vault.enableAppLockVaultLink() {
+                    settings.updateAppLockSettings { $0.linkVaultUnlock = true }
+                    showToast("Vault linked to App Lock")
+                }
+            } else {
+                pendingEnableAppLockVaultLink = true
+                showVaultUnlock = true
+                showToast("Unlock your Vault once to link it with App Lock")
+            }
+        } else {
+            pendingEnableAppLockVaultLink = false
+            vault.disableAppLockVaultLink()
+            settings.updateAppLockSettings { $0.linkVaultUnlock = false }
+            showToast("Vault unlinked from App Lock")
+        }
+    }
+
+    public func onVaultUnlocked(enableBiometrics: Bool = false) {
+        if enableBiometrics || pendingEnableBiometricVault {
+            pendingEnableBiometricVault = false
+            _ = vault.enableBiometricVaultUnlock()
+        }
+        if pendingEnableAppLockVaultLink {
+            pendingEnableAppLockVaultLink = false
+            if vault.enableAppLockVaultLink() {
+                settings.updateAppLockSettings { $0.linkVaultUnlock = true }
+            }
+        }
+
+        // Warm metadata for already-loaded encrypted items on background GCD queue
+        vault.warmDecryptedMetadata(for: items)
+
+        let currentAlbums = albums + sharedAlbums
+        let currentSection = section
+        Task.detached(priority: .utility) { [container, vault] in
+            let resumed = container.database.resumeVaultPaused()
+            if resumed > 0 {
+                container.backupCoordinator.triggerQueueProcessing(force: true)
+            }
+            for alb in currentAlbums where alb.isShared || alb.isSharedWithMe {
+                _ = await vault.resolveAlbumShareKey(album: alb)
+            }
+            if currentSection == .places {
+                await MainActor.run { [weak self] in
+                    Task { await self?.loadPlaces() }
+                }
+            }
         }
     }
 

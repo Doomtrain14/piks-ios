@@ -279,10 +279,11 @@ private struct ShareExtensionRootView: View {
                     if let url = await loadFileCopy(provider: provider, typeIdentifier: UTType.movie.identifier, stagingDir: stagingDir, fallbackExt: "mp4") {
                         let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
                         let thumb = await generateVideoThumb(url: url)
+                        let resolved = MediaMimeResolver.resolve(url: url, fallbackMediaType: "video")
                         loaded.append(SharedPreviewItem(
                             fileURL: url,
                             filename: url.lastPathComponent,
-                            mimeType: url.pathExtension.lowercased() == "mov" ? "video/quicktime" : "video/mp4",
+                            mimeType: resolved.mimeType,
                             mediaType: "video",
                             fileSize: max(1, sz),
                             thumbnail: thumb
@@ -292,10 +293,11 @@ private struct ShareExtensionRootView: View {
                     if let url = await loadFileCopy(provider: provider, typeIdentifier: UTType.image.identifier, stagingDir: stagingDir, fallbackExt: "jpg") {
                         let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
                         let thumb = Self.downsampleImage(at: url, maxPixelSize: 200)
+                        let resolved = MediaMimeResolver.resolve(url: url, fallbackMediaType: "photo")
                         loaded.append(SharedPreviewItem(
                             fileURL: url,
                             filename: url.lastPathComponent,
-                            mimeType: url.pathExtension.lowercased() == "png" ? "image/png" : "image/jpeg",
+                            mimeType: resolved.mimeType,
                             mediaType: "photo",
                             fileSize: max(1, sz),
                             thumbnail: thumb

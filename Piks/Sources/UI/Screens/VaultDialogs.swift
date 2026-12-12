@@ -130,8 +130,13 @@ public struct VaultUnlockSheet: View {
     @State private var deviceHasBiometrics = false
     @State private var biometryName = "Face ID"
 
+    private var hasLinkedAppLockBiometricVault: Bool {
+        let lockCfg = vm.settings.appLockSettings
+        return lockCfg.enabled && lockCfg.linkVaultUnlock && lockCfg.biometricEnabled && vm.vault.hasAppLockVaultLink()
+    }
+
     private var canBioUnlock: Bool {
-        vm.vault.biometricVaultEnabled && deviceHasBiometrics
+        deviceHasBiometrics && (vm.vault.biometricVaultEnabled || hasLinkedAppLockBiometricVault)
     }
 
     private var canEnrollBio: Bool {

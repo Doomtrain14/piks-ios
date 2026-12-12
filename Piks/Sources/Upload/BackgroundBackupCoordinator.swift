@@ -43,9 +43,17 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
-            self.lock.withLock {
-                self.isOnline = (path.status == .satisfied)
-                self.isWifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            let nextOnline = (path.status == .satisfied)
+            let nextWifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            let shouldResume: Bool = self.lock.withLock {
+                let wasOnline = self.isOnline
+                let wasWifi = self.isWifi
+                self.isOnline = nextOnline
+                self.isWifi = nextWifi
+                return nextOnline && ((!wasOnline) || (!wasWifi && nextWifi))
+            }
+            if shouldResume && self.db.getPendingCount() > 0 {
+                self.triggerQueueProcessing(force: false)
             }
         }
         pathMonitor.start(queue: monitorQueue)
@@ -53,6 +61,15 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
 
     deinit {
         pathMonitor.cancel()
+    }
+
+    public func cancelActiveUploads() {
+        let existing: Task<Void, Never>? = lock.withLock {
+            let t = runningTask
+            runningTask = nil
+            return t
+        }
+        existing?.cancel()
     }
 
     public func registerBackgroundTasks() {
@@ -197,35 +214,36 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
     }
 
     private func drainQueue(force: Bool) async {
-        let cfg = settings.backupSettings
         var uploadedAny = false
 
         while !Task.isCancelled {
+            let cfg = settings.backupSettings
             let tasks = db.getRunnableTasks()
             guard !tasks.isEmpty else { break }
 
-            let nextTask = tasks[0]
-            let isManual = (nextTask.origin == UploadOrigin.manual || nextTask.origin == UploadOrigin.share)
+            let (online, wifi) = lock.withLock { (isOnline, isWifi) }
+            if !force && !online { break }
 
-            if !force && !isManual {
-                let (online, wifi) = lock.withLock { (isOnline, isWifi) }
-                if !online { break }
-                if cfg.wifiOnly && !wifi { break }
-                if cfg.chargingOnly {
-                    let charging = await MainActor.run {
-                        UIDevice.current.isBatteryMonitoringEnabled = true
-                        return UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
-                    }
-                    if !charging { break }
+            var autoBackupAllowed = force || !cfg.wifiOnly || wifi
+            if autoBackupAllowed && !force && (cfg.chargingOnly || cfg.batteryNotLow) {
+                let (charging, lowBattery) = await MainActor.run {
+                    UIDevice.current.isBatteryMonitoringEnabled = true
+                    let isCharging = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
+                    let lvl = UIDevice.current.batteryLevel
+                    let isLow = lvl >= 0 && lvl < 0.15
+                    return (isCharging, isLow)
                 }
-                if cfg.batteryNotLow {
-                    let low = await MainActor.run {
-                        UIDevice.current.isBatteryMonitoringEnabled = true
-                        let lvl = UIDevice.current.batteryLevel
-                        return lvl >= 0 && lvl < 0.15
-                    }
-                    if low { break }
-                }
+                if cfg.chargingOnly && !charging { autoBackupAllowed = false }
+                if cfg.batteryNotLow && lowBattery { autoBackupAllowed = false }
+            }
+
+            // Pick the first runnable task whose origin is eligible under current network/power rules
+            // so manual/share uploads behind Wi-Fi-blocked auto-backup items never stall.
+            guard let nextTask = tasks.first(where: { task in
+                let isManual = (task.origin == UploadOrigin.manual || task.origin == UploadOrigin.share)
+                return force || isManual || autoBackupAllowed
+            }) else {
+                break
             }
 
             let outcome = await pipeline.execute(task: nextTask)

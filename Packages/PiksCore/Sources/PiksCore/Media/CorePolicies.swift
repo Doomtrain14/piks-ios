@@ -74,6 +74,58 @@ public enum StorageSaverPolicy {
         if effectiveShortSide >= 700 { return videoTargetBitrate720pBps }
         return videoTargetBitrateSdBps
     }
+
+    /// Computes Storage Saver percentage using the cross-platform convention where
+    /// `uploadedPlaintextBytes` (`EncryptedMediaMetadata.originalSize`) is the post-compression
+    /// uploaded plaintext size and `savedBytes` is `preCompression - postCompression`.
+    public static func computeSavedPercentage(uploadedPlaintextBytes: Int64, savedBytes: Int64) -> Int {
+        guard savedBytes > 0 else { return 0 }
+        let totalBeforeCompression = max(0, uploadedPlaintextBytes) + savedBytes
+        guard totalBeforeCompression > 0 else { return 0 }
+        return min(99, max(0, Int((savedBytes * 100) / totalBeforeCompression)))
+    }
+}
+
+// MARK: - Media MIME & Type Resolver
+
+public enum MediaMimeResolver {
+    public struct ResolvedMediaKind: Equatable, Sendable {
+        public let mimeType: String
+        public let mediaType: String // "photo" | "video"
+    }
+
+    public static func resolve(pathExtension rawExt: String, fallbackMediaType: String? = nil) -> ResolvedMediaKind {
+        let ext = rawExt.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
+        switch ext {
+        // Videos
+        case "mp4", "m4v": return ResolvedMediaKind(mimeType: "video/mp4", mediaType: "video")
+        case "mov": return ResolvedMediaKind(mimeType: "video/quicktime", mediaType: "video")
+        case "mkv": return ResolvedMediaKind(mimeType: "video/x-matroska", mediaType: "video")
+        case "webm": return ResolvedMediaKind(mimeType: "video/webm", mediaType: "video")
+        case "avi": return ResolvedMediaKind(mimeType: "video/x-msvideo", mediaType: "video")
+        case "3gp", "3gpp": return ResolvedMediaKind(mimeType: "video/3gpp", mediaType: "video")
+        // Photos
+        case "heic": return ResolvedMediaKind(mimeType: "image/heic", mediaType: "photo")
+        case "heif": return ResolvedMediaKind(mimeType: "image/heif", mediaType: "photo")
+        case "webp": return ResolvedMediaKind(mimeType: "image/webp", mediaType: "photo")
+        case "gif": return ResolvedMediaKind(mimeType: "image/gif", mediaType: "photo")
+        case "png": return ResolvedMediaKind(mimeType: "image/png", mediaType: "photo")
+        case "jpg", "jpeg": return ResolvedMediaKind(mimeType: "image/jpeg", mediaType: "photo")
+        case "avif": return ResolvedMediaKind(mimeType: "image/avif", mediaType: "photo")
+        case "bmp": return ResolvedMediaKind(mimeType: "image/bmp", mediaType: "photo")
+        case "tif", "tiff": return ResolvedMediaKind(mimeType: "image/tiff", mediaType: "photo")
+        case "dng": return ResolvedMediaKind(mimeType: "image/x-adobe-dng", mediaType: "photo")
+        default:
+            if fallbackMediaType == "video" {
+                return ResolvedMediaKind(mimeType: "video/mp4", mediaType: "video")
+            }
+            return ResolvedMediaKind(mimeType: "image/jpeg", mediaType: "photo")
+        }
+    }
+
+    public static func resolve(url: URL, fallbackMediaType: String? = nil) -> ResolvedMediaKind {
+        resolve(pathExtension: url.pathExtension, fallbackMediaType: fallbackMediaType)
+    }
 }
 
 // MARK: - Local Space Cleanup Safety Policy

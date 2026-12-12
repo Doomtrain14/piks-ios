@@ -83,9 +83,13 @@ public final class MediaCompressor: @unchecked Sendable {
         guard let dest = CGImageDestinationCreateWithURL(outURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
         }
-        // Preserve EXIF/GPS metadata while resetting orientation to 1 (baked in by transform)
+        // Preserve EXIF/GPS metadata while resetting both top-level and nested TIFF orientation to 1 (baked in by transform)
         var outProps = props
         outProps[kCGImagePropertyOrientation] = 1
+        if var tiffDict = outProps[kCGImagePropertyTIFFDictionary] as? [CFString: Any] {
+            tiffDict[kCGImagePropertyTIFFOrientation] = 1
+            outProps[kCGImagePropertyTIFFDictionary] = tiffDict
+        }
         outProps[kCGImageDestinationLossyCompressionQuality] = StorageSaverPolicy.photoJpegQuality
         CGImageDestinationAddImage(dest, cgImage, outProps as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
@@ -162,7 +166,7 @@ public final class MediaCompressor: @unchecked Sendable {
         let progressTask = Task {
             var lastProgress: Float = -1
             var lastChange = Date()
-            while !Task.isCancelled && export.status == .exporting || export.status == .waiting {
+            while !Task.isCancelled && (export.status == .exporting || export.status == .waiting) {
                 let p = export.progress
                 if p != lastProgress {
                     lastProgress = p

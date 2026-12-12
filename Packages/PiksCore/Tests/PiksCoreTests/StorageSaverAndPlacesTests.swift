@@ -171,4 +171,22 @@ final class StorageSaverAndPlacesTests: XCTestCase {
         XCTAssertEqual(DateRangeFilterFormatter.isoStartOfDay("2026-06-15T08:00:00Z"), "2026-06-15T08:00:00Z")
         XCTAssertEqual(DateRangeFilterFormatter.isoEndOfDay("2026-06-15T18:00:00Z"), "2026-06-15T18:00:00Z")
     }
+
+    func testMediaMimeResolverHandlesHeicWebpGifAndVideos() {
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "HEIC"), .init(mimeType: "image/heic", mediaType: "photo"))
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "heif"), .init(mimeType: "image/heif", mediaType: "photo"))
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "webp"), .init(mimeType: "image/webp", mediaType: "photo"))
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "gif"), .init(mimeType: "image/gif", mediaType: "photo"))
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "png"), .init(mimeType: "image/png", mediaType: "photo"))
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "mov"), .init(mimeType: "video/quicktime", mediaType: "video"))
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "webm"), .init(mimeType: "video/webm", mediaType: "video"))
+        XCTAssertEqual(MediaMimeResolver.resolve(pathExtension: "unknown", fallbackMediaType: "video"), .init(mimeType: "video/mp4", mediaType: "video"))
+    }
+
+    func testStorageSaverComputeSavedPercentageMatchesCrossPlatformContract() {
+        // 10 MB pre-compression -> 4 MB uploaded plaintext + 6 MB saved => 60% saved
+        XCTAssertEqual(StorageSaverPolicy.computeSavedPercentage(uploadedPlaintextBytes: 4_000_000, savedBytes: 6_000_000), 60)
+        XCTAssertEqual(StorageSaverPolicy.computeSavedPercentage(uploadedPlaintextBytes: 4_000_000, savedBytes: 0), 0)
+        XCTAssertEqual(StorageSaverPolicy.computeSavedPercentage(uploadedPlaintextBytes: 4_000_000, savedBytes: -100), 0)
+    }
 }

@@ -347,8 +347,10 @@ public struct LightboxScreen: View {
                             lightboxAction(icon: "rectangle.stack.badge.plus", label: "Album") {
                                 vm.albumPickerTargetIds = [item.id]
                             }
-                            lightboxAction(icon: "slider.horizontal.3", label: "Edit") {
-                                vm.editingMedia = item
+                            if !item.isEncrypted || vm.vault.isUnlocked() {
+                                lightboxAction(icon: "slider.horizontal.3", label: "Edit") {
+                                    vm.editingMedia = item
+                                }
                             }
                         }
                         if allowDownload {
@@ -635,11 +637,18 @@ private struct LightboxInfoSheet: View {
                     }
                     infoRow("Size", FormatUtils.formatBytes(decMeta?.originalSize ?? item.sizeBytes))
                     let quality = decMeta?.uploadQuality ?? localUploadMeta?.uploadQuality ?? item.uploadQuality
-                    infoRow("Upload Quality", quality == "storage_saver" ? "Storage Saver" : "Original")
-                    if let saved = decMeta?.savedBytes, saved > 0 {
+                    if let lum = localUploadMeta, lum.uploadQuality == "storage_saver", lum.originalSizeBytes > lum.uploadedSizeBytes {
+                        let saved = lum.originalSizeBytes - lum.uploadedSizeBytes
+                        let pct = StorageSaverPolicy.computeSavedPercentage(uploadedPlaintextBytes: lum.uploadedSizeBytes, savedBytes: saved)
+                        infoRow("Upload Quality", pct > 0 ? "Storage Saver (saved \(pct)%)" : "Storage Saver")
                         infoRow("Space Saved", FormatUtils.formatBytes(saved))
-                    } else if let lum = localUploadMeta, lum.originalSizeBytes > lum.uploadedSizeBytes {
-                        infoRow("Space Saved", FormatUtils.formatBytes(lum.originalSizeBytes - lum.uploadedSizeBytes))
+                    } else if quality == "storage_saver", let saved = decMeta?.savedBytes, saved > 0 {
+                        let uploadedPlain = decMeta?.originalSize ?? item.sizeBytes
+                        let pct = StorageSaverPolicy.computeSavedPercentage(uploadedPlaintextBytes: uploadedPlain, savedBytes: saved)
+                        infoRow("Upload Quality", pct > 0 ? "Storage Saver (saved \(pct)%)" : "Storage Saver")
+                        infoRow("Space Saved", FormatUtils.formatBytes(saved))
+                    } else {
+                        infoRow("Upload Quality", quality == "storage_saver" ? "Storage Saver" : "Original")
                     }
                     infoRow("Taken", FormatUtils.formatDateTime(item.takenAt))
                     infoRow("Encryption", item.isEncrypted ? "PIKS1 AES-256-GCM (Zero-Knowledge)" : "Standard")

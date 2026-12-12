@@ -240,7 +240,7 @@ public final class UploadPipeline: @unchecked Sendable {
             filename: displayName,
             mimeType: mimeType,
             totalBytes: actualSize,
-            originalSizeBytes: originalSize,
+            originalSizeBytes: actualSize,
             contentHash: contentHash,
             width: width,
             height: height,
@@ -307,10 +307,12 @@ public final class UploadPipeline: @unchecked Sendable {
         defer { fileKey.zeroOut() }
 
         let (wrappedFek, fekIv) = try PiksCryptoEngine.wrapFileKey(masterKey: masterKey, fileKey: fileKey)
+        // Store uploaded post-compression plaintext size in originalSize + savedBytes so iOS & Android
+        // share the exact same Storage Saver metadata contract (total pre-compression = originalSize + savedBytes).
         let encMetaObj = EncryptedMediaMetadata(
             filename: displayName,
             mimeType: mimeType,
-            originalSize: originalSize,
+            originalSize: actualSize,
             durationSec: extracted.durationSec,
             exif: extracted.exif,
             tags: [],
@@ -338,7 +340,7 @@ public final class UploadPipeline: @unchecked Sendable {
             isEncrypted: true,
             mediaType: task.mediaType,
             totalBytes: encryptedTotalSize,
-            originalSizeBytes: originalSize,
+            originalSizeBytes: actualSize,
             contentHash: contentHash,
             width: width,
             height: height,

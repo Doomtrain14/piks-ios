@@ -529,10 +529,14 @@ public final class PiksViewModel {
         try? await container.api.logout()
         container.cookieStore.clear()
         container.vaultManager.resetOnLogout()
+        container.backupCoordinator.cancelActiveUploads()
+        container.database.clearAllTasks()
         container.prefetcher.clearMemoryCaches()
-        container.mediaCache.clearVault()
+        container.mediaCache.clearAll()
         container.mediaScanner.stopObserving()
         emptyTrashPollTask?.cancel()
+        refreshLocalDbSnapshots()
+        refreshCacheStats()
 
         user = nil
         items = []
@@ -541,6 +545,7 @@ public final class PiksViewModel {
         selectedIds = []
         memories = []
         placesItems = []
+        pendingSharedFileURLs = []
         lightboxIndex = nil
         customLightboxItems = nil
         selectedAlbumId = nil
@@ -554,8 +559,18 @@ public final class PiksViewModel {
         let accountKey = "\(settings.serverUrl)|\(profile.id)"
         let prevKey = settings.getLastAccountKey()
         if !prevKey.isEmpty && prevKey != accountKey {
+            container.backupCoordinator.cancelActiveUploads()
             container.database.clearAllOnAccountSwitch()
             container.mediaCache.clearAll()
+            container.prefetcher.clearMemoryCaches()
+            settings.saveCachedAlbumChoices([])
+            settings.updateBackupSettings {
+                $0.autoBackupEnabled = false
+                $0.targetAlbumId = ""
+                $0.lastScanEpochMs = 0
+            }
+            refreshLocalDbSnapshots()
+            refreshCacheStats()
         }
         settings.setLastAccountKey(accountKey)
 
@@ -855,11 +870,16 @@ public final class PiksViewModel {
     public func bulkFavoriteSelected() async {
         let ids = Array(selectedIds)
         guard !ids.isEmpty else { return }
+        let selectedItems = items.filter { selectedIds.contains($0.id) }
+        let shouldUnfavorite = !selectedItems.isEmpty && selectedItems.allSatisfy(\.isFavorite)
+        let action = shouldUnfavorite ? "unfavorite" : "favorite"
         do {
-            _ = try await container.api.bulkMediaAction(ids: ids, action: "favorite")
+            _ = try await container.api.bulkMediaAction(ids: ids, action: action)
             selectedIds = []
             await loadMedia(reset: true)
-            showToast("Favorited \(ids.count) item\(ids.count == 1 ? "" : "s")")
+            showToast(shouldUnfavorite
+                ? "Removed \(ids.count) item\(ids.count == 1 ? "" : "s") from Favorites"
+                : "Added \(ids.count) item\(ids.count == 1 ? "" : "s") to Favorites")
         } catch {
             showToast("Failed: \(error.localizedDescription)")
         }
@@ -1363,10 +1383,9 @@ public final class PiksViewModel {
         let tempCfg = BackupSettings(uploadQuality: uploadQuality, storageSaverTarget: storageSaverTarget)
         var tasks: [UploadTaskEntity] = []
         for url in urls {
-            let ext = url.pathExtension.lowercased()
-            let isVideo = ["mp4", "mov", "m4v", "mkv", "webm", "avi"].contains(ext)
-            let mediaType = isVideo ? "video" : "photo"
-            let mime = isVideo ? (ext == "mov" ? "video/quicktime" : "video/mp4") : (ext == "png" ? "image/png" : "image/jpeg")
+            let resolved = MediaMimeResolver.resolve(url: url)
+            let mediaType = resolved.mediaType
+            let mime = resolved.mimeType
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
             tasks.append(UploadTaskEntity(
                 uriString: url.absoluteString,

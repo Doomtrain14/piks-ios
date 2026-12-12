@@ -730,6 +730,9 @@ public struct GalleryScreen: View {
     private var multiSelectDock: some View {
         let count = vm.selectedIds.count
         let selectedItems = vm.items.filter { vm.selectedIds.contains($0.id) }
+        let isSharedWithMe = vm.selectedAlbum?.isSharedWithMe == true
+        let allowDownload = vm.selectedAlbum?.allowDownload ?? true
+        let allSelectedFav = !selectedItems.isEmpty && selectedItems.allSatisfy(\.isFavorite)
         return VStack(spacing: 10) {
             // Row 1: Count + Clear + Prominent Danger Delete (or Restore / Delete Forever in Trash)
             HStack(spacing: 10) {
@@ -777,7 +780,7 @@ public struct GalleryScreen: View {
                             .clipShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                } else {
+                } else if !isSharedWithMe {
                     Button {
                         Task { await vm.moveToTrash(ids: Array(vm.selectedIds)) }
                     } label: {
@@ -796,25 +799,32 @@ public struct GalleryScreen: View {
             // Row 2: Evenly spaced labeled action buttons (non-trash)
             if vm.section != .trash {
                 HStack(spacing: 0) {
-                    dockAction(icon: "heart", label: "Favorite") {
-                        Task { await vm.bulkFavoriteSelected() }
-                    }
-                    dockAction(icon: "tag", label: "Tag") {
-                        showBulkTagSheet = true
+                    if !isSharedWithMe {
+                        dockAction(
+                            icon: allSelectedFav ? "heart.fill" : "heart",
+                            label: allSelectedFav ? "Unfav" : "Favorite"
+                        ) {
+                            Task { await vm.bulkFavoriteSelected() }
+                        }
+                        dockAction(icon: "tag", label: "Tag") {
+                            showBulkTagSheet = true
+                        }
                     }
                     dockAction(icon: "rectangle.stack.badge.plus", label: "Album") {
                         vm.albumPickerTargetIds = Array(vm.selectedIds)
                     }
-                    if vm.selectedAlbumId != nil {
+                    if vm.selectedAlbumId != nil && !isSharedWithMe {
                         dockAction(icon: "minus.circle", label: "Remove") {
                             Task { await vm.removeItemsFromCurrentAlbum(mediaIds: Array(vm.selectedIds)) }
                         }
                     }
-                    dockAction(icon: "square.and.arrow.down", label: "Save") {
-                        Task { await vm.bulkSaveSelected() }
-                    }
-                    dockAction(icon: "square.and.arrow.up", label: "Share") {
-                        Task { await vm.shareItems(selectedItems) }
+                    if allowDownload {
+                        dockAction(icon: "square.and.arrow.down", label: "Save") {
+                            Task { await vm.bulkSaveSelected() }
+                        }
+                        dockAction(icon: "square.and.arrow.up", label: "Share") {
+                            Task { await vm.shareItems(selectedItems) }
+                        }
                     }
                 }
             }

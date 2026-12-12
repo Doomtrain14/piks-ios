@@ -123,19 +123,24 @@ public struct AdminScreen: View {
                     ForEach(sliced) { pt in
                         BarMark(
                             x: .value("Date", String(pt.date.suffix(5))),
-                            y: .value("Photos", pt.photos)
+                            y: .value("Uploads", pt.photos)
                         )
-                        .foregroundStyle(c.accent)
+                        .foregroundStyle(by: .value("Type", "Photos"))
                         .cornerRadius(3)
 
                         BarMark(
                             x: .value("Date", String(pt.date.suffix(5))),
-                            y: .value("Videos", pt.videos)
+                            y: .value("Uploads", pt.videos)
                         )
-                        .foregroundStyle(c.warning)
+                        .foregroundStyle(by: .value("Type", "Videos"))
                         .cornerRadius(3)
                     }
                 }
+                .chartForegroundStyleScale([
+                    "Photos": c.accent,
+                    "Videos": c.warning,
+                ])
+                .chartLegend(.hidden)
                 .chartXAxis {
                     AxisMarks(values: .automatic(desiredCount: 5)) { _ in
                         AxisValueLabel().font(.piks(10))
@@ -396,9 +401,9 @@ private struct AdminCreateUserSheet: View {
         NavigationStack {
             ScrollView {
                 PiksCard {
-                    PiksTextField("Username", text: $username)
+                    PiksTextField("Username (3+ chars)", text: $username)
                     PiksTextField("Display name", text: $displayName, autocapitalization: .words)
-                    PiksPasswordField("Initial password", text: $password)
+                    PiksPasswordField("Initial password (8+ chars)", text: $password)
                     Picker("Role", selection: $role) {
                         Text("User").tag("user")
                         Text("Admin").tag("admin")
@@ -407,13 +412,18 @@ private struct AdminCreateUserSheet: View {
                     PiksTextField("Quota GB (0 = unlimited)", text: $quotaGb, keyboard: .numberPad)
                     Toggle("Hide from share search", isOn: $hideFromShare).font(.piks(13.5)).tint(c.accent)
                     if let error { Text(error).font(.piks(12.5)).foregroundStyle(c.danger) }
-                    PiksPrimaryButton(title: "Create User", loading: busy, disabled: username.isEmpty || password.count < 6) {
+                    PiksPrimaryButton(
+                        title: "Create User",
+                        loading: busy,
+                        disabled: username.trimmingCharacters(in: .whitespacesAndNewlines).count < 3 || password.count < 8
+                    ) {
                         Task {
                             busy = true; error = nil
+                            let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
                             let qBytes = (Int64(quotaGb) ?? 0) * 1_073_741_824
                             do {
                                 _ = try await vm.container.api.adminCreateUser(
-                                    username: username,
+                                    username: cleanUser,
                                     displayName: displayName,
                                     password: password,
                                     role: role,
@@ -421,7 +431,7 @@ private struct AdminCreateUserSheet: View {
                                     hideFromShareSearch: hideFromShare
                                 )
                                 await vm.loadAdminDashboard()
-                                vm.showToast("Created user @\(username)")
+                                vm.showToast("Created user @\(cleanUser)")
                                 dismiss()
                             } catch {
                                 self.error = error.localizedDescription
@@ -466,12 +476,16 @@ private struct AdminManageUserSheet: View {
         self._setupWizardCompleted = State(initialValue: targetUser.setupWizardCompleted)
     }
 
+    private var isSelf: Bool {
+        targetUser.id == vm.user?.id
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 14) {
                     PiksCard {
-                        Text("@\(targetUser.username) · \(targetUser.activeSessionCount) active session\(targetUser.activeSessionCount == 1 ? "" : "s")")
+                        Text("@\(targetUser.username) · \(targetUser.activeSessionCount) active session\(targetUser.activeSessionCount == 1 ? "" : "s")\(isSelf ? " · You" : "")")
                             .font(.piks(12.5))
                             .foregroundStyle(c.muted)
 
@@ -481,13 +495,26 @@ private struct AdminManageUserSheet: View {
                             Text("Admin").tag("admin")
                         }
                         .pickerStyle(.segmented)
+                        .disabled(isSelf)
+                        if isSelf {
+                            Text("You cannot demote or disable your own administrator account.")
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.muted)
+                        }
                         PiksTextField("Quota GB (0 = unlimited)", text: $quotaGb, keyboard: .numberPad)
-                        Toggle("Account disabled", isOn: $isDisabled).font(.piks(13.5)).tint(c.danger)
+                        Toggle("Account disabled", isOn: $isDisabled)
+                            .font(.piks(13.5))
+                            .tint(c.danger)
+                            .disabled(isSelf)
                         Toggle("Hide from share search", isOn: $hideFromShareSearch).font(.piks(13.5)).tint(c.accent)
                         Toggle("Setup Wizard completed", isOn: $setupWizardCompleted).font(.piks(13.5)).tint(c.accent)
-                        PiksPasswordField("Reset password (leave blank to keep)", text: $newPassword)
+                        PiksPasswordField("Reset password (8+ chars, blank to keep)", text: $newPassword)
 
-                        PiksPrimaryButton(title: "Save Changes", loading: busy) {
+                        PiksPrimaryButton(
+                            title: "Save Changes",
+                            loading: busy,
+                            disabled: !newPassword.isEmpty && newPassword.count < 8
+                        ) {
                             Task {
                                 busy = true
                                 let qBytes = (Int64(quotaGb) ?? 0) * 1_073_741_824
@@ -495,9 +522,9 @@ private struct AdminManageUserSheet: View {
                                     try await vm.container.api.adminUpdateUser(
                                         id: targetUser.id,
                                         displayName: displayName,
-                                        role: role,
+                                        role: isSelf ? nil : role,
                                         quotaBytes: qBytes,
-                                        isDisabled: isDisabled,
+                                        isDisabled: isSelf ? nil : isDisabled,
                                         hideFromShareSearch: hideFromShareSearch,
                                         setupWizardCompleted: setupWizardCompleted,
                                         newPassword: newPassword.isEmpty ? nil : newPassword
@@ -522,7 +549,7 @@ private struct AdminManageUserSheet: View {
                                 }
                             }
                         }
-                        if targetUser.id != vm.user?.id {
+                        if !isSelf {
                             PiksSecondaryButton(title: "Delete User Account", icon: "trash", danger: true) {
                                 Task {
                                     do {

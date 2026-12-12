@@ -65,9 +65,14 @@ public struct ShareAlbumSheet: View {
                                     .disabled(!vm.vault.isUnlocked())
                             }
 
-                            if !searchResults.isEmpty {
+                            let existingRecipientIds = Set(details.recipients.map(\.userId))
+                            let filteredCandidates = searchResults.filter { candidate in
+                                !existingRecipientIds.contains(candidate.id) && candidate.id != vm.user?.id
+                            }
+
+                            if !filteredCandidates.isEmpty {
                                 Divider().background(c.border)
-                                ForEach(searchResults) { candidate in
+                                ForEach(filteredCandidates) { candidate in
                                     HStack {
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(candidate.displayName).font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink)

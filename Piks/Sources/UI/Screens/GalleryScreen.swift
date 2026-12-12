@@ -21,6 +21,7 @@ public struct GalleryScreen: View {
     @State private var showEmptyTrashConfirm = false
     @State private var pinchScale: CGFloat = 1.0
     @State private var scrubbingMonth: String? = nil
+    @State private var lastScrubbedGroupId: String? = nil
 
     private var visibleItems: [MediaItem] {
         vm.displayedItems
@@ -141,13 +142,13 @@ public struct GalleryScreen: View {
                             .onEnded { val in
                                 let currentCols = vm.settings.gridDensity.columns
                                 if val > 1.24 && currentCols > 2 {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    PiksHaptics.tap()
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
                                         vm.settings.setGridDensity(GridDensity.fromColumns(currentCols - 1))
                                     }
                                     Task { await vm.syncProfilePreferences() }
                                 } else if val < 0.78 && currentCols < 5 {
-                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    PiksHaptics.tap()
                                     withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
                                         vm.settings.setGridDensity(GridDensity.fromColumns(currentCols + 1))
                                     }
@@ -217,6 +218,7 @@ public struct GalleryScreen: View {
         let allSelected = !groupIds.isEmpty && groupIds.allSatisfy { vm.selectedIds.contains($0) }
         return HStack(spacing: 8) {
             Button {
+                PiksHaptics.tap()
                 vm.toggleSelectDay(itemIds: groupIds)
             } label: {
                 Image(systemName: allSelected ? "checkmark.circle.fill" : "circle")
@@ -399,6 +401,7 @@ public struct GalleryScreen: View {
             .contentShape(Rectangle())
             .onTapGesture {
                 if selectionMode {
+                    PiksHaptics.tick()
                     vm.toggleSelection(item.id)
                 } else if let idx = visibleItems.firstIndex(where: { $0.id == item.id }) {
                     vm.customLightboxItems = (visibleItems.count != vm.items.count) ? visibleItems : nil
@@ -406,7 +409,7 @@ public struct GalleryScreen: View {
                 }
             }
             .onLongPressGesture(minimumDuration: 0.35) {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                PiksHaptics.medium()
                 vm.toggleSelection(item.id)
             }
     }
@@ -804,6 +807,7 @@ public struct GalleryScreen: View {
             // Row 1: Count + Clear + Prominent Danger Delete (or Restore / Delete Forever in Trash)
             HStack(spacing: 10) {
                 Button {
+                    PiksHaptics.tap()
                     vm.clearSelection()
                 } label: {
                     Image(systemName: "xmark")
@@ -823,6 +827,7 @@ public struct GalleryScreen: View {
 
                 if vm.section == .trash {
                     Button {
+                        PiksHaptics.tap()
                         Task { await vm.restoreFromTrash(ids: Array(vm.selectedIds)) }
                     } label: {
                         Label("Restore", systemImage: "arrow.uturn.backward")
@@ -836,6 +841,7 @@ public struct GalleryScreen: View {
                     .buttonStyle(.plain)
 
                     Button {
+                        PiksHaptics.tap()
                         vm.requestPermanentDelete(ids: Array(vm.selectedIds))
                     } label: {
                         Label("Delete Forever", systemImage: "trash.fill")
@@ -849,6 +855,7 @@ public struct GalleryScreen: View {
                     .buttonStyle(.plain)
                 } else if !isSharedWithMe {
                     Button {
+                        PiksHaptics.tap()
                         Task { await vm.moveToTrash(ids: Array(vm.selectedIds)) }
                     } label: {
                         Label("Delete", systemImage: "trash.fill")
@@ -907,7 +914,10 @@ public struct GalleryScreen: View {
     }
 
     private func dockAction(icon: String, label: String, iconTint: Color? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            PiksHaptics.tap()
+            action()
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)
                     .font(.system(size: 16, weight: .semibold))
@@ -949,10 +959,15 @@ public struct GalleryScreen: View {
                                 let frac = min(1, max(0, val.location.y / max(1, geo.size.height)))
                                 let idx = min(dayGroups.count - 1, max(0, Int(frac * CGFloat(dayGroups.count))))
                                 let target = dayGroups[idx]
+                                if lastScrubbedGroupId != target.id {
+                                    lastScrubbedGroupId = target.id
+                                    PiksHaptics.tick()
+                                    proxy.scrollTo(target.id, anchor: .top)
+                                }
                                 scrubbingMonth = target.monthLabel
-                                proxy.scrollTo(target.id, anchor: .top)
                             }
                             .onEnded { _ in
+                                lastScrubbedGroupId = nil
                                 scrubbingMonth = nil
                             }
                     )

@@ -68,6 +68,9 @@ public struct PhotoEditorScreen: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: activeTab) { _, _ in
+                        PiksHaptics.tick()
+                    }
 
                     if activeTab == .adjust {
                         VStack(spacing: 8) {
@@ -80,12 +83,15 @@ public struct PhotoEditorScreen: View {
                         VStack(spacing: 12) {
                             HStack(spacing: 10) {
                                 PiksSecondaryButton(title: "Rotate L", icon: "rotate.left") {
+                                    PiksHaptics.tap()
                                     params = params.rotatedLeft()
                                 }
                                 PiksSecondaryButton(title: "Rotate R", icon: "rotate.right") {
+                                    PiksHaptics.tap()
                                     params = params.rotatedRight()
                                 }
                                 PiksSecondaryButton(title: "Flip", icon: "arrow.left.and.right.righttriangle.left.righttriangle.right") {
+                                    PiksHaptics.tap()
                                     params = params.toggledFlip()
                                 }
                             }
@@ -95,6 +101,7 @@ public struct PhotoEditorScreen: View {
                                     ForEach(CropAspectPreset.allCases) { preset in
                                         let active = selectedAspect == preset
                                         Button {
+                                            PiksHaptics.tap()
                                             selectedAspect = preset
                                             applyAspect(preset)
                                         } label: {
@@ -116,14 +123,17 @@ public struct PhotoEditorScreen: View {
                     // Export action row
                     HStack(spacing: 8) {
                         PiksSecondaryButton(title: "Save Device", icon: "square.and.arrow.down") {
+                            PiksHaptics.tap()
                             Task { await exportToDevice() }
                         }
                         .disabled(exporting || sourceImage == nil)
                         PiksSecondaryButton(title: "Share", icon: "square.and.arrow.up") {
+                            PiksHaptics.tap()
                             Task { await exportAndShare() }
                         }
                         .disabled(exporting || sourceImage == nil)
                         PiksPrimaryButton(title: "Save to Piks", icon: "icloud.and.arrow.up", loading: exporting, disabled: sourceImage == nil) {
+                            PiksHaptics.tap()
                             Task { await exportCopyToPiks() }
                         }
                     }
@@ -140,6 +150,7 @@ public struct PhotoEditorScreen: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     if params.hasChanges {
                         Button("Reset") {
+                            PiksHaptics.tap()
                             params = PhotoEditParams()
                             selectedAspect = .free
                         }

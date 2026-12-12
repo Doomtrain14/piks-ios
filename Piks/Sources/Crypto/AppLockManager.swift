@@ -1,16 +1,18 @@
 import Foundation
 import LocalAuthentication
-import AudioToolbox
+import AVFoundation
 import PiksCore
 
 /// Manages Piks App Lock PIN (Keychain PBKDF2-HMAC-SHA256), Face ID / Touch ID authentication,
-/// subtle unlock chime, and background inactivity lock timing.
+/// synthesized E5->B5 unlock chime, and background inactivity lock timing.
 public final class AppLockManager: @unchecked Sendable {
     private static let keyPinHash = "piks_app_lock_pin_hash_v1"
     private static let keyPinLength = "piks_app_lock_pin_len_v1"
+    private static let unlockChimeWav: Data = buildUnlockChimeWav()
 
     private let keychain: KeychainHelper
     private let lock = NSLock()
+    private var chimePlayer: AVAudioPlayer? = nil
     /// Uses `ContinuousClock` (`mach_continuous_time`), which advances even while the iPhone is asleep.
     private var backgroundedAt: ContinuousClock.Instant? = nil
     private var suppressNextBackgroundLock = false
@@ -85,8 +87,80 @@ public final class AppLockManager: @unchecked Sendable {
         }
     }
 
+    /// Plays a gentle two-note ascending E5 -> B5 chime (~165ms) matching Android's playUnlockChime.
+    /// Uses `.ambient` audio session so it respects the iPhone silent switch and mixes with background audio.
     public func playUnlockChime() {
-        AudioServicesPlaySystemSound(1057) // Subtle crisp system tink
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard let self else { return }
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.ambient, options: [.mixWithOthers])
+                let player = try AVAudioPlayer(data: Self.unlockChimeWav)
+                player.prepareToPlay()
+                self.lock.lock()
+                self.chimePlayer = player
+                self.lock.unlock()
+                player.play()
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.35) { [weak self, weak player] in
+                    guard let self, let player else { return }
+                    self.lock.lock()
+                    if self.chimePlayer === player {
+                        self.chimePlayer = nil
+                    }
+                    self.lock.unlock()
+                }
+            } catch {
+                // Non-fatal: ignore audio session errors
+            }
+        }
+    }
+
+    private static func buildUnlockChimeWav() -> Data {
+        let sampleRate = 24_000
+        let totalSamples = Int(Double(sampleRate) * 0.165)
+        let split = Int(Double(sampleRate) * 0.072)
+        let dataSize = totalSamples * 2
+
+        var data = Data(capacity: 44 + dataSize)
+        func appendUInt32LE(_ v: UInt32) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendUInt16LE(_ v: UInt16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+        func appendInt16LE(_ v: Int16) {
+            var le = v.littleEndian
+            withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+        }
+
+        data.append(contentsOf: [0x52, 0x49, 0x46, 0x46]) // "RIFF"
+        appendUInt32LE(UInt32(36 + dataSize))
+        data.append(contentsOf: [0x57, 0x41, 0x56, 0x45]) // "WAVE"
+        data.append(contentsOf: [0x66, 0x6D, 0x74, 0x20]) // "fmt "
+        appendUInt32LE(16)
+        appendUInt16LE(1) // PCM
+        appendUInt16LE(1) // mono
+        appendUInt32LE(UInt32(sampleRate))
+        appendUInt32LE(UInt32(sampleRate * 2))
+        appendUInt16LE(2)
+        appendUInt16LE(16)
+        data.append(contentsOf: [0x64, 0x61, 0x74, 0x61]) // "data"
+        appendUInt32LE(UInt32(dataSize))
+
+        for i in 0..<totalSamples {
+            let isSecond = i >= split
+            let localIdx = isSecond ? (i - split) : i
+            let localLen = max(1, isSecond ? (totalSamples - split) : split)
+            let progress = Double(localIdx) / Double(localLen)
+            let env = max(0.0, sin(Double.pi * progress))
+            let freq = isSecond ? 987.77 : 659.25 // E5 -> B5 gentle fifth
+            let sample = sin(2.0 * Double.pi * freq * Double(i) / Double(sampleRate)) * env * 0.22
+            let scaled = max(Double(Int16.min), min(Double(Int16.max), sample * Double(Int16.max)))
+            appendInt16LE(Int16(scaled))
+        }
+        return data
     }
 
     public func suppressNextLockOnce() {

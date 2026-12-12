@@ -76,16 +76,29 @@ private struct PiksRootView: View {
                     .transition(.opacity)
             } else {
                 PiksAppShell(vm: vm, showBottomBar: true) {
-                    activeSectionView
+                    ZStack {
+                        activeSectionView
+                            .id(navTransitionKey)
+                            .transition(.piksSectionSlide(
+                                direction: vm.navTransitionDirection,
+                                isSubPage: vm.navTransitionIsSubPage
+                            ))
+                    }
+                    .animation(.easeInOut(duration: 0.21), value: navTransitionKey)
                 }
             }
 
-            // Full-screen Lightbox overlay
+            // Full-screen Lightbox overlay with Android-matching scale 0.94 -> 1.0 + fade enter/exit
             if let lbIndex = vm.lightboxIndex {
                 let sourceItems = vm.customLightboxItems ?? vm.items
                 if !sourceItems.isEmpty {
                     LightboxScreen(vm: vm, items: sourceItems, initialIndex: lbIndex)
-                        .transition(.opacity)
+                        .transition(
+                            .asymmetric(
+                                insertion: .scale(scale: 0.94).combined(with: .opacity),
+                                removal: .scale(scale: 0.95).combined(with: .opacity)
+                            )
+                        )
                         .zIndex(50)
                 }
             }
@@ -162,6 +175,10 @@ private struct PiksRootView: View {
         }
     }
 
+    private var navTransitionKey: String {
+        "\(vm.section.rawValue)_\(vm.selectedAlbumId ?? "")"
+    }
+
     @ViewBuilder
     private var activeSectionView: some View {
         switch vm.section {
@@ -197,6 +214,35 @@ private struct PiksRootView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(colorTokens.canvas.ignoresSafeArea())
+    }
+}
+
+private struct PiksSlideFadeModifier: ViewModifier {
+    let offsetX: CGFloat
+    let opacity: Double
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: offsetX)
+            .opacity(opacity)
+    }
+}
+
+private extension AnyTransition {
+    static func piksSectionSlide(direction: Int, isSubPage: Bool) -> AnyTransition {
+        let dir = CGFloat(direction >= 0 ? 1 : -1)
+        let inOffset = dir * (isSubPage ? 56 : 26)
+        let outOffset = -dir * (isSubPage ? 34 : 20)
+        return .asymmetric(
+            insertion: .modifier(
+                active: PiksSlideFadeModifier(offsetX: inOffset, opacity: 0),
+                identity: PiksSlideFadeModifier(offsetX: 0, opacity: 1)
+            ),
+            removal: .modifier(
+                active: PiksSlideFadeModifier(offsetX: outOffset, opacity: 0),
+                identity: PiksSlideFadeModifier(offsetX: 0, opacity: 1)
+            )
+        )
     }
 }
 

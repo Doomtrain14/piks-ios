@@ -38,9 +38,14 @@ public struct LightboxScreen: View {
     }
 
     public var body: some View {
+        let dismissFraction = min(1.0, max(0.0, Double(dragDismissOffset) / 448.0))
+        let backdropAlpha = max(0.22, 1.0 - dismissFraction * 0.78)
+        let contentScale = CGFloat(max(0.86, 1.0 - dismissFraction * 0.14))
+        let chromeDragAlpha = max(0.0, 1.0 - dismissFraction * 2.5)
+
         ZStack {
             Color.black
-                .opacity(max(0.25, 1.0 - Double(abs(dragDismissOffset) / 360.0)))
+                .opacity(backdropAlpha)
                 .ignoresSafeArea()
 
             if !mediaItems.isEmpty {
@@ -59,6 +64,7 @@ public struct LightboxScreen: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
+                .scaleEffect(contentScale)
                 .offset(y: dragDismissOffset)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 24)
@@ -76,7 +82,7 @@ public struct LightboxScreen: View {
                             if dragDismissOffset > 120 {
                                 closeLightbox()
                             } else {
-                                withAnimation(.spring(response: 0.25)) { dragDismissOffset = 0 }
+                                withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) { dragDismissOffset = 0 }
                             }
                         }
                 )
@@ -87,6 +93,7 @@ public struct LightboxScreen: View {
                     if clamped != newIdx {
                         currentIndex = clamped
                     }
+                    PiksHaptics.tick()
                     vm.lightboxIndex = mediaItems.isEmpty ? nil : clamped
                     vm.container.prefetcher.prefetchNeighbors(items: mediaItems, around: clamped)
                 }
@@ -113,6 +120,7 @@ public struct LightboxScreen: View {
                     }
                     bottomFilmstripAndActions(item)
                 }
+                .opacity(chromeDragAlpha)
                 .transition(.opacity)
             }
         }
@@ -225,6 +233,7 @@ public struct LightboxScreen: View {
                     } else {
                         if own {
                             Button(item.isFavorite ? "Unfavorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
+                                PiksHaptics.tap()
                                 Task { await vm.toggleFavorite(item) }
                             }
                             Button("Add to Album", systemImage: "rectangle.stack.badge.plus") {
@@ -340,7 +349,7 @@ public struct LightboxScreen: View {
                             lightboxAction(
                                 icon: item.isFavorite ? "heart.fill" : "heart",
                                 label: "Favorite",
-                                tint: item.isFavorite ? c.danger : .white
+                                tint: item.isFavorite ? Color(hex: 0xFF4D6D) : .white
                             ) {
                                 Task { await vm.toggleFavorite(item) }
                             }
@@ -382,7 +391,10 @@ public struct LightboxScreen: View {
     }
 
     private func lightboxAction(icon: String, label: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            PiksHaptics.tap()
+            action()
+        } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 18, weight: .semibold))
                 Text(label).font(.piks(10.5, weight: .medium))

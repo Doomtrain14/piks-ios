@@ -17,6 +17,7 @@ public struct PiksAppShell<Content: View>: View {
     @State private var searchFocused = false
     @State private var showActivityPopover = false
     @State private var vaultCountdownText: String = "Unlocked"
+    @State private var vaultNearExpiry = false
     @FocusState private var searchFieldFocused: Bool
 
     private let drawerWidth: CGFloat = 292
@@ -106,19 +107,39 @@ public struct PiksAppShell<Content: View>: View {
         }
         .animation(.easeOut(duration: 0.18), value: searchFocused)
         .task(id: "\(vm.vault.status)_\(vm.vault.autoLockDeadlineEpochMs ?? 0)") {
+            guard vm.vault.status == .unlocked else {
+                vaultNearExpiry = false
+                vaultCountdownText = "Unlocked"
+                return
+            }
             while !Task.isCancelled && vm.vault.status == .unlocked {
                 if vm.vault.checkAutoLockExpiration() {
+                    vaultNearExpiry = false
                     vm.refreshCacheStats()
                     break
                 }
                 if let dl = vm.vault.autoLockDeadlineEpochMs {
                     let remMs = max(0, dl - Int64(Date().timeIntervalSince1970 * 1000))
-                    let mins = max(1, Int(ceil(Double(remMs) / 60_000.0)))
-                    vaultCountdownText = "Unlocked · \(mins)m"
+                    vaultNearExpiry = remMs < 120_000
+                    if remMs <= 0 {
+                        vaultCountdownText = "Unlocked"
+                    } else if remMs < 60_000 {
+                        vaultCountdownText = "Unlocked · <1m"
+                    } else {
+                        let mins = Int((remMs + 59_999) / 60_000)
+                        if mins >= 60 {
+                            let hrs = mins / 60
+                            let r = mins % 60
+                            vaultCountdownText = r > 0 ? "Unlocked · \(hrs)h\(r)m" : "Unlocked · \(hrs)h"
+                        } else {
+                            vaultCountdownText = "Unlocked · \(mins)m"
+                        }
+                    }
                 } else {
+                    vaultNearExpiry = false
                     vaultCountdownText = "Unlocked"
                 }
-                try? await Task.sleep(nanoseconds: 15_000_000_000)
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
         }
     }
@@ -458,6 +479,7 @@ public struct PiksAppShell<Content: View>: View {
         let activeTint = tabActiveColor(target)
         let labelColor = active ? activeTint : c.subtle
         return Button {
+            if !active { PiksHaptics.tick() }
             vm.navigate(to: target)
         } label: {
             VStack(spacing: 3) {
@@ -500,16 +522,25 @@ public struct PiksAppShell<Content: View>: View {
                         }
                         Spacer()
                         Button {
+                            PiksHaptics.tap()
                             vm.toggleLightDarkTheme()
                         } label: {
-                            Image(systemName: c.isDark ? "sun.max.fill" : "moon.fill")
-                                .font(.system(size: 16))
-                                .foregroundStyle(c.muted)
-                                .frame(width: 34, height: 34)
-                                .background(c.surfaceSubtle)
-                                .clipShape(Circle())
+                            ZStack {
+                                Image(systemName: c.isDark ? "moon.fill" : "sun.max.fill")
+                                    .id(c.isDark)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(c.accent)
+                                    .rotationEffect(.degrees(c.isDark ? 0 : 180))
+                                    .transition(.scale(scale: 0.7).combined(with: .opacity))
+                            }
+                            .frame(width: 36, height: 36)
+                            .background(c.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
+                            .animation(.spring(response: 0.42, dampingFraction: 0.65), value: c.isDark)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(c.isDark ? "Switch to light mode" : "Switch to dark mode")
                     }
                     .padding(.top, 8)
 
@@ -563,13 +594,20 @@ public struct PiksAppShell<Content: View>: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
 
-                    // Live Vault button with Auto-Lock countdown
+                    // Live Vault button with Auto-Lock countdown & near-expiry warning tint (<2m)
                     Button {
+                        PiksHaptics.tap()
                         closeDrawer()
                         vm.handleVaultAction()
                     } label: {
                         HStack(spacing: 10) {
-                            vaultStatusIcon
+                            ZStack {
+                                vaultStatusIcon
+                                    .id("\(vm.vault.status)_\(vaultNearExpiry)")
+                                    .transition(.scale(scale: 0.72).combined(with: .opacity))
+                            }
+                            .animation(.spring(response: 0.30, dampingFraction: 0.68), value: vm.vault.status)
+                            .animation(.easeInOut(duration: 0.22), value: vaultNearExpiry)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text("Encryption Vault")
                                     .font(.piks(13, weight: .semibold))
@@ -585,8 +623,14 @@ public struct PiksAppShell<Content: View>: View {
                         }
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(vaultTint.opacity(0.12))
+                        .background(vaultSoftBackground)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(vaultBorderColor, lineWidth: 1)
+                        )
+                        .animation(.easeInOut(duration: 0.22), value: vm.vault.status)
+                        .animation(.easeInOut(duration: 0.22), value: vaultNearExpiry)
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -646,6 +690,7 @@ public struct PiksAppShell<Content: View>: View {
             }
         }()
         return Button {
+            PiksHaptics.tap()
             vm.navigate(to: target)
             closeDrawer()
         } label: {
@@ -690,9 +735,25 @@ public struct PiksAppShell<Content: View>: View {
 
     private var vaultTint: Color {
         switch vm.vault.status {
-        case .unlocked: return c.success
+        case .unlocked: return vaultNearExpiry ? c.warning : c.success
         case .locked: return c.warning
         case .notSetup, .loading: return c.muted
+        }
+    }
+
+    private var vaultSoftBackground: Color {
+        switch vm.vault.status {
+        case .unlocked: return vaultNearExpiry ? c.warningSoft : c.successSoft
+        case .locked: return c.warningSoft
+        case .notSetup, .loading: return c.surfaceSubtle
+        }
+    }
+
+    private var vaultBorderColor: Color {
+        switch vm.vault.status {
+        case .unlocked: return (vaultNearExpiry ? c.warning : c.success).opacity(0.35)
+        case .locked: return c.warning.opacity(0.35)
+        case .notSetup, .loading: return c.border
         }
     }
 

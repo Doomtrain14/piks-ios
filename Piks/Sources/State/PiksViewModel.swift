@@ -702,7 +702,35 @@ public final class PiksViewModel {
 
     // MARK: - Navigation & Media Loading
 
+    public var navTransitionDirection: Int = 1
+    public var navTransitionIsSubPage: Bool = false
+
+    private static let navTabOrder: [NavSection] = [
+        .photos, .favorites, .albums, .places, .trash, .settings, .backup, .admin
+    ]
+
+    private func updateNavTransition(fromSection: NavSection, toSection: NavSection, fromAlbumId: String?, toAlbumId: String?) {
+        let isSubPush = (fromSection == .settings && toSection == .backup) || (fromAlbumId == nil && toAlbumId != nil)
+        let isSubPop = (fromSection == .backup && toSection == .settings) || (fromAlbumId != nil && toAlbumId == nil)
+        if isSubPush {
+            navTransitionDirection = 1
+            navTransitionIsSubPage = true
+        } else if isSubPop {
+            navTransitionDirection = -1
+            navTransitionIsSubPage = true
+        } else {
+            let fromIdx = Self.navTabOrder.firstIndex(of: fromSection) ?? 0
+            let toIdx = Self.navTabOrder.firstIndex(of: toSection) ?? 0
+            navTransitionDirection = toIdx >= fromIdx ? 1 : -1
+            navTransitionIsSubPage = false
+        }
+    }
+
     public func navigate(to target: NavSection) {
+        let prevSection = section
+        let prevAlbumId = selectedAlbumId
+        let nextAlbumId = (section != target && target != .albums) ? nil : selectedAlbumId
+        updateNavTransition(fromSection: prevSection, toSection: target, fromAlbumId: prevAlbumId, toAlbumId: nextAlbumId)
         if section != target {
             selectedIds = []
             if target != .albums { selectedAlbumId = nil }
@@ -728,6 +756,7 @@ public final class PiksViewModel {
     }
 
     public func openAlbum(_ album: AlbumSummary) {
+        updateNavTransition(fromSection: section, toSection: .albums, fromAlbumId: selectedAlbumId, toAlbumId: album.id)
         selectedAlbumId = album.id
         section = .albums
         selectedIds = []
@@ -740,6 +769,7 @@ public final class PiksViewModel {
     }
 
     public func closeAlbumDetail() {
+        updateNavTransition(fromSection: section, toSection: section, fromAlbumId: selectedAlbumId, toAlbumId: nil)
         selectedAlbumId = nil
         selectedIds = []
         Task { await loadAlbums() }
@@ -1842,8 +1872,10 @@ public final class PiksViewModel {
         }
     }
 
-    public func unlockAppLockSuccess() {
-        container.appLockManager.playUnlockChime()
+    public func unlockAppLockSuccess(playChime: Bool = true) {
+        if playChime {
+            container.appLockManager.playUnlockChime()
+        }
         isAppLocked = false
         if settings.appLockSettings.linkVaultUnlock {
             if vault.unlockFromAppLockLink() {

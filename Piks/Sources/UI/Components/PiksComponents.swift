@@ -2,6 +2,40 @@ import SwiftUI
 import UIKit
 import PiksCore
 
+// MARK: - Unified Haptics Helper
+
+public enum PiksHaptics {
+    @MainActor
+    public static func tap() {
+        let gen = UIImpactFeedbackGenerator(style: .light)
+        gen.impactOccurred()
+    }
+
+    @MainActor
+    public static func medium() {
+        let gen = UIImpactFeedbackGenerator(style: .medium)
+        gen.impactOccurred()
+    }
+
+    @MainActor
+    public static func tick() {
+        let gen = UISelectionFeedbackGenerator()
+        gen.selectionChanged()
+    }
+
+    @MainActor
+    public static func success() {
+        let gen = UINotificationFeedbackGenerator()
+        gen.notificationOccurred(.success)
+    }
+
+    @MainActor
+    public static func error() {
+        let gen = UINotificationFeedbackGenerator()
+        gen.notificationOccurred(.error)
+    }
+}
+
 // MARK: - 4-Blade Geometric Piks Shutter Logo (Static, Animated Activity & Android 3-Stage Splash Morph)
 
 public struct PiksShutterLogo: View {
@@ -45,7 +79,7 @@ private struct StaticPiksLogo: View {
     }
 }
 
-/// Looping splash-inspired Piks mark shown beside the search bar while background tasks run (matches Android UploadingPiksLogo).
+/// Looping splash-inspired Piks mark shown beside the search bar while background tasks run (matches Android UploadingPiksLogo 1:1).
 public struct UploadingPiksLogo: View {
     public var size: CGFloat = 28
 
@@ -57,7 +91,7 @@ public struct UploadingPiksLogo: View {
         TimelineView(.animation) { timeline in
             let secs = timeline.date.timeIntervalSinceReferenceDate
             let phase = (secs.truncatingRemainder(dividingBy: 2.2)) / 2.2
-            let morphT = (1.0 - cos(phase * 2.0 * .pi)) * 0.5
+            let morphT = min(1.0, max(0.0, (1.0 - cos(phase * 2.0 * .pi)) * 0.5))
             let spinDeg = phase * 360.0
 
             Canvas { ctx, canvasSize in
@@ -67,31 +101,133 @@ public struct UploadingPiksLogo: View {
 
                 func lerp(_ a: CGFloat, _ b: CGFloat, _ f: CGFloat) -> CGFloat { a + (b - a) * f }
                 let t = CGFloat(morphT)
-                let corner = lerp(24, 40, t) * s
+                let corner = lerp(24, 44, t) * s
+                let contractedLong: CGFloat = 216
 
-                func drawBlade(
+                func drawLoopBlade(
                     _ color: Color,
                     x: CGFloat, y: CGFloat, w: CGFloat, h: CGFloat,
-                    midCx: CGFloat, midCy: CGFloat
+                    nudgeX: CGFloat, nudgeY: CGFloat
                 ) {
-                    let startCx = x + w * 0.5
-                    let startCy = y + h * 0.5
-                    let cx = lerp(startCx, midCx, t)
-                    let cy = lerp(startCy, midCy, t)
-                    let cw = lerp(w, 160, t * 0.45)
-                    let ch = lerp(h, 160, t * 0.45)
+                    let isHorizontal = w > h
+                    let bladeCx = x + w * 0.5
+                    let bladeCy = y + h * 0.5
+                    let cx = bladeCx + nudgeX * t
+                    let cy = bladeCy + nudgeY * t
+                    let cw = isHorizontal ? lerp(w, contractedLong, t) : w
+                    let ch = isHorizontal ? h : lerp(h, contractedLong, t)
                     let r = CGRect(x: ox + (cx - cw * 0.5) * s, y: oy + (cy - ch * 0.5) * s, width: cw * s, height: ch * s)
                     ctx.fill(Path(roundedRect: r, cornerRadius: corner), with: .color(color))
                 }
 
-                drawBlade(Color(hex: 0xEA4335), x: 40, y: 40, w: 276, h: 136, midCx: 205, midCy: 152)
-                drawBlade(Color(hex: 0xFBBC04), x: 336, y: 40, w: 136, h: 276, midCx: 360, midCy: 205)
-                drawBlade(Color(hex: 0x34A853), x: 196, y: 336, w: 276, h: 136, midCx: 307, midCy: 360)
-                drawBlade(Color(hex: 0x448AFF), x: 40, y: 196, w: 136, h: 276, midCx: 152, midCy: 307)
+                drawLoopBlade(Color(hex: 0xEA4335), x: 40, y: 40, w: 276, h: 136, nudgeX: 16, nudgeY: 14)
+                drawLoopBlade(Color(hex: 0xFBBC04), x: 336, y: 40, w: 136, h: 276, nudgeX: -14, nudgeY: 16)
+                drawLoopBlade(Color(hex: 0x34A853), x: 196, y: 336, w: 276, h: 136, nudgeX: -16, nudgeY: -14)
+                drawLoopBlade(Color(hex: 0x448AFF), x: 40, y: 196, w: 136, h: 276, nudgeX: 14, nudgeY: -16)
             }
             .frame(width: size, height: size)
             .rotationEffect(.degrees(spinDeg))
         }
+    }
+}
+
+/// Outro counterpart to AnimatedPiksLogo used on App Lock unlock (matches Android PiksLogoTransformOut 1:1).
+/// At rest renders the crisp 4-blade mark; when `transformingOut` becomes true, pulses briefly,
+/// then morphs the 4 blades back into 4 circular color dots orbiting (+120°) and expanding outward as they dissolve.
+public struct PiksLogoTransformOut: View {
+    public let transformingOut: Bool
+    public var size: CGFloat = 64
+
+    @State private var triggerDate: Date? = nil
+
+    public init(transformingOut: Bool, size: CGFloat = 64) {
+        self.transformingOut = transformingOut
+        self.size = size
+    }
+
+    public var body: some View {
+        Group {
+            if transformingOut, let start = triggerDate {
+                TimelineView(.animation) { timeline in
+                    let elapsed = max(0, timeline.date.timeIntervalSince(start))
+
+                    // Brief anticipation pulse (0 -> 95ms: 1.0 -> 1.12), then expand (95ms -> 535ms: 1.12 -> 1.32)
+                    let scale: Double = {
+                        if elapsed < 0.095 {
+                            return 1.0 + 0.12 * fastOutSlowIn(elapsed / 0.095)
+                        } else {
+                            let p = fastOutSlowIn(min(1, (elapsed - 0.095) / 0.44))
+                            return 1.12 + 0.20 * p
+                        }
+                    }()
+
+                    let morphT = elapsed < 0.095 ? 0.0 : fastOutSlowIn(min(1, (elapsed - 0.095) / 0.39))
+                    let spinDeg = elapsed < 0.095 ? 0.0 : 120.0 * fastOutSlowIn(min(1, (elapsed - 0.095) / 0.46))
+                    let spread = elapsed < 0.095 ? 0.0 : 155.0 * fastOutSlowIn(min(1, (elapsed - 0.095) / 0.45))
+                    let logoAlpha = elapsed < 0.295 ? 1.0 : (1.0 - fastOutSlowIn(min(1, (elapsed - 0.295) / 0.26)))
+
+                    Canvas { ctx, canvasSize in
+                        let s = min(canvasSize.width, canvasSize.height) / 512.0
+                        let ox = (canvasSize.width - 512.0 * s) / 2.0
+                        let oy = (canvasSize.height - 512.0 * s) / 2.0
+                        let t = CGFloat(morphT)
+                        let outOffset = CGFloat(spread)
+
+                        func lerp(_ a: CGFloat, _ b: CGFloat, _ f: CGFloat) -> CGFloat { a + (b - a) * f }
+                        let corner = lerp(24, 56, t) * s
+                        let dotShrink = min(1, max(0, (t - 0.35) / 0.65))
+                        let dotSize = lerp(112, 76, dotShrink)
+
+                        func drawUnmorphBlade(
+                            _ color: Color,
+                            startX: CGFloat, startY: CGFloat, startW: CGFloat, startH: CGFloat,
+                            dotCx: CGFloat, dotCy: CGFloat,
+                            dirX: CGFloat, dirY: CGFloat
+                        ) {
+                            let startCx = startX + startW * 0.5
+                            let startCy = startY + startH * 0.5
+                            let cx = lerp(startCx, dotCx, t) + dirX * outOffset
+                            let cy = lerp(startCy, dotCy, t) + dirY * outOffset
+                            let w = lerp(startW, dotSize, t)
+                            let h = lerp(startH, dotSize, t)
+                            let r = CGRect(
+                                x: ox + (cx - w * 0.5) * s,
+                                y: oy + (cy - h * 0.5) * s,
+                                width: w * s,
+                                height: h * s
+                            )
+                            ctx.fill(Path(roundedRect: r, cornerRadius: corner), with: .color(color))
+                        }
+
+                        drawUnmorphBlade(Color(hex: 0xEA4335), startX: 40, startY: 40, startW: 276, startH: 136, dotCx: 210, dotCy: 166, dirX: -0.45, dirY: -0.89)
+                        drawUnmorphBlade(Color(hex: 0xFBBC04), startX: 336, startY: 40, startW: 136, startH: 276, dotCx: 346, dotCy: 210, dirX: 0.89, dirY: -0.45)
+                        drawUnmorphBlade(Color(hex: 0x34A853), startX: 196, startY: 336, startW: 276, startH: 136, dotCx: 302, dotCy: 346, dirX: 0.45, dirY: 0.89)
+                        drawUnmorphBlade(Color(hex: 0x448AFF), startX: 40, startY: 196, startW: 136, startH: 276, dotCx: 166, dotCy: 302, dirX: -0.89, dirY: 0.45)
+                    }
+                    .frame(width: size, height: size)
+                    .opacity(logoAlpha)
+                    .scaleEffect(scale)
+                    .rotationEffect(.degrees(spinDeg))
+                }
+            } else {
+                StaticPiksLogo(size: size)
+            }
+        }
+        .onChange(of: transformingOut) { _, active in
+            triggerDate = active ? Date() : nil
+        }
+        .onAppear {
+            if transformingOut && triggerDate == nil {
+                triggerDate = Date()
+            }
+        }
+    }
+
+    private func fastOutSlowIn(_ x: Double) -> Double {
+        let clamped = min(1, max(0, x))
+        return clamped < 0.5
+            ? 4.0 * clamped * clamped * clamped
+            : 1.0 - pow(-2.0 * clamped + 2.0, 3.0) / 2.0
     }
 }
 
@@ -661,42 +797,70 @@ public struct PiksToastBanner: View {
     let onDismiss: () -> Void
 
     @State private var remainingSec: Int = 5
-    @State private var progress: Double = 1.0
+
+    private var hasUndo: Bool {
+        toast.undoLabel != nil && toast.onUndo != nil
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Text(toast.message)
                     .font(.piks(13.5, weight: .medium))
                     .foregroundStyle(c.ink)
                     .lineLimit(2)
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 if let undoLabel = toast.undoLabel, let onUndo = toast.onUndo {
                     Button {
-                        onUndo()
+                        PiksHaptics.tap()
                         onDismiss()
+                        onUndo()
                     } label: {
                         Text("\(undoLabel) (\(max(1, remainingSec))s)")
                             .font(.piks(12.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
+                            .foregroundStyle(c.accentInk)
+                            .padding(.horizontal, 11)
                             .padding(.vertical, 6)
-                            .background(c.accent)
-                            .clipShape(Capsule())
+                            .background(c.accentSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(c.accent.opacity(0.35), lineWidth: 1)
+                            )
                     }
                     .buttonStyle(.plain)
                 }
+                Button {
+                    PiksHaptics.tap()
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(c.subtle)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss")
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
             .padding(.vertical, 10)
 
-            if toast.undoLabel != nil {
-                GeometryReader { geo in
-                    Rectangle()
-                        .fill(c.accent)
-                        .frame(width: geo.size.width * max(0, min(1, progress)), height: 3)
+            // Smooth 60-120fps GPU-driven linear countdown bar
+            if hasUndo {
+                TimelineView(.animation) { timeline in
+                    let nowMs = timeline.date.timeIntervalSince1970 * 1000.0
+                    let remMs = max(0.0, Double(toast.expiresAtMs) - nowMs)
+                    let frac = min(1.0, max(0.0, remMs / Double(max(1, toast.durationMs))))
+                    ZStack(alignment: .leading) {
+                        Rectangle().fill(c.surfaceSubtle)
+                        Rectangle()
+                            .fill(c.accent)
+                            .scaleEffect(x: CGFloat(frac), y: 1.0, anchor: .leading)
+                    }
+                    .frame(height: 3)
                 }
-                .frame(height: 3)
             }
         }
         .background(c.surfaceRaised)
@@ -708,13 +872,13 @@ public struct PiksToastBanner: View {
             while !Task.isCancelled {
                 let now = Int64(Date().timeIntervalSince1970 * 1000)
                 let rem = max(0, toast.expiresAtMs - now)
-                remainingSec = Int(ceil(Double(rem) / 1000.0))
-                progress = Double(rem) / Double(max(1, toast.durationMs))
+                let nextSec = max(1, Int(ceil(Double(rem) / 1000.0)))
+                if remainingSec != nextSec { remainingSec = nextSec }
                 if rem <= 0 {
                     onDismiss()
                     break
                 }
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try? await Task.sleep(nanoseconds: 200_000_000)
             }
         }
     }

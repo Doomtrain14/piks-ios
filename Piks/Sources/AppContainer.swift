@@ -101,12 +101,32 @@ public final class AppContainer: @unchecked Sendable {
         self.uploadPipeline = UploadPipeline(api: api, vault: vaultManager, db: database)
         self.localSpaceCleaner = LocalSpaceCleaner(db: database)
 
+        let apiRef = self.api
+        let cookieRef = self.cookieStore
+        let settingsForNotif = self.settingsStore
         self.backupCoordinator = BackgroundBackupCoordinator(
             db: database,
             settings: settingsStore,
             pipeline: uploadPipeline,
             onUploadedMedia: { [weak self] in
                 self?.onUploadCompletedRefresh?()
+            },
+            onCheckNotifications: {
+                guard cookieRef.hasSessionCookie(), !settingsForNotif.serverUrl.isEmpty else { return }
+                let cachedUserId = settingsForNotif.getCachedUserProfile(serverUrl: settingsForNotif.serverUrl)?.id
+                guard let resp = try? await apiRef.listNotifications(unreadOnly: true, limit: 30) else { return }
+                for notif in resp.notifications where !notif.isRead {
+                    guard notif.actorUserId != cachedUserId else { continue }
+                    if PiksNotificationManager.shared.markSeenIfNew(notif.id) {
+                        PiksNotificationManager.shared.notifyAlbumComment(
+                            albumId: notif.albumId,
+                            albumName: notif.albumName,
+                            senderName: notif.actorDisplayName,
+                            messagePreview: notif.messagePreview,
+                            isReply: notif.type == "album_reply" || notif.type == "reply"
+                        )
+                    }
+                }
             }
         )
         self.mediaScanner = DeviceMediaScanner { [weak self] in

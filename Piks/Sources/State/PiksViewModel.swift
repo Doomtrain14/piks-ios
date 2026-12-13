@@ -265,7 +265,23 @@ public final class PiksViewModel {
         }
     }
 
+    public func openAlbumChatById(_ albumId: String) {
+        if let existing = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId }) {
+            openAlbum(existing.id)
+            openAlbumChat(album: existing)
+            return
+        }
+        Task {
+            await loadAlbums()
+            if let found = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId }) {
+                openAlbum(found.id)
+                openAlbumChat(album: found)
+            }
+        }
+    }
+
     public func startNotificationPolling() {
+        notificationsUnsupportedOnServer = false
         guard notificationPollTask == nil else { return }
         notificationPollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -273,19 +289,21 @@ public final class PiksViewModel {
                 if self.user != nil && !self.notificationsUnsupportedOnServer {
                     await self.pollNotificationsOnce()
                 }
-                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                try? await Task.sleep(nanoseconds: 10_000_000_000)
             }
         }
     }
 
     public func pollNotificationsOnce() async {
-        guard user != nil, !notificationsUnsupportedOnServer else { return }
+        guard let currentUser = user, !notificationsUnsupportedOnServer else { return }
         do {
             let resp = try await container.api.listNotifications(unreadOnly: true, limit: 30)
             var counts: [String: Int] = [:]
             for notif in resp.notifications where !notif.isRead {
                 counts[notif.albumId, default: 0] += 1
-                if seenNotificationIds.insert(notif.id).inserted {
+                let isNew = seenNotificationIds.insert(notif.id).inserted
+                    && PiksNotificationManager.shared.markSeenIfNew(notif.id)
+                if isNew {
                     // Only fire OS alert if user isn't currently inside this album's chat sheet
                     let viewingSameChat: Bool = {
                         if case .albumChat(let alb, _) = activeSheet {
@@ -293,13 +311,13 @@ public final class PiksViewModel {
                         }
                         return false
                     }()
-                    if !viewingSameChat && notif.actorUserId != user?.id {
+                    if !viewingSameChat && notif.actorUserId != currentUser.id {
                         PiksNotificationManager.shared.notifyAlbumComment(
                             albumId: notif.albumId,
                             albumName: notif.albumName,
                             senderName: notif.actorDisplayName,
                             messagePreview: notif.messagePreview,
-                            isReply: notif.type == "album_reply"
+                            isReply: notif.type == "album_reply" || notif.type == "reply"
                         )
                     }
                 }
@@ -946,6 +964,11 @@ public final class PiksViewModel {
         section = .photos
         showInitialSetupWizard = false
         isAppLocked = false
+        notificationPollTask?.cancel()
+        notificationPollTask = nil
+        seenNotificationIds.removeAll()
+        unreadAlbumCommentCounts = [:]
+        PiksNotificationManager.shared.clearSeenNotifications()
         showToast("Signed out")
     }
 
@@ -993,6 +1016,10 @@ public final class PiksViewModel {
         await loadMedia(reset: true)
         await loadMemories()
         await checkActiveEmptyTrashJob()
+
+        PiksNotificationManager.shared.requestAuthorizationIfNeeded()
+        startNotificationPolling()
+        Task { await pollNotificationsOnce() }
 
         if settings.backupSettings.autoBackupEnabled {
             container.mediaScanner.startObserving()

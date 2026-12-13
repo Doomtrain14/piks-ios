@@ -22,6 +22,7 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
     private let settings: SettingsStore
     private let pipeline: UploadPipeline
     private let onUploadedMedia: @Sendable () -> Void
+    private let onCheckNotifications: (@Sendable () async -> Void)?
 
     private let lock = NSLock()
     private var runningTask: Task<Void, Never>? = nil
@@ -34,12 +35,14 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
         db: PiksDatabase,
         settings: SettingsStore,
         pipeline: UploadPipeline,
-        onUploadedMedia: @escaping @Sendable () -> Void
+        onUploadedMedia: @escaping @Sendable () -> Void,
+        onCheckNotifications: (@Sendable () async -> Void)? = nil
     ) {
         self.db = db
         self.settings = settings
         self.pipeline = pipeline
         self.onUploadedMedia = onUploadedMedia
+        self.onCheckNotifications = onCheckNotifications
 
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self else { return }
@@ -98,7 +101,7 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
             req.earliestBeginDate = Date(timeIntervalSinceNow: 60)
             try? BGTaskScheduler.shared.submit(req)
         }
-        if cfg.autoBackupEnabled {
+        if cfg.autoBackupEnabled || onCheckNotifications != nil {
             let scanReq = BGAppRefreshTaskRequest(identifier: Self.scanTaskIdentifier)
             scanReq.earliestBeginDate = Date(timeIntervalSinceNow: 15 * 60)
             try? BGTaskScheduler.shared.submit(scanReq)
@@ -335,6 +338,9 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
             guard let self else {
                 task.setTaskCompleted(success: false)
                 return
+            }
+            if let checkNotifs = self.onCheckNotifications {
+                await checkNotifs()
             }
             let added = self.scanAndEnqueueAutoBackup(triggerUpload: false)
             if added > 0 {

@@ -1,13 +1,17 @@
 import Foundation
 import UserNotifications
 
-/// Native iOS local notification helper for upload and download completion banners
+/// Native iOS local notification helper for upload, download, and shared album chat banners
 /// (works in both background and foreground via UNUserNotificationCenterDelegate).
 public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
     public static let shared = PiksNotificationManager()
 
+    private static let seenIdsKey = "piks.seenNotificationIds.v1"
+    private static let maxSeenIds = 200
+
     private let lock = NSLock()
     private var requestedAuth = false
+    public var onOpenAlbumChat: (@MainActor @Sendable (String) -> Void)?
 
     private override init() {
         super.init()
@@ -15,6 +19,29 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
 
     public func registerDelegate() {
         UNUserNotificationCenter.current().delegate = self
+    }
+
+    /// Marks a notification ID as seen (persisted across foreground & background refresh).
+    /// Returns true if this is the first time seeing the ID.
+    public func markSeenIfNew(_ id: String) -> Bool {
+        lock.withLock {
+            var list = UserDefaults.standard.stringArray(forKey: Self.seenIdsKey) ?? []
+            if list.contains(id) {
+                return false
+            }
+            list.append(id)
+            if list.count > Self.maxSeenIds {
+                list.removeFirst(list.count - Self.maxSeenIds)
+            }
+            UserDefaults.standard.set(list, forKey: Self.seenIdsKey)
+            return true
+        }
+    }
+
+    public func clearSeenNotifications() {
+        lock.withLock {
+            UserDefaults.standard.removeObject(forKey: Self.seenIdsKey)
+        }
     }
 
     public func requestAuthorizationIfNeeded() {
@@ -27,6 +54,26 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
+    /// Ensures notification permission is resolved before submitting the request so the
+    /// very first alert is never dropped while the iOS permission prompt is pending.
+    private func scheduleAfterAuth(_ request: UNNotificationRequest) {
+        let center = UNUserNotificationCenter.current()
+        center.getNotificationSettings { settings in
+            switch settings.authorizationStatus {
+            case .authorized, .provisional, .ephemeral:
+                center.add(request, withCompletionHandler: nil)
+            case .notDetermined:
+                center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                    if granted {
+                        center.add(request, withCompletionHandler: nil)
+                    }
+                }
+            default:
+                break
+            }
+        }
+    }
+
     public func notifyUploadComplete(
         uploaded: Int,
         skippedDuplicates: Int = 0,
@@ -34,7 +81,6 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         singleFilename: String? = nil
     ) {
         guard uploaded > 0 || failed > 0 else { return }
-        requestAuthorizationIfNeeded()
 
         let content = UNMutableNotificationContent()
         if failed > 0 && uploaded > 0 {
@@ -62,7 +108,7 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+        scheduleAfterAuth(req)
     }
 
     public func notifyDownloadComplete(
@@ -71,7 +117,6 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         singleFilename: String? = nil
     ) {
         guard saved > 0 || failed > 0 else { return }
-        requestAuthorizationIfNeeded()
 
         let content = UNMutableNotificationContent()
         if failed > 0 && saved > 0 {
@@ -94,7 +139,7 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+        scheduleAfterAuth(req)
     }
 
     public func notifyAlbumComment(
@@ -104,20 +149,22 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         messagePreview: String,
         isReply: Bool = false
     ) {
-        requestAuthorizationIfNeeded()
-
         let content = UNMutableNotificationContent()
         content.title = isReply ? "\(senderName) replied in \(albumName)" : "\(senderName) in \(albumName)"
         content.body = messagePreview.isEmpty ? "New message in shared album" : messagePreview
         content.sound = .default
+        content.threadIdentifier = "piks.album.chat.\(albumId)"
         content.userInfo = ["albumId": albumId]
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .active
+        }
 
         let req = UNNotificationRequest(
             identifier: "piks.album.comment.\(albumId).\(UUID().uuidString)",
             content: content,
             trigger: nil
         )
-        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+        scheduleAfterAuth(req)
     }
 
     // Show crisp banner + sound even while Piks is active in the foreground
@@ -127,5 +174,20 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         completionHandler([.banner, .sound, .list])
+    }
+
+    // Open the shared album chat when the user taps an album chat notification
+    public func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let albumId = response.notification.request.content.userInfo["albumId"] as? String, !albumId.isEmpty {
+            let handler = onOpenAlbumChat
+            Task { @MainActor in
+                handler?(albumId)
+            }
+        }
+        completionHandler()
     }
 }

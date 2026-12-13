@@ -12,6 +12,9 @@ struct PiksApp: App {
         let c = AppContainer()
         c.backupCoordinator.registerBackgroundTasks()
         let vm = PiksViewModel(container: c)
+        PiksNotificationManager.shared.onOpenAlbumChat = { [weak vm] albumId in
+            vm?.openAlbumChatById(albumId)
+        }
         _container = State(initialValue: c)
         _viewModel = State(initialValue: vm)
     }

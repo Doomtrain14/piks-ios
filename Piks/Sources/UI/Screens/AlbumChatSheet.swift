@@ -1,8 +1,129 @@
 import SwiftUI
 import PiksCore
 
+/// Speech-bubble shape with a smooth curved tail on the bottom-right (`isMine`) or bottom-left (`!isMine`).
+private struct ChatBubbleShape: Shape {
+    let isMine: Bool
+    let cornerRadius: CGFloat = 16
+    let tailWidth: CGFloat = 7
+
+    func path(in rect: CGRect) -> Path {
+        let r = min(cornerRadius, rect.height / 2, (rect.width - tailWidth) / 2)
+        let tw = tailWidth
+        var path = Path()
+
+        if isMine {
+            let right = rect.maxX - tw
+            let bottom = rect.maxY
+            path.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+            path.addLine(to: CGPoint(x: right - r, y: rect.minY))
+            path.addArc(
+                center: CGPoint(x: right - r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(-90),
+                endAngle: .degrees(0),
+                clockwise: false
+            )
+            path.addLine(to: CGPoint(x: right, y: bottom - 12))
+            // Smooth bottom-right outgoing tail
+            path.addQuadCurve(
+                to: CGPoint(x: rect.maxX, y: bottom - 1),
+                control: CGPoint(x: right, y: bottom - 3)
+            )
+            path.addQuadCurve(
+                to: CGPoint(x: right - 9, y: bottom),
+                control: CGPoint(x: right - 2, y: bottom + 1)
+            )
+            path.addLine(to: CGPoint(x: rect.minX + r, y: bottom))
+            path.addArc(
+                center: CGPoint(x: rect.minX + r, y: bottom - r),
+                radius: r,
+                startAngle: .degrees(90),
+                endAngle: .degrees(180),
+                clockwise: false
+            )
+            path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+            path.addArc(
+                center: CGPoint(x: rect.minX + r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        } else {
+            let left = rect.minX + tw
+            let bottom = rect.maxY
+            path.move(to: CGPoint(x: left + r, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+            path.addArc(
+                center: CGPoint(x: rect.maxX - r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(-90),
+                endAngle: .degrees(0),
+                clockwise: false
+            )
+            path.addLine(to: CGPoint(x: rect.maxX, y: bottom - r))
+            path.addArc(
+                center: CGPoint(x: rect.maxX - r, y: bottom - r),
+                radius: r,
+                startAngle: .degrees(0),
+                endAngle: .degrees(90),
+                clockwise: false
+            )
+            path.addLine(to: CGPoint(x: left + 9, y: bottom))
+            // Smooth bottom-left incoming tail
+            path.addQuadCurve(
+                to: CGPoint(x: rect.minX, y: bottom - 1),
+                control: CGPoint(x: left + 2, y: bottom + 1)
+            )
+            path.addQuadCurve(
+                to: CGPoint(x: left, y: bottom - 12),
+                control: CGPoint(x: left, y: bottom - 3)
+            )
+            path.addLine(to: CGPoint(x: left, y: rect.minY + r))
+            path.addArc(
+                center: CGPoint(x: left + r, y: rect.minY + r),
+                radius: r,
+                startAngle: .degrees(180),
+                endAngle: .degrees(270),
+                clockwise: false
+            )
+        }
+
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Animates newly sent or received chat bubbles in with a crisp directional spring pop.
+private struct ChatBubblePopModifier: ViewModifier {
+    let isMine: Bool
+    let animate: Bool
+    @State private var shown: Bool
+
+    init(isMine: Bool, animate: Bool) {
+        self.isMine = isMine
+        self.animate = animate
+        self._shown = State(initialValue: !animate)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shown ? 1 : 0)
+            .scaleEffect(shown ? 1 : 0.84, anchor: isMine ? .bottomTrailing : .bottomLeading)
+            .offset(x: shown ? 0 : (isMine ? 28 : -28), y: shown ? 0 : 12)
+            .onAppear {
+                guard animate && !shown else { return }
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
+                    shown = true
+                }
+            }
+    }
+}
+
 /// Shared Album Conversation sheet supporting:
-/// - Album-wide messages
+/// - Distinct outgoing (right, accent + right tail) & incoming (left, neutral + left tail) chat bubbles
+/// - Spring pop + slide animations when sending and receiving messages
 /// - Threaded replies to any comment or reply
 /// - Emoji reactions on any message (tap pill to toggle, or pick from quick bar)
 /// - Photo-linked comments (pre-attached from Lightbox or tapped inline to jump to the photo)
@@ -16,6 +137,9 @@ public struct AlbumChatSheet: View {
     @State private var attachedMedia: MediaItem?
 
     @State private var comments: [AlbumComment] = []
+    @State private var initialLoadDone = false
+    @State private var animatedCommentIds: Set<String> = []
+    @State private var sendPulse = false
     @State private var loading = true
     @State private var sending = false
     @State private var serverUnsupported = false
@@ -68,18 +192,26 @@ public struct AlbumChatSheet: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 12) {
+                            LazyVStack(alignment: .leading, spacing: 10) {
                                 ForEach(comments) { comment in
-                                    commentRow(comment)
+                                    let isMine = comment.userId == vm.user?.id
+                                    commentRow(comment, isMine: isMine)
+                                        .modifier(
+                                            ChatBubblePopModifier(
+                                                isMine: isMine,
+                                                animate: animatedCommentIds.contains(comment.id)
+                                            )
+                                        )
                                         .id(comment.id)
                                 }
                             }
-                            .padding(14)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 14)
                         }
                         .scrollDismissesKeyboard(.interactively)
-                        .onChange(of: comments.count) { _, _ in
-                            if let lastId = comments.last?.id {
-                                withAnimation(.easeOut(duration: 0.2)) {
+                        .onChange(of: comments.last?.id) { _, lastId in
+                            if let lastId {
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
                                     proxy.scrollTo(lastId, anchor: .bottom)
                                 }
                             }
@@ -113,9 +245,9 @@ public struct AlbumChatSheet: View {
             .task(id: album.id) {
                 await loadComments(initial: true)
                 await vm.markAlbumCommentsRead(albumId: album.id)
-                // Lightweight live poll while chat is open
+                // Snappy 4s live poll while chat is open so incoming messages animate in right away
                 while !Task.isCancelled && !serverUnsupported {
-                    try? await Task.sleep(nanoseconds: 8_000_000_000)
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
                     guard !Task.isCancelled else { break }
                     await loadComments(initial: false)
                 }
@@ -137,56 +269,75 @@ public struct AlbumChatSheet: View {
         .background(c.warningSoft)
     }
 
-    private func commentRow(_ comment: AlbumComment) -> some View {
-        let isMine = comment.userId == vm.user?.id
+    private func commentRow(_ comment: AlbumComment, isMine: Bool) -> some View {
         let canDelete = isMine || (!album.isSharedWithMe)
         let parent = comment.parentId.flatMap { commentsById[$0] }
         let replyAuthor = comment.replyToDisplayName ?? parent?.displayName
         let replySnippet = comment.replyToBody ?? parent?.body
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 10) {
+        let primaryText: Color = isMine ? .white : c.ink
+        let secondaryText: Color = isMine ? Color.white.opacity(0.78) : c.subtle
+        let actionTint: Color = isMine ? Color.white.opacity(0.82) : c.muted
+        let innerCardBg: Color = isMine ? Color.white.opacity(0.16) : c.surfaceSubtle
+        let innerCardBorder: Color = isMine ? Color.white.opacity(0.22) : c.border
+        let bubbleShape = ChatBubbleShape(isMine: isMine)
+
+        return HStack(alignment: .bottom, spacing: 6) {
+            if isMine {
+                Spacer(minLength: 44)
+            } else {
                 PiksAvatarView(
                     userId: comment.userId,
                     displayName: comment.displayName,
                     hasAvatar: comment.hasAvatar,
                     avatarVersion: comment.avatarUpdatedAt,
                     prefetcher: vm.container.prefetcher,
-                    size: 32
+                    size: 28
                 )
+                .padding(.bottom, 2)
+            }
 
+            VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
+                // Bubble body with left/right curved tail
                 VStack(alignment: .leading, spacing: 6) {
+                    // Top metadata row (sender name for others, timestamp + quick actions)
                     HStack(spacing: 6) {
-                        Text(comment.displayName)
-                            .font(.piks(13.5, weight: .semibold))
-                            .foregroundStyle(isMine ? c.accent : c.ink)
-                            .lineLimit(1)
+                        if !isMine {
+                            Text(comment.displayName)
+                                .font(.piks(12, weight: .bold))
+                                .foregroundStyle(c.accent)
+                                .lineLimit(1)
+                        }
                         Text(relativeTime(comment.createdAt))
-                            .font(.piks(11))
-                            .foregroundStyle(c.subtle)
-                        Spacer()
+                            .font(.piks(10.5))
+                            .foregroundStyle(secondaryText)
+
+                        Spacer(minLength: 8)
+
                         Button {
                             PiksHaptics.tick()
-                            withAnimation(.easeInOut(duration: 0.16)) {
+                            withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
                                 reactionPickerTargetId = (reactionPickerTargetId == comment.id) ? nil : comment.id
                             }
                         } label: {
                             Image(systemName: "face.smiling")
-                                .font(.system(size: 14))
-                                .foregroundStyle(c.muted)
-                                .frame(width: 26, height: 24)
+                                .font(.system(size: 13))
+                                .foregroundStyle(actionTint)
+                                .frame(width: 22, height: 20)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
 
                         Button {
                             PiksHaptics.tick()
-                            replyingTo = comment
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                replyingTo = comment
+                            }
                         } label: {
                             Image(systemName: "arrowshape.turn.up.left")
-                                .font(.system(size: 13))
-                                .foregroundStyle(c.muted)
-                                .frame(width: 26, height: 24)
+                                .font(.system(size: 12))
+                                .foregroundStyle(actionTint)
+                                .frame(width: 22, height: 20)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -197,9 +348,9 @@ public struct AlbumChatSheet: View {
                                 Task { await deleteComment(comment) }
                             } label: {
                                 Image(systemName: "trash")
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(c.danger.opacity(0.85))
-                                    .frame(width: 24, height: 24)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(isMine ? Color.white.opacity(0.82) : c.danger.opacity(0.85))
+                                    .frame(width: 20, height: 20)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -210,22 +361,22 @@ public struct AlbumChatSheet: View {
                     if let replyAuthor, let replySnippet, !replySnippet.isEmpty {
                         HStack(spacing: 6) {
                             RoundedRectangle(cornerRadius: 1.5)
-                                .fill(c.accent)
+                                .fill(isMine ? Color.white.opacity(0.85) : c.accent)
                                 .frame(width: 3)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(replyAuthor)
                                     .font(.piks(11, weight: .semibold))
-                                    .foregroundStyle(c.accentInk)
+                                    .foregroundStyle(isMine ? .white : c.accentInk)
                                 Text(replySnippet)
                                     .font(.piks(11.5))
-                                    .foregroundStyle(c.muted)
+                                    .foregroundStyle(isMine ? Color.white.opacity(0.85) : c.muted)
                                     .lineLimit(2)
                             }
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(c.surfaceSubtle)
+                        .background(innerCardBg)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
 
@@ -245,94 +396,110 @@ public struct AlbumChatSheet: View {
                                     shareKeyVersion: vm.vault.shareKeyVersion,
                                     maxPixelSize: 160
                                 )
-                                .frame(width: 48, height: 48)
+                                .frame(width: 46, height: 46)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Commented on a photo")
                                         .font(.piks(12, weight: .semibold))
-                                        .foregroundStyle(c.ink)
-                                    Text("Tap to view in Lightbox")
+                                        .foregroundStyle(primaryText)
+                                    Text("Tap to view")
                                         .font(.piks(11))
-                                        .foregroundStyle(c.accent)
+                                        .foregroundStyle(isMine ? Color.white.opacity(0.85) : c.accent)
                                 }
                                 Spacer(minLength: 4)
                                 Image(systemName: "chevron.right")
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(c.subtle)
+                                    .foregroundStyle(secondaryText)
                             }
                             .padding(6)
-                            .background(c.surfaceSubtle)
+                            .background(innerCardBg)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(innerCardBorder, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
                     }
 
                     Text(comment.body)
-                        .font(.piks(14))
-                        .foregroundStyle(c.ink)
+                        .font(.piks(14.5))
+                        .foregroundStyle(primaryText)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.top, 9)
+                .padding(.bottom, 10)
+                .padding(.leading, isMine ? 12 : 19)
+                .padding(.trailing, isMine ? 19 : 12)
+                .background(
+                    bubbleShape.fill(isMine ? c.accent : c.surface)
+                )
+                .overlay(
+                    bubbleShape.stroke(isMine ? Color.clear : c.border, lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(isMine ? 0.10 : 0.04), radius: 3, y: 1)
 
-                    // Quick emoji reaction bar (toggled per message)
-                    if reactionPickerTargetId == comment.id {
-                        HStack(spacing: 6) {
-                            ForEach(Self.quickEmojis, id: \.self) { emoji in
-                                Button {
-                                    PiksHaptics.tick()
-                                    reactionPickerTargetId = nil
-                                    Task { await toggleReaction(comment: comment, emoji: emoji) }
-                                } label: {
-                                    Text(emoji)
-                                        .font(.system(size: 18))
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 4)
-                                        .background(c.surfaceRaised)
-                                        .clipShape(Capsule())
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(5)
-                        .background(c.surfaceSubtle)
-                        .clipShape(Capsule())
-                        .overlay(Capsule().stroke(c.border, lineWidth: 1))
-                        .transition(.scale(scale: 0.9).combined(with: .opacity))
-                    }
-
-                    // Existing reaction pills (tap to toggle your reaction)
-                    if !comment.reactions.isEmpty {
-                        FlowChipsView(items: comment.reactions.filter { $0.count > 0 }) { rx in
+                // Quick emoji reaction bar (toggled per message)
+                if reactionPickerTargetId == comment.id {
+                    HStack(spacing: 5) {
+                        ForEach(Self.quickEmojis, id: \.self) { emoji in
                             Button {
                                 PiksHaptics.tick()
-                                Task { await toggleReaction(comment: comment, emoji: rx.emoji) }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(rx.emoji).font(.system(size: 13))
-                                    Text("\(rx.count)")
-                                        .font(.piks(11.5, weight: .semibold))
-                                        .foregroundStyle(rx.reactedByMe ? c.accentInk : c.muted)
+                                withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
+                                    reactionPickerTargetId = nil
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(rx.reactedByMe ? c.accentSoft : c.surfaceSubtle)
-                                .clipShape(Capsule())
-                                .overlay(
-                                    Capsule().stroke(
-                                        rx.reactedByMe ? c.accent.opacity(0.45) : c.border,
-                                        lineWidth: 1
-                                    )
-                                )
+                                Task { await toggleReaction(comment: comment, emoji: emoji) }
+                            } label: {
+                                Text(emoji)
+                                    .font(.system(size: 18))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 4)
+                                    .background(c.surfaceRaised)
+                                    .clipShape(Capsule())
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(5)
+                    .background(c.surface)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(c.border, lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.08), radius: 4, y: 2)
+                    .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+
+                // Existing reaction pills (tap to toggle your reaction)
+                let activeReactions = comment.reactions.filter { $0.count > 0 }
+                if !activeReactions.isEmpty {
+                    FlowChipsView(items: activeReactions) { rx in
+                        Button {
+                            PiksHaptics.tick()
+                            Task { await toggleReaction(comment: comment, emoji: rx.emoji) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(rx.emoji).font(.system(size: 13))
+                                Text("\(rx.count)")
+                                    .font(.piks(11.5, weight: .semibold))
+                                    .foregroundStyle(rx.reactedByMe ? c.accentInk : c.muted)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(rx.reactedByMe ? c.accentSoft : c.surface)
+                            .clipShape(Capsule())
+                            .overlay(
+                                Capsule().stroke(
+                                    rx.reactedByMe ? c.accent.opacity(0.45) : c.border,
+                                    lineWidth: 1
+                                )
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(isMine ? .trailing : .leading, 8)
                 }
             }
+
+            if !isMine {
+                Spacer(minLength: 44)
+            }
         }
-        .padding(10)
-        .background(c.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
     }
 
     private var composerBar: some View {
@@ -356,7 +523,7 @@ public struct AlbumChatSheet: View {
                     }
                     Spacer()
                     Button {
-                        replyingTo = nil
+                        withAnimation(.easeOut(duration: 0.15)) { replyingTo = nil }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(c.subtle)
@@ -368,6 +535,7 @@ public struct AlbumChatSheet: View {
                 .background(c.accentSoft)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             // Attached specific photo chip (from Lightbox)
@@ -392,7 +560,7 @@ public struct AlbumChatSheet: View {
                     }
                     Spacer()
                     Button {
-                        attachedMedia = nil
+                        withAnimation(.easeOut(duration: 0.15)) { attachedMedia = nil }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(c.subtle)
@@ -404,6 +572,7 @@ public struct AlbumChatSheet: View {
                 .background(c.surfaceSubtle)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .padding(.horizontal, 12)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             HStack(spacing: 8) {
@@ -424,6 +593,14 @@ public struct AlbumChatSheet: View {
                 let canSend = !draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending && !serverUnsupported
                 Button {
                     PiksHaptics.tap()
+                    withAnimation(.spring(response: 0.22, dampingFraction: 0.5)) {
+                        sendPulse = true
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.7)) {
+                            sendPulse = false
+                        }
+                    }
                     Task { await sendMessage() }
                 } label: {
                     Group {
@@ -438,6 +615,7 @@ public struct AlbumChatSheet: View {
                     .frame(width: 38, height: 38)
                     .background(canSend ? c.accent : c.subtle.opacity(0.4))
                     .clipShape(Circle())
+                    .scaleEffect(sendPulse ? 0.84 : 1.0)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSend)
@@ -453,7 +631,25 @@ public struct AlbumChatSheet: View {
         defer { if initial { loading = false } }
         do {
             let res = try await vm.container.api.listAlbumComments(albumId: album.id)
-            comments = res.comments
+            let existingIds = Set(comments.map(\.id))
+            if initialLoadDone {
+                let newlyArrived = res.comments.filter { !existingIds.contains($0.id) }
+                if !newlyArrived.isEmpty {
+                    for cItem in newlyArrived {
+                        animatedCommentIds.insert(cItem.id)
+                    }
+                    withAnimation(.spring(response: 0.36, dampingFraction: 0.76)) {
+                        comments = res.comments
+                    }
+                    // Keep notifications marked read while actively viewing this chat
+                    await vm.markAlbumCommentsRead(albumId: album.id)
+                } else {
+                    comments = res.comments
+                }
+            } else {
+                comments = res.comments
+                initialLoadDone = true
+            }
             serverUnsupported = false
             errorMessage = nil
         } catch let err as ApiException where err.status == 404 {
@@ -478,10 +674,13 @@ public struct AlbumChatSheet: View {
                 parentId: replyingTo?.id,
                 mediaId: attachedMedia?.id
             )
-            comments.append(created)
-            draftText = ""
-            replyingTo = nil
-            attachedMedia = nil
+            animatedCommentIds.insert(created.id)
+            withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
+                comments.append(created)
+                draftText = ""
+                replyingTo = nil
+                attachedMedia = nil
+            }
         } catch let err as ApiException where err.status == 404 {
             serverUnsupported = true
         } catch {
@@ -492,7 +691,9 @@ public struct AlbumChatSheet: View {
     private func deleteComment(_ comment: AlbumComment) async {
         do {
             try await vm.container.api.deleteAlbumComment(albumId: album.id, commentId: comment.id)
-            comments.removeAll { $0.id == comment.id }
+            withAnimation(.easeOut(duration: 0.2)) {
+                comments.removeAll { $0.id == comment.id }
+            }
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -506,7 +707,9 @@ public struct AlbumChatSheet: View {
                 emoji: emoji
             )
             if let idx = comments.firstIndex(where: { $0.id == updated.id }) {
-                comments[idx] = updated
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
+                    comments[idx] = updated
+                }
             }
         } catch {
             errorMessage = error.localizedDescription

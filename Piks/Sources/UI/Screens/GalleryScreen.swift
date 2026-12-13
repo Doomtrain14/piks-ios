@@ -760,23 +760,24 @@ public struct GalleryScreen: View {
                             .clipShape(Circle())
                     }
                 } else {
-                    if album.canUpload {
-                        Button {
-                            PiksHaptics.tap()
-                            vm.showUploadSheet = true
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "icloud.and.arrow.up").font(.system(size: 12, weight: .semibold))
-                                Text("Upload").font(.piks(12.5, weight: .semibold))
-                            }
-                            .foregroundStyle(c.accentInk)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .background(c.accentSoft)
-                            .clipShape(Capsule())
+                    Button {
+                        guard album.canUpload else { return }
+                        PiksHaptics.tap()
+                        vm.showUploadSheet = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "icloud.and.arrow.up").font(.system(size: 12, weight: .semibold))
+                            Text("Upload").font(.piks(12.5, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
+                        .foregroundStyle(album.canUpload ? c.accentInk : c.subtle)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(album.canUpload ? c.accentSoft : c.surfaceSubtle)
+                        .clipShape(Capsule())
+                        .opacity(album.canUpload ? 1.0 : 0.55)
                     }
+                    .buttonStyle(.plain)
+                    .disabled(!album.canUpload)
 
                     Menu {
                         Button("Leave Shared Album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
@@ -794,7 +795,7 @@ public struct GalleryScreen: View {
                 }
             }
 
-            // Row 2: Owner avatar + metadata + uncramped permission pills
+            // Row 2: Owner avatar + metadata (no redundant Shared / Can upload tags)
             if album.isSharedWithMe {
                 HStack(spacing: 10) {
                     if let ownerId = album.ownerId, !ownerId.isEmpty {
@@ -817,54 +818,20 @@ public struct GalleryScreen: View {
                             .foregroundStyle(c.muted)
                     }
                     Spacer()
-                }
-
-                HStack(spacing: 8) {
-                    Label(
-                        album.canUpload ? "Can upload" : "View only",
-                        systemImage: album.canUpload ? "icloud.and.arrow.up" : "eye"
-                    )
-                    .font(.piks(11.5, weight: .semibold))
-                    .foregroundStyle(album.canUpload ? c.accentInk : c.muted)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(album.canUpload ? c.accentSoft : c.surfaceSubtle)
-                    .clipShape(Capsule())
-
-                    Label(
-                        album.allowDownload ? "Downloads allowed" : "View only · No downloads",
-                        systemImage: album.allowDownload ? "arrow.down.circle" : "nosign"
-                    )
-                    .font(.piks(11.5, weight: .medium))
-                    .foregroundStyle(album.allowDownload ? c.muted : c.warning)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(album.allowDownload ? c.surfaceSubtle : c.warningSoft)
-                    .clipShape(Capsule())
-                }
-            } else {
-                HStack(spacing: 8) {
-                    Text("\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")")
-                        .font(.piks(12.5, weight: .medium))
-                        .foregroundStyle(c.muted)
-                    if album.hasPublicLink {
-                        Label("Public link", systemImage: "globe")
-                            .font(.piks(11, weight: .semibold))
-                            .foregroundStyle(c.accentInk)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(c.accentSoft)
-                            .clipShape(Capsule())
-                    } else if album.isShared {
-                        Label("Shared", systemImage: "person.2")
-                            .font(.piks(11, weight: .semibold))
-                            .foregroundStyle(c.accentInk)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(c.accentSoft)
+                    if !album.allowDownload {
+                        Label("No downloads", systemImage: "nosign")
+                            .font(.piks(11, weight: .medium))
+                            .foregroundStyle(c.warning)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(c.warningSoft)
                             .clipShape(Capsule())
                     }
                 }
+            } else {
+                Text("\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")")
+                    .font(.piks(12.5, weight: .medium))
+                    .foregroundStyle(c.muted)
             }
 
             if !desc.isEmpty {

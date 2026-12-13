@@ -776,6 +776,7 @@ public struct PiksMediaThumbView: View {
                 }
             }
             .clipped()
+            .contentShape(Rectangle())
             .task(id: "\(item.id)_\(vaultUnlocked)_\(shareKeyVersion)") {
                 if item.isEncrypted && !vaultUnlocked {
                     uiImage = nil
@@ -833,6 +834,7 @@ public struct PiksAlbumCoverView: View {
                 }
             }
             .clipped()
+            .contentShape(Rectangle())
             .task(id: "\(coverMediaId)_\(vaultUnlocked)_\(shareKeyVersion)") {
                 if isEncrypted && !vaultUnlocked {
                     uiImage = nil

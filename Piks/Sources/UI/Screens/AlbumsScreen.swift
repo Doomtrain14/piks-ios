@@ -79,9 +79,11 @@ public struct AlbumsScreen: View {
                                 .padding(.vertical, 8)
                                 .background(c.accent)
                                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .contentShape(RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
                         }
+                        .zIndex(2)
 
                         if vm.sortedAlbums.isEmpty && vm.sortedSharedAlbums.isEmpty {
                             VStack(spacing: 12) {
@@ -246,6 +248,7 @@ public struct AlbumsScreen: View {
                             }
                         }
                         .clipped()
+                        .contentShape(Rectangle())
 
                     if album.isSharedWithMe {
                         Text(album.canUpload ? "Can upload" : "View only")
@@ -271,8 +274,10 @@ public struct AlbumsScreen: View {
                         .padding(6)
                     }
                 }
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contentShape(Rectangle())
 
             // Footer with clear title, owner avatar photo (for shared albums), item count, and overflow menu
             HStack(spacing: 6) {

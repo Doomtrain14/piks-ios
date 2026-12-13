@@ -252,178 +252,165 @@ public struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 2. Appearance Section (Theme + Single-Line 8 Presets + Eyedropper + Grid)
+    // MARK: - 2. Appearance Section (Compact native Form rows)
 
     private var appearanceSection: some View {
         Section("Appearance") {
-            VStack(alignment: .leading, spacing: 14) {
-                PiksSegmentedBar(
-                    options: [
-                        (ThemeMode.system, "System"),
-                        (ThemeMode.light, "Daylight"),
-                        (ThemeMode.dark, "One Dark"),
-                    ],
-                    selected: vm.settings.themeMode
-                ) { mode in
+            Picker("Theme", selection: Binding(
+                get: { vm.settings.themeMode },
+                set: { mode in
                     vm.settings.setThemeMode(mode)
                     Task { await vm.syncProfilePreferences() }
                 }
+            )) {
+                Text("System").tag(ThemeMode.system)
+                Text("Daylight").tag(ThemeMode.light)
+                Text("One Dark").tag(ThemeMode.dark)
+            }
+            .font(.piks(14, weight: .medium))
 
-                // Single-line 8 presets + 9th eyedropper custom hex picker
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Accent")
-                            .font(.piks(12, weight: .medium))
-                            .foregroundStyle(c.muted)
-                        Spacer()
-                        if vm.settings.accentColorHex.caseInsensitiveCompare(SettingsStore.defaultAccentColorHex) != .orderedSame {
-                            Button {
-                                PiksHaptics.tap()
-                                vm.resetAccentColor()
-                                customHexInput = SettingsStore.defaultAccentColorHex
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Image(systemName: "arrow.counterclockwise")
-                                        .font(.system(size: 11, weight: .semibold))
-                                    Text("Reset")
-                                        .font(.piks(11.5, weight: .medium))
-                                }
-                                .foregroundStyle(c.muted)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    HStack(spacing: 0) {
-                        ForEach(PIKS_ACCENT_PRESETS) { preset in
-                            let selected = vm.settings.accentColorHex.caseInsensitiveCompare(preset.hex) == .orderedSame
-                            Button {
-                                PiksHaptics.tick()
-                                vm.settings.setAccentColorHex(preset.hex)
-                                customHexInput = preset.hex
-                                Task { await vm.syncProfilePreferences() }
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color(accentHex: preset.hex))
-                                        .frame(width: 28, height: 28)
-                                        .overlay(
-                                            Circle().stroke(selected ? c.ink : Color.clear, lineWidth: 2)
-                                        )
-                                    if selected {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(preset.name)
-                        }
-
-                        // 9th dot: custom hex eyedropper button
+            // Single-line 8 presets + 9th eyedropper custom hex picker
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Accent")
+                        .font(.piks(14, weight: .medium))
+                        .foregroundStyle(c.ink)
+                    Spacer()
+                    if vm.settings.accentColorHex.caseInsensitiveCompare(SettingsStore.defaultAccentColorHex) != .orderedSame {
                         Button {
                             PiksHaptics.tap()
-                            customHexInput = vm.settings.accentColorHex
-                            showCustomAccent = true
+                            vm.resetAccentColor()
+                            customHexInput = SettingsStore.defaultAccentColorHex
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text("Reset")
+                                    .font(.piks(11.5, weight: .medium))
+                            }
+                            .foregroundStyle(c.muted)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                HStack(spacing: 0) {
+                    ForEach(PIKS_ACCENT_PRESETS) { preset in
+                        let selected = vm.settings.accentColorHex.caseInsensitiveCompare(preset.hex) == .orderedSame
+                        Button {
+                            PiksHaptics.tick()
+                            vm.settings.setAccentColorHex(preset.hex)
+                            customHexInput = preset.hex
+                            Task { await vm.syncProfilePreferences() }
                         } label: {
                             ZStack {
                                 Circle()
-                                    .fill(isCustomAccent ? c.accent : c.surfaceSubtle)
-                                    .frame(width: 28, height: 28)
+                                    .fill(Color(accentHex: preset.hex))
+                                    .frame(width: 26, height: 26)
                                     .overlay(
-                                        Circle().stroke(
-                                            isCustomAccent ? c.ink : c.borderStrong,
-                                            lineWidth: isCustomAccent ? 2 : 1
-                                        )
+                                        Circle().stroke(selected ? c.ink : Color.clear, lineWidth: 2)
                                     )
-                                Image(systemName: "eyedropper")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(isCustomAccent ? .white : c.muted)
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(.white)
+                                }
                             }
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Custom hex color")
+                        .accessibilityLabel(preset.name)
                     }
-                }
 
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Grid layout").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
-                    PiksSegmentedBar(
-                        options: [(GridAspect.square, "Square"), (GridAspect.portrait, "Portrait")],
-                        selected: vm.settings.gridAspect
-                    ) { aspect in
-                        vm.settings.setGridAspect(aspect)
-                        Task { await vm.syncProfilePreferences() }
+                    Button {
+                        PiksHaptics.tap()
+                        customHexInput = vm.settings.accentColorHex
+                        showCustomAccent = true
+                    } label: {
+                        ZStack {
+                            Circle()
+                                .fill(isCustomAccent ? c.accent : c.surfaceSubtle)
+                                .frame(width: 26, height: 26)
+                                .overlay(
+                                    Circle().stroke(
+                                        isCustomAccent ? c.ink : c.borderStrong,
+                                        lineWidth: isCustomAccent ? 2 : 1
+                                    )
+                                )
+                            Image(systemName: "eyedropper")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(isCustomAccent ? .white : c.muted)
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Grid columns").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
-                    PiksSegmentedBar(
-                        options: [
-                            (GridDensity.large, "2"),
-                            (GridDensity.comfortable, "3"),
-                            (GridDensity.compact, "4"),
-                            (GridDensity.condensed, "5"),
-                        ],
-                        selected: vm.settings.gridDensity
-                    ) { d in
-                        vm.settings.setGridDensity(d)
-                        Task { await vm.syncProfilePreferences() }
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Grid spacing").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
-                    PiksSegmentedBar(
-                        options: [
-                            (GridSpacing.none, "None"),
-                            (GridSpacing.tight, "Tight"),
-                            (GridSpacing.normal, "Normal"),
-                            (GridSpacing.wide, "Wide"),
-                        ],
-                        selected: vm.settings.gridSpacing
-                    ) { sp in
-                        vm.settings.setGridSpacing(sp)
-                        Task { await vm.syncProfilePreferences() }
-                    }
-                }
-
-                Toggle(isOn: Binding(
-                    get: { vm.settings.roundedGridCorners },
-                    set: { r in
-                        vm.settings.setRoundedGridCorners(r)
-                        Task { await vm.syncProfilePreferences() }
-                    }
-                )) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Rounded grid corners").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
-                        Text(vm.settings.roundedGridCorners ? "Soft rounded photo tiles" : "Sharp square photo tiles")
-                            .font(.piks(11.5))
-                            .foregroundStyle(c.subtle)
-                    }
-                }
-                .tint(c.accent)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Places map theme").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
-                    PiksSegmentedBar(
-                        options: [
-                            (ThemeMode.system, "System"),
-                            (ThemeMode.light, "Light"),
-                            (ThemeMode.dark, "Dark"),
-                        ],
-                        selected: vm.settings.mapTheme
-                    ) { m in
-                        vm.settings.setMapTheme(m)
-                        Task { await vm.syncProfilePreferences() }
-                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Custom hex color")
                 }
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 2)
+
+            Picker("Grid columns", selection: Binding(
+                get: { vm.settings.gridDensity },
+                set: { d in
+                    vm.settings.setGridDensity(d)
+                    Task { await vm.syncProfilePreferences() }
+                }
+            )) {
+                Text("2 columns").tag(GridDensity.large)
+                Text("3 columns").tag(GridDensity.comfortable)
+                Text("4 columns").tag(GridDensity.compact)
+                Text("5 columns").tag(GridDensity.condensed)
+            }
+            .font(.piks(14, weight: .medium))
+
+            Picker("Grid layout", selection: Binding(
+                get: { vm.settings.gridAspect },
+                set: { aspect in
+                    vm.settings.setGridAspect(aspect)
+                    Task { await vm.syncProfilePreferences() }
+                }
+            )) {
+                Text("Square").tag(GridAspect.square)
+                Text("Portrait").tag(GridAspect.portrait)
+            }
+            .font(.piks(14, weight: .medium))
+
+            Picker("Grid spacing", selection: Binding(
+                get: { vm.settings.gridSpacing },
+                set: { sp in
+                    vm.settings.setGridSpacing(sp)
+                    Task { await vm.syncProfilePreferences() }
+                }
+            )) {
+                Text("None").tag(GridSpacing.none)
+                Text("Tight").tag(GridSpacing.tight)
+                Text("Normal").tag(GridSpacing.normal)
+                Text("Wide").tag(GridSpacing.wide)
+            }
+            .font(.piks(14, weight: .medium))
+
+            Toggle("Rounded grid corners", isOn: Binding(
+                get: { vm.settings.roundedGridCorners },
+                set: { r in
+                    vm.settings.setRoundedGridCorners(r)
+                    Task { await vm.syncProfilePreferences() }
+                }
+            ))
+            .font(.piks(14, weight: .medium))
+            .tint(c.accent)
+
+            Picker("Places map theme", selection: Binding(
+                get: { vm.settings.mapTheme },
+                set: { m in
+                    vm.settings.setMapTheme(m)
+                    Task { await vm.syncProfilePreferences() }
+                }
+            )) {
+                Text("System").tag(ThemeMode.system)
+                Text("Light").tag(ThemeMode.light)
+                Text("Dark").tag(ThemeMode.dark)
+            }
+            .font(.piks(14, weight: .medium))
         }
     }
 

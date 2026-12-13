@@ -56,17 +56,11 @@ public struct UploadQueueSheet: View {
                 }
             }
             .onAppear {
-                if let opts = vm.pendingSharedOptions, !vm.pendingSharedFileURLs.isEmpty {
-                    encryptUploads = opts.encrypt
-                    uploadQuality = opts.uploadQuality
-                    saverTarget = opts.storageSaverTarget
-                    selectedAlbumId = opts.albumId
-                } else {
-                    encryptUploads = (vm.user?.encryptByDefault == true)
-                    uploadQuality = vm.settings.backupSettings.uploadQuality
-                    saverTarget = vm.settings.backupSettings.storageSaverTarget
-                    selectedAlbumId = vm.selectedAlbumId ?? ""
-                }
+                // Always default per-upload encryption to the user's main app setting (session-only override)
+                encryptUploads = (vm.user?.encryptByDefault == true)
+                uploadQuality = vm.settings.backupSettings.uploadQuality
+                saverTarget = vm.settings.backupSettings.storageSaverTarget
+                selectedAlbumId = vm.selectedAlbumId ?? ""
             }
             .alert(
                 vm.vault.status == .notSetup ? "Set Up Encryption Vault?" : "Unlock Encryption Vault?",
@@ -101,12 +95,8 @@ public struct UploadQueueSheet: View {
             incomingShareConfirmationCard
         }
 
-        // Manual Upload Picker Card
-        PiksCard {
-            Text(vm.pendingSharedFileURLs.isEmpty ? "Upload Photos & Videos" : "Upload Options")
-                .font(.piks(15, weight: .bold))
-                .foregroundStyle(c.ink)
-
+        // Compact 1-row session options bar (this upload only) + Pick Media CTA
+        VStack(alignment: .leading, spacing: 10) {
             uploadOptionsForm
 
             if vm.pendingSharedFileURLs.isEmpty {
@@ -123,7 +113,7 @@ public struct UploadQueueSheet: View {
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 42)
+                        .frame(height: 40)
                         .background(c.warning)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
@@ -146,7 +136,7 @@ public struct UploadQueueSheet: View {
                         }
                         .foregroundStyle(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 42)
+                        .frame(height: 40)
                         .background(c.accent)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
@@ -334,60 +324,143 @@ public struct UploadQueueSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
     }
 
+    private var qualityChipLabel: String {
+        if uploadQuality == .original { return "Original" }
+        switch saverTarget {
+        case .imagesOnly: return "Saver · Photos"
+        case .videosOnly: return "Saver · Videos"
+        case .both: return "Saver · Both"
+        }
+    }
+
+    private var selectedAlbumChipLabel: String {
+        if let alb = uploadableAlbums.first(where: { $0.id == selectedAlbumId }) {
+            return alb.name
+        }
+        return "No album"
+    }
+
     private var uploadOptionsForm: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Toggle(isOn: Binding(
-                get: { encryptUploads },
-                set: { next in
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                // Session-only Encrypt toggle chip (defaults to user's main encryptByDefault setting)
+                Button {
+                    PiksHaptics.tick()
+                    let next = !encryptUploads
                     encryptUploads = next
                     if next && !vm.vault.isUnlocked() {
                         showVaultPromptAlert = true
                     }
-                }
-            )) {
-                HStack(spacing: 6) {
-                    Text("Encrypt with Vault (PIKS1)")
-                        .font(.piks(13.5, weight: .medium))
-                        .foregroundStyle(c.ink)
-                    if encryptUploads && !vm.vault.isUnlocked() {
-                        Text(vm.vault.status == .notSetup ? "Setup needed" : "Locked")
-                            .font(.piks(10, weight: .bold))
-                            .foregroundStyle(c.warning)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(c.warningSoft)
-                            .clipShape(Capsule())
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: encryptUploads ? "lock.shield.fill" : "lock.shield")
+                            .font(.system(size: 12.5, weight: .semibold))
+                        Text(encryptUploads ? (vm.vault.isUnlocked() ? "Encrypted" : "Encrypt (Locked)") : "Standard")
+                            .font(.piks(12, weight: .semibold))
+                            .lineLimit(1)
                     }
+                    .foregroundStyle(
+                        encryptUploads
+                            ? (vm.vault.isUnlocked() ? c.accentInk : c.warning)
+                            : c.muted
+                    )
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(
+                        encryptUploads
+                            ? (vm.vault.isUnlocked() ? c.accentSoft : c.warningSoft)
+                            : c.surfaceSubtle
+                    )
+                    .clipShape(Capsule())
+                    .overlay(
+                        Capsule().stroke(
+                            encryptUploads
+                                ? (vm.vault.isUnlocked() ? c.accent.opacity(0.4) : c.warning.opacity(0.45))
+                                : c.border,
+                            lineWidth: 1
+                        )
+                    )
                 }
-            }
-            .tint(c.accent)
+                .buttonStyle(.plain)
 
-            Picker("Quality", selection: $uploadQuality) {
-                Text("Storage Saver").tag(UploadQuality.storageSaver)
-                Text("Original").tag(UploadQuality.original)
-            }
-            .pickerStyle(.segmented)
-
-            if uploadQuality == .storageSaver {
-                Picker("Compress", selection: $saverTarget) {
-                    Text("Photos only").tag(StorageSaverTarget.imagesOnly)
-                    Text("Videos only").tag(StorageSaverTarget.videosOnly)
-                    Text("Both").tag(StorageSaverTarget.both)
+                // Compact Quality + Saver Target menu chip
+                Menu {
+                    Button {
+                        uploadQuality = .original
+                    } label: {
+                        if uploadQuality == .original { Label("Original quality", systemImage: "checkmark") }
+                        else { Text("Original quality") }
+                    }
+                    Divider()
+                    Button {
+                        uploadQuality = .storageSaver; saverTarget = .imagesOnly
+                    } label: {
+                        if uploadQuality == .storageSaver && saverTarget == .imagesOnly { Label("Storage Saver · Photos only", systemImage: "checkmark") }
+                        else { Text("Storage Saver · Photos only") }
+                    }
+                    Button {
+                        uploadQuality = .storageSaver; saverTarget = .videosOnly
+                    } label: {
+                        if uploadQuality == .storageSaver && saverTarget == .videosOnly { Label("Storage Saver · Videos only", systemImage: "checkmark") }
+                        else { Text("Storage Saver · Videos only") }
+                    }
+                    Button {
+                        uploadQuality = .storageSaver; saverTarget = .both
+                    } label: {
+                        if uploadQuality == .storageSaver && saverTarget == .both { Label("Storage Saver · Photos & Videos", systemImage: "checkmark") }
+                        else { Text("Storage Saver · Photos & Videos") }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "slider.horizontal.3").font(.system(size: 12))
+                        Text(qualityChipLabel).font(.piks(12, weight: .semibold)).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
+                    }
+                    .foregroundStyle(c.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(c.surfaceSubtle)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(c.border, lineWidth: 1))
                 }
-                .pickerStyle(.segmented)
-            }
 
-            if !uploadableAlbums.isEmpty {
-                HStack {
-                    Text("Target Album").font(.piks(13)).foregroundStyle(c.muted)
-                    Spacer()
-                    Picker("Target Album", selection: $selectedAlbumId) {
-                        Text("None (Library only)").tag("")
-                        ForEach(uploadableAlbums) { album in
-                            Text(album.isSharedWithMe ? "\(album.name) (Shared)" : album.name).tag(album.id)
+                // Compact Target Album menu chip
+                if !uploadableAlbums.isEmpty {
+                    Menu {
+                        Button {
+                            selectedAlbumId = ""
+                        } label: {
+                            if selectedAlbumId.isEmpty { Label("Library only (no album)", systemImage: "checkmark") }
+                            else { Text("Library only (no album)") }
                         }
+                        Divider()
+                        ForEach(uploadableAlbums) { album in
+                            Button {
+                                selectedAlbumId = album.id
+                            } label: {
+                                let label = album.isSharedWithMe ? "\(album.name) (Shared)" : album.name
+                                if selectedAlbumId == album.id { Label(label, systemImage: "checkmark") }
+                                else { Text(label) }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "rectangle.stack").font(.system(size: 12))
+                            Text(selectedAlbumChipLabel).font(.piks(12, weight: .semibold)).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
+                        }
+                        .foregroundStyle(selectedAlbumId.isEmpty ? c.muted : c.accentInk)
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(selectedAlbumId.isEmpty ? c.surfaceSubtle : c.accentSoft)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(
+                                selectedAlbumId.isEmpty ? c.border : c.accent.opacity(0.4),
+                                lineWidth: 1
+                            )
+                        )
                     }
-                    .tint(c.accent)
                 }
             }
         }

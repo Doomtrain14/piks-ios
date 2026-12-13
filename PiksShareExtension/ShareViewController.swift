@@ -9,7 +9,7 @@ final class ShareViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        preferredContentSize = CGSize(width: 0, height: 520)
+        preferredContentSize = CGSize(width: 0, height: 290)
 
         let rootView = ShareExtensionRootView(
             extensionContext: extensionContext,
@@ -98,19 +98,10 @@ private struct ShareExtensionRootView: View {
 
     @State private var loading = true
     @State private var items: [SharedPreviewItem] = []
-    @State private var encrypt = false
-    @State private var uploadQuality: UploadQuality = .storageSaver
-    @State private var saverTarget: StorageSaverTarget = .imagesOnly
-    @State private var selectedAlbumId: String = ""
     @State private var queued = false
     @State private var statusNotice: String? = nil
     @State private var errorMessage: String? = nil
     @State private var stagingSessionDir: URL? = nil
-    @State private var cachedAlbums: [(id: String, name: String)] = []
-
-    private static func makeSettingsStore() -> SettingsStore {
-        SettingsStore(suiteName: PiksCoreInfo.resolveAppGroupIdentifier())
-    }
 
     var body: some View {
         NavigationStack {
@@ -119,13 +110,13 @@ private struct ShareExtensionRootView: View {
                     if loading {
                         ProgressView("Preparing shared media...")
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 40)
+                            .padding(.vertical, 32)
                     } else if items.isEmpty {
                         Text(errorMessage ?? "No supported photos or videos found.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 40)
+                            .padding(.vertical, 32)
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
@@ -156,52 +147,20 @@ private struct ShareExtensionRootView: View {
                             }
                         }
 
-                        Text("\(items.count) item\(items.count == 1 ? "" : "s") · \(FormatUtils.formatBytes(items.reduce(0) { $0 + $1.fileSize }))")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            Picker("Quality", selection: $uploadQuality) {
-                                Text("Storage Saver").tag(UploadQuality.storageSaver)
-                                Text("Original").tag(UploadQuality.original)
-                            }
-                            .pickerStyle(.segmented)
-
-                            if uploadQuality == .storageSaver {
-                                Picker("Compress", selection: $saverTarget) {
-                                    Text("Photos only").tag(StorageSaverTarget.imagesOnly)
-                                    Text("Videos only").tag(StorageSaverTarget.videosOnly)
-                                    Text("Both").tag(StorageSaverTarget.both)
-                                }
-                                .pickerStyle(.segmented)
-                            }
-
-                            Toggle("Encrypt with Vault (PIKS1)", isOn: $encrypt)
-                                .font(.subheadline)
-
-                            if !cachedAlbums.isEmpty {
-                                HStack {
-                                    Text("Target Album").font(.subheadline).foregroundStyle(.secondary)
-                                    Spacer()
-                                    Picker("Target Album", selection: $selectedAlbumId) {
-                                        Text("None (Library only)").tag("")
-                                        ForEach(cachedAlbums, id: \.id) { alb in
-                                            Text(alb.name).tag(alb.id)
-                                        }
-                                    }
-                                }
-                            }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(items.count) item\(items.count == 1 ? "" : "s") · \(FormatUtils.formatBytes(items.reduce(0) { $0 + $1.fileSize }))")
+                                .font(.subheadline.weight(.semibold))
+                            Text("Choose encryption, quality, and target album in Piks before confirming upload.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                        .padding(12)
-                        .background(Color(.secondarySystemBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
 
                         if let err = errorMessage {
                             Text(err).font(.caption).foregroundStyle(.red)
                         }
 
                         if queued {
-                            Label(statusNotice ?? "Queued for Piks upload!", systemImage: "checkmark.circle.fill")
+                            Label(statusNotice ?? "Staged in Piks queue!", systemImage: "checkmark.circle.fill")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(.green)
                         }
@@ -237,11 +196,6 @@ private struct ShareExtensionRootView: View {
                 }
             }
             .task {
-                let store = Self.makeSettingsStore()
-                uploadQuality = store.backupSettings.uploadQuality
-                saverTarget = store.backupSettings.storageSaverTarget
-                encrypt = store.backupSettings.encryptAutoBackup
-                cachedAlbums = store.cachedAlbumChoices
                 await loadSharedAttachments()
             }
         }
@@ -450,17 +404,10 @@ private struct ShareExtensionRootView: View {
 
     /// Stages shared media for Piks confirmation queue:
     /// - Primary path: App Group `SharedInbox/` (when an App Group entitlement is signed).
-    /// - Fallback path: Local-only expiring `UIPasteboard.general` handoff (`piks://share-pasteboard`)
-    ///   so sideloaded / free-Apple-ID builds without App Groups still work seamlessly.
+    /// - Fallback path: Single binary-plist `SharedPasteboardEnvelope` stored via `UIPasteboard.general`
+    ///   (localOnly + 5-min expiry) so sideloaded / free-Apple-ID builds without App Groups work reliably.
     private func stageIntoSharedInbox() {
         guard !queued else { return }
-        let prefs: [String: Any] = [
-            "encrypt": encrypt,
-            "uploadQuality": uploadQuality.rawValue,
-            "storageSaverTarget": saverTarget.rawValue,
-            "albumId": selectedAlbumId,
-        ]
-        let prefsData = try? JSONSerialization.data(withJSONObject: prefs)
 
         if let inboxDir = sharedInboxDirectory() {
             var movedURLs: [URL] = []
@@ -478,12 +425,6 @@ private struct ShareExtensionRootView: View {
                     try FileManager.default.moveItem(at: item.fileURL, to: finalURL)
                     movedURLs.append(finalURL)
                 }
-
-                if let prefsData {
-                    let prefsURL = inboxDir.appendingPathComponent("piks_share_prefs.json")
-                    try? prefsData.write(to: prefsURL, options: .atomic)
-                }
-
                 finishStagingAndOpen(host: "share")
             } catch {
                 for moved in movedURLs { try? FileManager.default.removeItem(at: moved) }
@@ -493,42 +434,34 @@ private struct ShareExtensionRootView: View {
         }
 
         // Zero-entitlement fallback (sideloaded / free Apple ID without App Groups):
-        // Hand off via local-only 5-minute-expiring UIPasteboard items -> Piks copies to local inbox & clears pasteboard.
-        var pasteItems: [[String: Any]] = []
-        if let prefsData {
-            pasteItems.append([PiksCoreInfo.sharedPasteboardPrefsType: prefsData])
-        }
-        var totalBytes = 0
+        var files: [SharedPasteboardFile] = []
         for item in items {
-            guard let data = try? Data(contentsOf: item.fileURL, options: .mappedIfSafe), !data.isEmpty else {
-                continue
-            }
-            totalBytes += data.count
-            let meta: [String: Any] = [
-                "filename": item.filename,
-                "mimeType": item.mimeType,
-                "mediaType": item.mediaType,
-            ]
-            guard let metaData = try? JSONSerialization.data(withJSONObject: meta) else { continue }
-            pasteItems.append([
-                PiksCoreInfo.sharedPasteboardMetaType: metaData,
-                PiksCoreInfo.sharedPasteboardBlobType: data,
-            ])
+            guard let data = try? Data(contentsOf: item.fileURL), !data.isEmpty else { continue }
+            files.append(SharedPasteboardFile(filename: item.filename, mediaType: item.mediaType, data: data))
         }
-
-        guard pasteItems.count > (prefsData != nil ? 1 : 0) else {
+        guard !files.isEmpty else {
             errorMessage = "Could not read shared media for handoff."
             return
         }
 
-        UIPasteboard.general.setItems(
-            pasteItems,
-            options: [
-                .localOnly: true,
-                .expirationDate: Date().addingTimeInterval(300),
-            ]
-        )
-        finishStagingAndOpen(host: "share-pasteboard")
+        do {
+            let encoder = PropertyListEncoder()
+            encoder.outputFormat = .binary
+            let encoded = try encoder.encode(SharedPasteboardEnvelope(files: files))
+            UIPasteboard.general.setItems(
+                [[PiksCoreInfo.sharedPasteboardBundleType: encoded]],
+                options: [
+                    .localOnly: true,
+                    .expirationDate: Date().addingTimeInterval(300),
+                ]
+            )
+            // Brief yield so pasted commits IPC before the extension hands off / dismisses
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                finishStagingAndOpen(host: "share-pasteboard")
+            }
+        } catch {
+            errorMessage = "Could not prepare media for Piks: \(error.localizedDescription)"
+        }
     }
 
     private func finishStagingAndOpen(host: String) {
@@ -540,12 +473,12 @@ private struct ShareExtensionRootView: View {
         }
         onOpenMainApp(host) { opened in
             if opened {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                     onDismiss()
                 }
             } else {
-                statusNotice = "Staged in queue! Open Piks and tap Confirm & Upload."
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                statusNotice = "Staged! Switch to Piks to confirm upload."
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
                     onDismiss()
                 }
             }

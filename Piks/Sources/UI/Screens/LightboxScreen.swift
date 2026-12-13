@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import AVKit
 import PiksCore
 
@@ -527,6 +528,8 @@ private struct LightboxPageContent: View {
                             encryptedLoader = prepared.encryptedLoader
                             let p = AVPlayer(playerItem: prepared.playerItem)
                             player = p
+                            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+                            try? AVAudioSession.sharedInstance().setActive(true)
                             p.play()
                             if item.isEncrypted && !item.hasThumb {
                                 Task.detached(priority: .utility) {
@@ -539,6 +542,8 @@ private struct LightboxPageContent: View {
                         }
                         loadingVideo = false
                     } else {
+                        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [])
+                        try? AVAudioSession.sharedInstance().setActive(true)
                         player?.play()
                     }
                 }
@@ -547,6 +552,7 @@ private struct LightboxPageContent: View {
                     encryptedLoader?.release()
                     encryptedLoader = nil
                     player = nil
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
                 }
             } else {
                 // Progressive low-res -> full-res HD image with accumulated/clamped pinch & double-tap zoom

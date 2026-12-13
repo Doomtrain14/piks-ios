@@ -570,23 +570,40 @@ public final class PiksViewModel {
         return dir
     }
 
-    /// Consumes local-only pasteboard handoff items staged by the Share Extension when
+    /// Consumes local-only pasteboard handoff bundle staged by the Share Extension when
     /// no App Group entitlement is available (e.g. sideloaded / free Apple ID builds).
-    /// Checking `contains(pasteboardTypes:)` avoids triggering iOS paste alerts unless Piks data is present.
+    /// Uses `data(forPasteboardType:)` directly (avoiding iOS 16+ `pb.items` bridging quirks).
     private func importPasteboardSharedItemsIfPresent() {
         let pb = UIPasteboard.general
-        guard pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardMetaType]) else { return }
-
         let inboxDir = localFallbackSharedInboxDir()
         var importedAny = false
-        for itemDict in pb.items {
-            if let prefsData = itemDict[PiksCoreInfo.sharedPasteboardPrefsType] as? Data {
-                let prefsURL = inboxDir.appendingPathComponent("piks_share_prefs.json")
-                try? prefsData.write(to: prefsURL, options: .atomic)
+
+        if pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardBundleType]),
+           let raw = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardBundleType),
+           let envelope = try? PropertyListDecoder().decode(SharedPasteboardEnvelope.self, from: raw) {
+            for f in envelope.files where !f.data.isEmpty {
+                let fallbackExt = (f.mediaType == "video") ? "mp4" : "jpg"
+                let cleanName = f.filename.trimmingCharacters(in: .whitespacesAndNewlines)
+                let baseName = cleanName.isEmpty ? "shared_\(Int(Date().timeIntervalSince1970)).\(fallbackExt)" : cleanName
+                var dest = inboxDir.appendingPathComponent(baseName)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    let ext = dest.pathExtension.isEmpty ? fallbackExt : dest.pathExtension
+                    let stem = (baseName as NSString).deletingPathExtension
+                    dest = inboxDir.appendingPathComponent("\(stem)_\(UUID().uuidString.prefix(6)).\(ext)")
+                }
+                if (try? f.data.write(to: dest, options: .atomic)) != nil {
+                    importedAny = true
+                }
             }
-            if let metaData = itemDict[PiksCoreInfo.sharedPasteboardMetaType] as? Data,
-               let blobData = itemDict[PiksCoreInfo.sharedPasteboardBlobType] as? Data,
-               let meta = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] {
+        } else if pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardMetaType]) {
+            let count = pb.numberOfItems
+            for idx in 0..<count {
+                let set = IndexSet(integer: idx)
+                guard let metaData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardMetaType, inItemSet: set)?.first,
+                      let blobData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardBlobType, inItemSet: set)?.first,
+                      let meta = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] else {
+                    continue
+                }
                 let rawName = (meta["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
                 let fallbackExt = ((meta["mediaType"] as? String) == "video") ? "mp4" : "jpg"
                 let baseName = (rawName?.isEmpty == false ? rawName! : "shared_\(Int(Date().timeIntervalSince1970)).\(fallbackExt)")
@@ -601,6 +618,7 @@ public final class PiksViewModel {
                 }
             }
         }
+
         if importedAny {
             pb.items = []
         }

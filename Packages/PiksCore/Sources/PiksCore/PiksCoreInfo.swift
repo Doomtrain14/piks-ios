@@ -1,9 +1,32 @@
 import Foundation
 import argon2
 
+public struct SharedPasteboardFile: Codable, Sendable {
+    public let filename: String
+    public let mediaType: String
+    public let data: Data
+
+    public init(filename: String, mediaType: String, data: Data) {
+        self.filename = filename
+        self.mediaType = mediaType
+        self.data = data
+    }
+}
+
+public struct SharedPasteboardEnvelope: Codable, Sendable {
+    public let createdAtEpochSec: Int64
+    public let files: [SharedPasteboardFile]
+
+    public init(createdAtEpochSec: Int64 = Int64(Date().timeIntervalSince1970), files: [SharedPasteboardFile]) {
+        self.createdAtEpochSec = createdAtEpochSec
+        self.files = files
+    }
+}
+
 public enum PiksCoreInfo {
     public static let appGroupIdentifier = "group.com.piks.ios"
     public static let urlScheme = "piks"
+    public static let sharedPasteboardBundleType = "com.piks.shared.bundle"
     public static let sharedPasteboardPrefsType = "com.piks.shared.prefs"
     public static let sharedPasteboardMetaType = "com.piks.shared.meta"
     public static let sharedPasteboardBlobType = "com.piks.shared.blob"

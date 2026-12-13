@@ -21,8 +21,16 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         UNUserNotificationCenter.current().delegate = self
     }
 
+    public func hasSeen(_ id: String) -> Bool {
+        lock.withLock {
+            let list = UserDefaults.standard.stringArray(forKey: Self.seenIdsKey) ?? []
+            return list.contains(id)
+        }
+    }
+
     /// Marks a notification ID as seen (persisted across foreground & background refresh).
     /// Returns true if this is the first time seeing the ID.
+    @discardableResult
     public func markSeenIfNew(_ id: String) -> Bool {
         lock.withLock {
             var list = UserDefaults.standard.stringArray(forKey: Self.seenIdsKey) ?? []
@@ -56,20 +64,29 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
 
     /// Ensures notification permission is resolved before submitting the request so the
     /// very first alert is never dropped while the iOS permission prompt is pending.
-    private func scheduleAfterAuth(_ request: UNNotificationRequest) {
+    private func scheduleAfterAuth(
+        _ request: UNNotificationRequest,
+        onComplete: (@Sendable (Bool) -> Void)? = nil
+    ) {
         let center = UNUserNotificationCenter.current()
         center.getNotificationSettings { settings in
             switch settings.authorizationStatus {
             case .authorized, .provisional, .ephemeral:
-                center.add(request, withCompletionHandler: nil)
+                center.add(request) { err in
+                    onComplete?(err == nil)
+                }
             case .notDetermined:
                 center.requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
                     if granted {
-                        center.add(request, withCompletionHandler: nil)
+                        center.add(request) { err in
+                            onComplete?(err == nil)
+                        }
+                    } else {
+                        onComplete?(false)
                     }
                 }
             default:
-                break
+                onComplete?(false)
             }
         }
     }
@@ -143,11 +160,13 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
     }
 
     public func notifyAlbumComment(
+        notificationId: String? = nil,
         albumId: String,
         albumName: String,
         senderName: String,
         messagePreview: String,
-        isReply: Bool = false
+        isReply: Bool = false,
+        onDispatched: (@Sendable (Bool) -> Void)? = nil
     ) {
         let content = UNMutableNotificationContent()
         content.title = isReply ? "\(senderName) replied in \(albumName)" : "\(senderName) in \(albumName)"
@@ -160,11 +179,16 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         }
 
         let req = UNNotificationRequest(
-            identifier: "piks.album.comment.\(albumId).\(UUID().uuidString)",
+            identifier: "piks.album.comment.\(albumId).\(notificationId ?? UUID().uuidString)",
             content: content,
             trigger: nil
         )
-        scheduleAfterAuth(req)
+        scheduleAfterAuth(req) { [weak self] delivered in
+            if delivered, let notificationId {
+                self?.markSeenIfNew(notificationId)
+            }
+            onDispatched?(delivered)
+        }
     }
 
     // Show crisp banner + sound even while Piks is active in the foreground

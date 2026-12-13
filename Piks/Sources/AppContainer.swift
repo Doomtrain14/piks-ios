@@ -117,8 +117,9 @@ public final class AppContainer: @unchecked Sendable {
                 guard let resp = try? await apiRef.listNotifications(unreadOnly: true, limit: 30) else { return }
                 for notif in resp.notifications where !notif.isRead {
                     guard notif.actorUserId != cachedUserId else { continue }
-                    if PiksNotificationManager.shared.markSeenIfNew(notif.id) {
+                    if !PiksNotificationManager.shared.hasSeen(notif.id) {
                         PiksNotificationManager.shared.notifyAlbumComment(
+                            notificationId: notif.id,
                             albumId: notif.albumId,
                             albumName: notif.albumName,
                             senderName: notif.actorDisplayName,

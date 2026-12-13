@@ -148,6 +148,7 @@ public struct AlbumChatSheet: View {
     @State private var draftText = ""
     @State private var replyingTo: AlbumComment? = nil
     @State private var reactionPickerTargetId: String? = nil
+    @FocusState private var isComposerFocused: Bool
 
     private static let quickEmojis = ["❤️", "😂", "👍", "🔥", "😮", "🎉"]
 
@@ -188,6 +189,11 @@ public struct AlbumChatSheet: View {
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
                     }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        isComposerFocused = false
+                    }
                     Spacer()
                 } else {
                     ScrollViewReader { proxy in
@@ -208,7 +214,16 @@ public struct AlbumChatSheet: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 14)
                         }
-                        .scrollDismissesKeyboard(.interactively)
+                        .scrollDismissesKeyboard(.immediately)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if isComposerFocused { isComposerFocused = false }
+                        }
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 6).onChanged { _ in
+                                if isComposerFocused { isComposerFocused = false }
+                            }
+                        )
                         .onChange(of: comments.last?.id) { _, lastId in
                             if let lastId {
                                 withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
@@ -242,12 +257,40 @@ public struct AlbumChatSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .onChange(of: vm.realtimeEventSequence) { _, _ in
+                guard let evt = vm.latestRealtimeEvent, evt.albumId == album.id else { return }
+                switch evt.type {
+                case "comment_created":
+                    if let created = evt.comment, !comments.contains(where: { $0.id == created.id }) {
+                        animatedCommentIds.insert(created.id)
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
+                            comments.append(created)
+                        }
+                        Task { await vm.markAlbumCommentsRead(albumId: album.id) }
+                    }
+                case "comment_updated":
+                    if let updated = evt.comment, let idx = comments.firstIndex(where: { $0.id == updated.id }) {
+                        withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
+                            comments[idx] = updated
+                        }
+                    }
+                case "comment_deleted":
+                    if let cid = evt.commentId {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            comments.removeAll { $0.id == cid }
+                        }
+                    }
+                default:
+                    break
+                }
+            }
             .task(id: album.id) {
+                vm.startRealtimeStream()
                 await loadComments(initial: true)
                 await vm.markAlbumCommentsRead(albumId: album.id)
-                // Snappy 4s live poll while chat is open so incoming messages animate in right away
+                // Lightweight fallback sync every 20s in case SSE reconnects
                 while !Task.isCancelled && !serverUnsupported {
-                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    try? await Task.sleep(nanoseconds: 20_000_000_000)
                     guard !Task.isCancelled else { break }
                     await loadComments(initial: false)
                 }
@@ -581,6 +624,7 @@ public struct AlbumChatSheet: View {
                     text: $draftText,
                     axis: .vertical
                 )
+                .focused($isComposerFocused)
                 .lineLimit(1...4)
                 .font(.piks(14))
                 .foregroundStyle(c.ink)

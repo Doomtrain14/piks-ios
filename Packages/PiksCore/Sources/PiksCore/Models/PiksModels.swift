@@ -1543,3 +1543,24 @@ public struct NotificationsResponse: Codable, Sendable {
         unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
     }
 }
+
+public struct RealtimeServerEvent: Decodable, Sendable {
+    public let type: String
+    public let albumId: String?
+    public let comment: AlbumComment?
+    public let commentId: String?
+    public let notification: AlbumActivityNotification?
+
+    enum CodingKeys: String, CodingKey {
+        case type, albumId, comment, commentId, notification
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+        albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
+        comment = try c.decodeIfPresent(AlbumComment.self, forKey: .comment)
+        commentId = try c.decodeIfPresent(String.self, forKey: .commentId)
+        notification = try c.decodeIfPresent(AlbumActivityNotification.self, forKey: .notification)
+    }
+}

@@ -21,6 +21,7 @@ public struct ApiException: Error, LocalizedError, Equatable, Sendable {
 public final class PiksApiClient: @unchecked Sendable {
     public let session: URLSession
     public let directSession: URLSession
+    private let sseSession: URLSession
     public let cookieStore: SessionCookieStore
     private let baseUrlProvider: @Sendable () -> String
 
@@ -55,6 +56,14 @@ public final class PiksApiClient: @unchecked Sendable {
             cfg.httpMaximumConnectionsPerHost = 12
             self.session = URLSession(configuration: cfg)
         }
+
+        let sseCfg = URLSessionConfiguration.default
+        sseCfg.httpShouldSetCookies = false
+        sseCfg.httpCookieAcceptPolicy = .never
+        sseCfg.timeoutIntervalForRequest = 3600
+        sseCfg.timeoutIntervalForResource = 0
+        sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        self.sseSession = URLSession(configuration: sseCfg)
 
         if let directSession {
             self.directSession = directSession
@@ -1026,6 +1035,41 @@ public final class PiksApiClient: @unchecked Sendable {
         if let ids, !ids.isEmpty { payload["ids"] = ids }
         if let albumId, !albumId.isEmpty { payload["albumId"] = albumId }
         let _: OkResponse = try await requestJSONDict(method: "POST", path: "/api/notifications/read", body: payload)
+    }
+
+    /// Streams real-time Server-Sent Events from `GET /api/events/stream` until cancelled or disconnected.
+    public func streamRealtimeEvents(
+        onEvent: @escaping @Sendable (RealtimeServerEvent) async -> Void
+    ) async throws {
+        let base = try baseUrl()
+        guard let url = URL(string: "\(base)/api/events/stream") else {
+            throw ApiException(status: 0, message: "Invalid SSE URL")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        attachCookies(to: &req)
+
+        let (bytes, response) = try await sseSession.bytes(for: req)
+        guard let http = response as? HTTPURLResponse else {
+            throw ApiException(status: 0, message: "Invalid SSE response")
+        }
+        cookieStore.saveFromResponse(http, url: url)
+        guard (200...299).contains(http.statusCode) else {
+            throw ApiException(status: http.statusCode, message: "SSE HTTP \(http.statusCode)")
+        }
+
+        for try await line in bytes.lines {
+            if Task.isCancelled { break }
+            if line.hasPrefix("data:") {
+                let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if let data = jsonStr.data(using: .utf8),
+                   let evt = try? decoder.decode(RealtimeServerEvent.self, from: data) {
+                    await onEvent(evt)
+                }
+            }
+        }
     }
 
     // MARK: - Admin

@@ -280,8 +280,97 @@ public final class PiksViewModel {
         }
     }
 
+    // Real-time SSE event broadcast for open AlbumChatSheet + live notifications
+    public var realtimeEventSequence: Int = 0
+    public var latestRealtimeEvent: RealtimeServerEvent? = nil
+    @ObservationIgnored private var realtimeStreamTask: Task<Void, Never>? = nil
+
+    public func startRealtimeStream() {
+        guard realtimeStreamTask == nil else { return }
+        realtimeStreamTask = Task { [weak self] in
+            var backoffSec: UInt64 = 2
+            while !Task.isCancelled {
+                guard let self else { return }
+                guard self.user != nil else { break }
+                do {
+                    self.container.diagnostics.log("SSE", "Connecting to /api/events/stream")
+                    try await self.container.api.streamRealtimeEvents { [weak self] evt in
+                        await MainActor.run { [weak self] in
+                            self?.handleRealtimeEvent(evt)
+                        }
+                    }
+                    backoffSec = 2
+                } catch let err as ApiException where err.status == 404 || err.status == 401 {
+                    self.container.diagnostics.log("SSE", "Stream stopped (HTTP \(err.status))")
+                    break
+                } catch {
+                    if Task.isCancelled { break }
+                    self.container.diagnostics.log("SSE", "Disconnected, retrying in \(backoffSec)s")
+                    try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
+                    backoffSec = min(backoffSec * 2, 15)
+                }
+            }
+            await MainActor.run { [weak self] in
+                self?.realtimeStreamTask = nil
+            }
+        }
+    }
+
+    public func stopRealtimeStream() {
+        realtimeStreamTask?.cancel()
+        realtimeStreamTask = nil
+    }
+
+    private func handleRealtimeEvent(_ event: RealtimeServerEvent) {
+        switch event.type {
+        case "connected":
+            container.diagnostics.log("SSE", "Connected live")
+        case "comment_created", "comment_updated", "comment_deleted":
+            latestRealtimeEvent = event
+            realtimeEventSequence &+= 1
+        case "notification":
+            if let notif = event.notification {
+                dispatchNotificationIfNeeded(notif)
+            }
+        default:
+            break
+        }
+    }
+
+    private func dispatchNotificationIfNeeded(_ notif: AlbumActivityNotification) {
+        guard let currentUser = user, !notif.isRead else { return }
+        let viewingSameChat: Bool = {
+            if case .albumChat(let alb, _) = activeSheet {
+                return alb.id == notif.albumId
+            }
+            return false
+        }()
+        if !viewingSameChat {
+            unreadAlbumCommentCounts[notif.albumId, default: 0] += 1
+        }
+        guard !viewingSameChat, notif.actorUserId != currentUser.id else { return }
+        guard !seenNotificationIds.contains(notif.id), !PiksNotificationManager.shared.hasSeen(notif.id) else { return }
+        seenNotificationIds.insert(notif.id)
+        PiksNotificationManager.shared.notifyAlbumComment(
+            notificationId: notif.id,
+            albumId: notif.albumId,
+            albumName: notif.albumName,
+            senderName: notif.actorDisplayName,
+            messagePreview: notif.messagePreview,
+            isReply: notif.type == "album_reply" || notif.type == "reply"
+        ) { [weak self] delivered in
+            if !delivered {
+                Task { @MainActor [weak self] in
+                    self?.seenNotificationIds.remove(notif.id)
+                    self?.container.diagnostics.log("Notif", "OS notification blocked or not authorized")
+                }
+            }
+        }
+    }
+
     public func startNotificationPolling() {
         notificationsUnsupportedOnServer = false
+        startRealtimeStream()
         guard notificationPollTask == nil else { return }
         notificationPollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -289,7 +378,7 @@ public final class PiksViewModel {
                 if self.user != nil && !self.notificationsUnsupportedOnServer {
                     await self.pollNotificationsOnce()
                 }
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
             }
         }
     }
@@ -301,24 +390,29 @@ public final class PiksViewModel {
             var counts: [String: Int] = [:]
             for notif in resp.notifications where !notif.isRead {
                 counts[notif.albumId, default: 0] += 1
-                let isNew = seenNotificationIds.insert(notif.id).inserted
-                    && PiksNotificationManager.shared.markSeenIfNew(notif.id)
-                if isNew {
-                    // Only fire OS alert if user isn't currently inside this album's chat sheet
-                    let viewingSameChat: Bool = {
-                        if case .albumChat(let alb, _) = activeSheet {
-                            return alb.id == notif.albumId
+                let viewingSameChat: Bool = {
+                    if case .albumChat(let alb, _) = activeSheet {
+                        return alb.id == notif.albumId
+                    }
+                    return false
+                }()
+                if !viewingSameChat && notif.actorUserId != currentUser.id
+                    && !seenNotificationIds.contains(notif.id)
+                    && !PiksNotificationManager.shared.hasSeen(notif.id) {
+                    seenNotificationIds.insert(notif.id)
+                    PiksNotificationManager.shared.notifyAlbumComment(
+                        notificationId: notif.id,
+                        albumId: notif.albumId,
+                        albumName: notif.albumName,
+                        senderName: notif.actorDisplayName,
+                        messagePreview: notif.messagePreview,
+                        isReply: notif.type == "album_reply" || notif.type == "reply"
+                    ) { [weak self] delivered in
+                        if !delivered {
+                            Task { @MainActor [weak self] in
+                                self?.seenNotificationIds.remove(notif.id)
+                            }
                         }
-                        return false
-                    }()
-                    if !viewingSameChat && notif.actorUserId != currentUser.id {
-                        PiksNotificationManager.shared.notifyAlbumComment(
-                            albumId: notif.albumId,
-                            albumName: notif.albumName,
-                            senderName: notif.actorDisplayName,
-                            messagePreview: notif.messagePreview,
-                            isReply: notif.type == "album_reply" || notif.type == "reply"
-                        )
                     }
                 }
             }
@@ -632,6 +726,7 @@ public final class PiksViewModel {
     }
 
     public func onAppBackgrounded() {
+        stopRealtimeStream()
         container.appLockManager.onAppBackgrounded()
         container.backupCoordinator.scheduleBackgroundTasks()
     }
@@ -964,6 +1059,7 @@ public final class PiksViewModel {
         section = .photos
         showInitialSetupWizard = false
         isAppLocked = false
+        stopRealtimeStream()
         notificationPollTask?.cancel()
         notificationPollTask = nil
         seenNotificationIds.removeAll()

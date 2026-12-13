@@ -405,6 +405,10 @@ public struct SettingsScreen: View {
                     )
                     .frame(height: 150)
                     .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
+                } footer: {
+                    if UIDevice.current.userInterfaceIdiom == .pad {
+                        Text("Columns are for iPhone width. On iPad, Piks adds columns to fill the screen.")
+                    }
                 }
 
                 Section {

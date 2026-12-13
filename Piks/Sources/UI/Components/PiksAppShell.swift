@@ -10,6 +10,7 @@ import PiksCore
 /// - Automatic tab-bar hiding during multi-select so the floating action dock stays unobstructed
 public struct PiksAppShell: View {
     @Environment(\.piksColors) private var c
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var vm: PiksViewModel
 
     @State private var showActivityPopover = false
@@ -75,60 +76,12 @@ public struct PiksAppShell: View {
     }
 
     public var body: some View {
-        TabView(selection: tabSelectionBinding) {
-            libraryTab(title: "Photos", section: .photos) {
-                GalleryScreen(vm: vm)
+        Group {
+            if usesSidebar {
+                sidebarShell
+            } else {
+                tabShell
             }
-            .tabItem {
-                Label("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle")
-            }
-            .tag(RootTab.photos)
-
-            libraryTab(title: "Favorites", section: .favorites) {
-                GalleryScreen(vm: vm)
-            }
-            .tabItem {
-                Label("Favorites", systemImage: activeTab == .favorites ? "heart.fill" : "heart")
-            }
-            .tag(RootTab.favorites)
-
-            libraryTab(
-                title: vm.selectedAlbumId == nil ? "Albums" : "",
-                section: .albums,
-                showAlbumBackButton: vm.selectedAlbumId != nil
-            ) {
-                AlbumsScreen(vm: vm)
-            }
-            .tabItem {
-                Label("Albums", systemImage: activeTab == .albums ? "rectangle.stack.fill" : "rectangle.stack")
-            }
-            .tag(RootTab.albums)
-
-            NavigationStack {
-                VStack(spacing: 0) {
-                    if vm.offlineBannerState != "online" {
-                        offlineBanner
-                    }
-                    PlacesScreen(vm: vm)
-                }
-                .background(c.canvas)
-                .navigationTitle("Places")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    leadingActivityToolbarItem
-                    trailingActionsToolbarItems(includeThemeQuickToggle: false)
-                }
-            }
-            .tabItem {
-                Label("Places", systemImage: activeTab == .places ? "map.fill" : "map")
-            }
-            .tag(RootTab.places)
-
-            settingsTabStack
-                .tabItem {
-                    Label("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape")
-                }
-                .tag(RootTab.settings)
         }
         .tint(activeTab == .favorites ? Color(hex: 0xF43F5E) : c.accent)
         .task(id: "\(vm.vault.status)_\(vm.vault.autoLockDeadlineEpochMs ?? 0)") {
@@ -165,6 +118,155 @@ public struct PiksAppShell: View {
                     vaultCountdownText = "Unlocked"
                 }
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
+            }
+        }
+    }
+
+    // MARK: - iPhone Tab Bar Shell
+
+    private var tabShell: some View {
+        TabView(selection: tabSelectionBinding) {
+            libraryTab(title: "Photos", section: .photos) {
+                GalleryScreen(vm: vm)
+            }
+            .tabItem {
+                Label("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle")
+            }
+            .tag(RootTab.photos)
+
+            libraryTab(title: "Favorites", section: .favorites) {
+                GalleryScreen(vm: vm)
+            }
+            .tabItem {
+                Label("Favorites", systemImage: activeTab == .favorites ? "heart.fill" : "heart")
+            }
+            .tag(RootTab.favorites)
+
+            libraryTab(
+                title: vm.selectedAlbumId == nil ? "Albums" : "",
+                section: .albums,
+                showAlbumBackButton: vm.selectedAlbumId != nil
+            ) {
+                AlbumsScreen(vm: vm)
+            }
+            .tabItem {
+                Label("Albums", systemImage: activeTab == .albums ? "rectangle.stack.fill" : "rectangle.stack")
+            }
+            .tag(RootTab.albums)
+
+            placesStack
+                .tabItem {
+                    Label("Places", systemImage: activeTab == .places ? "map.fill" : "map")
+                }
+                .tag(RootTab.places)
+
+            settingsTabStack
+                .tabItem {
+                    Label("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape")
+                }
+                .tag(RootTab.settings)
+        }
+    }
+
+    // MARK: - iPad Sidebar Shell
+
+    /// iPad in a regular-width window keeps a sidebar on screen; iPhone and narrow iPad
+    /// multitasking windows use the tab bar.
+    private var usesSidebar: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+    }
+
+    private var sidebarSelection: Binding<NavSection?> {
+        Binding(
+            get: { vm.section },
+            set: { next in
+                guard let next, next != vm.section else { return }
+                PiksHaptics.tick()
+                vm.navigate(to: next)
+            }
+        )
+    }
+
+    private var sidebarShell: some View {
+        NavigationSplitView(columnVisibility: .constant(.all)) {
+            List(selection: sidebarSelection) {
+                Section("Library") {
+                    Label("Photos", systemImage: "photo.on.rectangle")
+                        .tag(NavSection.photos)
+                    Label("Favorites", systemImage: "heart")
+                        .tag(NavSection.favorites)
+                    Label("Albums", systemImage: "rectangle.stack")
+                        .badge(vm.albums.count + vm.sharedAlbums.count)
+                        .tag(NavSection.albums)
+                    Label("Places", systemImage: "map")
+                        .tag(NavSection.places)
+                }
+                Section("Piks") {
+                    Label("Trash", systemImage: "trash")
+                        .badge(vm.user?.trashCount ?? 0)
+                        .tag(NavSection.trash)
+                    Label("Auto Backup", systemImage: "arrow.triangle.2.circlepath")
+                        .tag(NavSection.backup)
+                    Label("Settings", systemImage: "gearshape")
+                        .tag(NavSection.settings)
+                    if vm.user?.isAdmin == true {
+                        Label("Administration", systemImage: "person.badge.shield.checkmark")
+                            .tag(NavSection.admin)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .navigationTitle("Piks")
+            .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
+            .toolbar(removing: .sidebarToggle)
+        } detail: {
+            sidebarDetail
+        }
+        .navigationSplitViewStyle(.balanced)
+    }
+
+    @ViewBuilder
+    private var sidebarDetail: some View {
+        switch vm.section {
+        case .photos:
+            libraryTab(title: "Photos", section: .photos) {
+                GalleryScreen(vm: vm)
+            }
+        case .favorites:
+            libraryTab(title: "Favorites", section: .favorites) {
+                GalleryScreen(vm: vm)
+            }
+        case .albums:
+            libraryTab(
+                title: vm.selectedAlbumId == nil ? "Albums" : "",
+                section: .albums,
+                showAlbumBackButton: vm.selectedAlbumId != nil
+            ) {
+                AlbumsScreen(vm: vm)
+            }
+        case .places:
+            placesStack
+        case .settings, .backup, .trash, .admin:
+            settingsTabStack
+        }
+    }
+
+    // MARK: - Places
+
+    private var placesStack: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if vm.offlineBannerState != "online" {
+                    offlineBanner
+                }
+                PlacesScreen(vm: vm)
+            }
+            .background(c.canvas)
+            .navigationTitle("Places")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                leadingActivityToolbarItem
+                trailingActionsToolbarItems(includeThemeQuickToggle: false)
             }
         }
     }
@@ -238,7 +340,8 @@ public struct PiksAppShell: View {
             .navigationTitle(settingsSubpageTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                if vm.section == .backup || vm.section == .trash || vm.section == .admin {
+                // In the iPad sidebar these pages are top-level, so they need no way back to Settings
+                if !usesSidebar && (vm.section == .backup || vm.section == .trash || vm.section == .admin) {
                     ToolbarItem(placement: .topBarLeading) {
                         Button {
                             PiksHaptics.tap()

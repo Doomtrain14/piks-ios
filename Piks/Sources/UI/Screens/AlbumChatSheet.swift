@@ -250,6 +250,72 @@ private struct ChatActionsOverlay: View {
     }
 }
 
+/// Caps the width offered to a chat bubble column without making it greedy, so short
+/// messages still hug their text while long ones wrap at a readable width on iPad.
+private struct ChatBubbleWidthCap: Layout {
+    let maxWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let width = proposal.width.map { min($0, maxWidth) } ?? maxWidth
+        return child.sizeThatFits(ProposedViewSize(width: width, height: proposal.height))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+        )
+    }
+}
+
+private enum ChatEntrancePhase: Equatable {
+    /// Page still sliding in or first load pending: rows stay hidden.
+    case waiting
+    /// Rows grow in, newest first.
+    case revealing
+    /// Rows created from now on (scrolling back, new messages) appear without the entrance.
+    case settled
+}
+
+/// Chat page entrance matching the photo grid's bubble-grow (0.62 → 1 spring, short wave stagger).
+/// Rows beyond the stagger window are off screen, so they simply appear.
+private struct ChatEntranceModifier: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let phase: ChatEntrancePhase
+    let order: Int
+    let anchor: UnitPoint
+    @State private var shown: Bool
+
+    init(phase: ChatEntrancePhase, order: Int, anchor: UnitPoint) {
+        self.phase = phase
+        self.order = order
+        self.anchor = anchor
+        self._shown = State(initialValue: phase == .settled)
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(shown ? 1 : 0.62, anchor: anchor)
+            .opacity(shown ? 1 : 0)
+            .task(id: phase) {
+                guard phase != .waiting, !shown else { return }
+                if reduceMotion || phase == .settled || order >= 14 {
+                    shown = true
+                    return
+                }
+                if order > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(order) * 30_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.64)) {
+                    shown = true
+                }
+            }
+    }
+}
+
 /// Animates newly sent or received chat bubbles in with a crisp directional spring pop.
 private struct ChatBubblePopModifier: ViewModifier {
     let isMine: Bool
@@ -320,6 +386,9 @@ public struct AlbumChatSheet: View {
     /// Page slide-in progress; the offset is applied at render time so every bubble moves with the page.
     @State private var presented = false
     private static let slideSpring = Animation.spring(response: 0.38, dampingFraction: 0.92)
+    /// Bubbles stay hidden while the page slides in, then grow in newest-first like the photo grid.
+    @State private var slideFinished = false
+    @State private var entrancePhase: ChatEntrancePhase = .waiting
 
     public init(vm: PiksViewModel, album: AlbumSummary, initialMedia: MediaItem? = nil) {
         self.vm = vm
@@ -459,8 +528,15 @@ public struct AlbumChatSheet: View {
             content.offset(x: presented ? edgeDragX : proxy.size.width)
         }
         .onAppear {
-            withAnimation(Self.slideSpring) { presented = true }
+            withAnimation(Self.slideSpring, completionCriteria: .logicallyComplete) {
+                presented = true
+            } completion: {
+                slideFinished = true
+                startEntranceIfReady()
+            }
         }
+        .onChange(of: loading) { _, _ in startEntranceIfReady() }
+        .onChange(of: comments.isEmpty) { _, _ in startEntranceIfReady() }
         .overlay(alignment: .leading) {
             // Swipe from the left edge to go back, like a pushed navigation page
             Color.clear
@@ -537,17 +613,30 @@ public struct AlbumChatSheet: View {
     private func messageList(dimmed: Bool) -> some View {
         let breaks = dayBreaks
         let lastMine = lastMineId
+        let entranceOrder = Dictionary(
+            comments.enumerated().map { ($1.id, comments.count - 1 - $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     ForEach(comments) { comment in
                         let isMine = comment.userId == vm.user?.id
+                        let order = entranceOrder[comment.id] ?? 0
                         VStack(spacing: 10) {
                             if let label = breaks[comment.id] {
                                 ChatDateBreakView(label: label)
+                                    .modifier(ChatEntranceModifier(phase: entrancePhase, order: order, anchor: .center))
                                     .opacity(dimmed ? Self.dimmedRowOpacity : 1)
                             }
                             commentRow(comment, isMine: isMine, isLastMine: comment.id == lastMine)
+                                .modifier(
+                                    ChatEntranceModifier(
+                                        phase: entrancePhase,
+                                        order: order,
+                                        anchor: isMine ? .bottomTrailing : .bottomLeading
+                                    )
+                                )
                                 .modifier(
                                     ChatBubblePopModifier(
                                         isMine: isMine,
@@ -567,6 +656,7 @@ public struct AlbumChatSheet: View {
                     }
                     if let typing = typingLabel {
                         TypingIndicatorView(label: typing)
+                            .modifier(ChatEntranceModifier(phase: entrancePhase, order: 0, anchor: .bottomLeading))
                             .opacity(dimmed ? Self.dimmedRowOpacity : 1)
                             .id("typing-indicator")
                             .transition(.scale(scale: 0.8, anchor: .leading).combined(with: .opacity))
@@ -773,6 +863,17 @@ public struct AlbumChatSheet: View {
         }
     }
 
+    /// Starts the bubble entrance once the page is in place and there is something to show
+    /// (cached messages pop in right away; otherwise after the first load).
+    private func startEntranceIfReady() {
+        guard entrancePhase == .waiting, slideFinished, !loading || !comments.isEmpty else { return }
+        entrancePhase = .revealing
+        Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            entrancePhase = .settled
+        }
+    }
+
     private func dismissActions() {
         withAnimation(.easeOut(duration: 0.16)) { actionTarget = nil }
     }
@@ -859,6 +960,8 @@ public struct AlbumChatSheet: View {
                 .padding(.bottom, 2)
             }
 
+            // Keeps long messages readable on iPad instead of spanning the whole screen
+            ChatBubbleWidthCap(maxWidth: 560) {
             VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
                 // Bubble body with left/right curved tail
                 VStack(alignment: .leading, spacing: 6) {
@@ -1010,6 +1113,7 @@ public struct AlbumChatSheet: View {
                         .padding(.trailing, 8)
                         .transition(.opacity)
                 }
+            }
             }
 
             if !isMine {

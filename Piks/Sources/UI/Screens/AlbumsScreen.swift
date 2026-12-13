@@ -20,6 +20,13 @@ public struct AlbumsScreen: View {
     @State private var renamingAlbum: AlbumSummary? = nil
     @State private var confirmAction: AlbumConfirmAction? = nil
     @State private var revealEpoch: Int = 0
+    @State private var contentWidth: CGFloat = 0
+
+    /// Two cards per row on iPhone; iPad and landscape fit more cards of the same size.
+    private var albumColumns: [GridItem] {
+        let count = PiksAdaptiveGrid.columns(base: 2, width: contentWidth)
+        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+    }
 
     private var albumsRevealKey: String {
         "\(vm.settings.albumSortMode.rawValue)_\(revealEpoch)"
@@ -100,7 +107,7 @@ public struct AlbumsScreen: View {
                             .padding(.vertical, 64)
                         } else {
                             if !vm.sortedAlbums.isEmpty {
-                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                                LazyVGrid(columns: albumColumns, spacing: 12) {
                                     ForEach(Array(vm.sortedAlbums.enumerated()), id: \.element.id) { idx, album in
                                         albumCard(album)
                                             .piksBubbleReveal(
@@ -123,7 +130,7 @@ public struct AlbumsScreen: View {
                                 }
                                 .padding(.top, 10)
 
-                                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                                LazyVGrid(columns: albumColumns, spacing: 12) {
                                     ForEach(Array(vm.sortedSharedAlbums.enumerated()), id: \.element.id) { idx, album in
                                         albumCard(album)
                                             .piksBubbleReveal(
@@ -140,6 +147,11 @@ public struct AlbumsScreen: View {
                 }
                 .refreshable {
                     await vm.loadAlbums()
+                }
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { width in
+                    contentWidth = width
                 }
                 .onChange(of: vm.section) { _, sec in
                     if sec == .albums { revealEpoch += 1 }

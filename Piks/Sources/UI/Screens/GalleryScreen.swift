@@ -182,6 +182,7 @@ public struct GalleryScreen: View {
     @State private var timelineCache = GalleryTimelineCache()
     @State private var scrubberModel = GalleryScrubberModel()
     @State private var revealEpoch: Int = 0
+    @State private var gridWidth: CGFloat = 0
 
     private var gridRevealKey: String {
         "\(vm.section.rawValue)_\(vm.selectedAlbumId ?? "")_\(revealEpoch)"
@@ -191,8 +192,13 @@ public struct GalleryScreen: View {
         vm.displayedItems
     }
 
+    /// The chosen density on iPhone; iPad and landscape add columns so tiles stay about phone-sized.
+    private var effectiveColumnCount: Int {
+        PiksAdaptiveGrid.columns(base: vm.settings.gridDensity.columns, width: gridWidth)
+    }
+
     private var columns: [GridItem] {
-        let count = vm.settings.gridDensity.columns
+        let count = effectiveColumnCount
         let spacing = vm.settings.gridSpacing.points
         return Array(repeating: GridItem(.flexible(), spacing: spacing), count: count)
     }
@@ -200,7 +206,7 @@ public struct GalleryScreen: View {
     public var body: some View {
         let (dayGroups, monthAnchors, flatIds) = timelineCache.resolve(for: visibleItems)
         let layoutConfig = GalleryGridLayoutConfig(
-            columns: vm.settings.gridDensity.columns,
+            columns: effectiveColumnCount,
             spacing: vm.settings.gridSpacing.points,
             aspectRatio: (vm.settings.gridAspect == .portrait) ? 0.75 : 1.0
         )
@@ -332,6 +338,11 @@ public struct GalleryScreen: View {
             }
         }
         .animation(.spring(response: 0.28, dampingFraction: 0.85), value: vm.selectedIds.isEmpty)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            gridWidth = width
+        }
         .sheet(isPresented: $showBulkTagSheet) {
             TagEditorSheet(
                 title: "Tag \(vm.selectedIds.count) item\(vm.selectedIds.count == 1 ? "" : "s")",

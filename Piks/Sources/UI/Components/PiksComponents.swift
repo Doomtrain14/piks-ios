@@ -512,6 +512,22 @@ public struct PiksPinField: View {
     }
 }
 
+// MARK: - Adaptive Grid Columns (iPad & landscape)
+
+/// Grid column count that keeps tiles about phone-sized: the configured count on phone-width
+/// containers, proportionally more on iPad and in landscape.
+public enum PiksAdaptiveGrid {
+    /// Widest iPhone in portrait.
+    private static let phoneReferenceWidth: CGFloat = 440
+    private static let maxColumns = 12
+
+    public static func columns(base: Int, width: CGFloat) -> Int {
+        guard width > 0 else { return base }
+        let scaled = Int((width * CGFloat(base) / phoneReferenceWidth).rounded(.down))
+        return min(max(base, scaled), max(base, maxColumns))
+    }
+}
+
 // MARK: - Crisp Spring Bubble-Grow Grid Reveal
 
 public struct PiksBubbleRevealModifier: ViewModifier {

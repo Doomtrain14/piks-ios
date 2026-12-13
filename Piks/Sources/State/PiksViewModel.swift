@@ -259,6 +259,9 @@ public final class PiksViewModel {
         chatTarget = AlbumChatTarget(album: album, media: attachedMedia)
     }
 
+    /// Last loaded conversation per album, so reopening a chat shows messages instantly.
+    @ObservationIgnored public var chatCache: [String: AlbumCommentsResponse] = [:]
+
     public func closeAlbumChat() {
         chatTarget = nil
         pendingChatEvents.removeAll()
@@ -1171,6 +1174,7 @@ public final class PiksViewModel {
         seenNotificationIds.removeAll()
         unreadAlbumCommentCounts = [:]
         chatTarget = nil
+        chatCache.removeAll()
         PiksNotificationManager.shared.clearSeenNotifications()
         showToast("Signed out")
     }

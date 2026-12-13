@@ -99,9 +99,10 @@ private struct PiksRootView: View {
 
             // Full-screen shared album conversation, pushed in from the right above Lightbox
             if let chat = vm.chatTarget, vm.user != nil {
+                // The chat slides itself in and out (see AlbumChatSheet) so its messages move with the page
                 AlbumChatSheet(vm: vm, album: chat.album, initialMedia: chat.media)
                     .id(chat.id)
-                    .transition(.move(edge: .trailing))
+                    .transition(.identity)
                     .zIndex(60)
             }
 
@@ -139,7 +140,6 @@ private struct PiksRootView: View {
         .tint(colorTokens.accent)
         .animation(.easeInOut(duration: 0.25), value: vm.booting || !minSplashDone)
         .animation(.easeInOut(duration: 0.2), value: vm.lightboxIndex != nil)
-        .animation(.spring(response: 0.38, dampingFraction: 0.92), value: vm.chatTarget?.id)
         .animation(.easeInOut(duration: 0.2), value: vm.activeToast?.id)
         .animation(.easeInOut(duration: 0.18), value: vm.showVaultUnlockOverlay)
         .animation(.easeInOut(duration: 0.2), value: vm.isAppLocked)
@@ -198,6 +198,12 @@ private struct PiksRootView: View {
                 .foregroundStyle(colorTokens.muted)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
+                .font(.piks(12, weight: .medium))
+                .foregroundStyle(colorTokens.subtle)
+                .padding(.bottom, 24)
+        }
         .background(colorTokens.canvas.ignoresSafeArea())
     }
 }

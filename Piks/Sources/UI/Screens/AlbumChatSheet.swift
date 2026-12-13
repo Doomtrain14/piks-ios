@@ -317,10 +317,24 @@ public struct AlbumChatSheet: View {
     private static let dimAlpha: Double = 0.6
     private static let dimmedRowOpacity: Double = 0.22
 
+    /// Page slide-in progress; the offset is applied at render time so every bubble moves with the page.
+    @State private var presented = false
+    private static let slideSpring = Animation.spring(response: 0.38, dampingFraction: 0.92)
+
     public init(vm: PiksViewModel, album: AlbumSummary, initialMedia: MediaItem? = nil) {
         self.vm = vm
         self.album = album
         self._attachedMedia = State(initialValue: initialMedia)
+        let cached = vm.chatCache[album.id]
+        let myId = vm.user?.id
+        self._comments = State(initialValue: cached?.comments ?? [])
+        self._loading = State(initialValue: (cached?.comments ?? []).isEmpty)
+        self._receipts = State(
+            initialValue: Dictionary(
+                (cached?.receipts ?? []).filter { $0.userId != myId }.map { ($0.userId, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
+        )
     }
 
     private var commentsById: [String: AlbumComment] {
@@ -441,7 +455,12 @@ public struct AlbumChatSheet: View {
             }
         }
         .background(c.canvas.ignoresSafeArea())
-        .offset(x: edgeDragX)
+        .visualEffect { [presented, edgeDragX] content, proxy in
+            content.offset(x: presented ? edgeDragX : proxy.size.width)
+        }
+        .onAppear {
+            withAnimation(Self.slideSpring) { presented = true }
+        }
         .overlay(alignment: .leading) {
             // Swipe from the left edge to go back, like a pushed navigation page
             Color.clear
@@ -568,8 +587,12 @@ public struct AlbumChatSheet: View {
                     if actionTarget != nil { dismissActions() }
                 }
             )
-            .onChange(of: comments.last?.id) { _, lastId in
-                if let lastId {
+            .defaultScrollAnchor(.bottom)
+            .onChange(of: comments.last?.id) { oldId, lastId in
+                guard let lastId else { return }
+                if oldId == nil {
+                    proxy.scrollTo(lastId, anchor: .bottom)
+                } else {
                     withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
                         proxy.scrollTo(lastId, anchor: .bottom)
                     }
@@ -743,7 +766,11 @@ public struct AlbumChatSheet: View {
     private func close() {
         isComposerFocused = false
         actionTarget = nil
-        vm.closeAlbumChat()
+        withAnimation(Self.slideSpring, completionCriteria: .logicallyComplete) {
+            presented = false
+        } completion: {
+            vm.closeAlbumChat()
+        }
     }
 
     private func dismissActions() {
@@ -1121,6 +1148,7 @@ public struct AlbumChatSheet: View {
         defer { if initial { loading = false } }
         do {
             let res = try await vm.container.api.listAlbumComments(albumId: album.id)
+            vm.chatCache[album.id] = res
             let myId = vm.user?.id
             receipts = Dictionary(
                 res.receipts.filter { $0.userId != myId }.map { ($0.userId, $0) },

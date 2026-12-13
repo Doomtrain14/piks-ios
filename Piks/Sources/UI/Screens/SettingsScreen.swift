@@ -44,6 +44,7 @@ public struct SettingsScreen: View {
     @State private var showDiagnostics = false
     @State private var showSignOutConfirm = false
     @State private var showMessageNotifications = false
+    @State private var showGridSheet = false
 
     private var sanitizedUserFolder: String {
         let raw = (vm.user?.username ?? "user").lowercased()
@@ -66,15 +67,8 @@ public struct SettingsScreen: View {
             notificationsSection
             backupAndStorageSection
             securityAndPrivacySection
-            sessionSection
-
-            Section {
-                Text("Piks v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1")")
-                    .font(.piks(11.5))
-                    .foregroundStyle(c.subtle)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .listRowBackground(Color.clear)
-            }
+            aboutSection
+            signOutSection
         }
         .scrollContentBackground(.hidden)
         .background(c.canvas)
@@ -109,6 +103,7 @@ public struct SettingsScreen: View {
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
         .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
         .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
+        .sheet(isPresented: $showGridSheet) { photoGridSheet }
         .sheet(isPresented: $showMessageNotifications) {
             MessageNotificationsSheet(vm: vm) { showMessageNotifications = false }
         }
@@ -269,8 +264,8 @@ public struct SettingsScreen: View {
                 }
             )) {
                 Text("System").tag(ThemeMode.system)
-                Text("Daylight").tag(ThemeMode.light)
-                Text("One Dark").tag(ThemeMode.dark)
+                Text("Light").tag(ThemeMode.light)
+                Text("Dark").tag(ThemeMode.dark)
             }
             .font(.piks(14, weight: .medium))
 
@@ -354,71 +349,132 @@ public struct SettingsScreen: View {
             }
             .padding(.vertical, 2)
 
-            Picker("Grid columns", selection: Binding(
-                get: { vm.settings.gridDensity },
-                set: { d in
-                    vm.settings.setGridDensity(d)
-                    Task { await vm.syncProfilePreferences() }
-                }
-            )) {
-                Text("2 columns").tag(GridDensity.large)
-                Text("3 columns").tag(GridDensity.comfortable)
-                Text("4 columns").tag(GridDensity.compact)
-                Text("5 columns").tag(GridDensity.condensed)
+            settingsNavRow(
+                icon: "square.grid.3x3",
+                title: "Photo Grid",
+                subtitle: gridSummary
+            ) {
+                showGridSheet = true
             }
-            .font(.piks(14, weight: .medium))
 
-            Picker("Grid layout", selection: Binding(
-                get: { vm.settings.gridAspect },
-                set: { aspect in
-                    vm.settings.setGridAspect(aspect)
-                    Task { await vm.syncProfilePreferences() }
-                }
-            )) {
-                Text("Square").tag(GridAspect.square)
-                Text("Portrait").tag(GridAspect.portrait)
-            }
-            .font(.piks(14, weight: .medium))
-
-            Picker("Grid spacing", selection: Binding(
-                get: { vm.settings.gridSpacing },
-                set: { sp in
-                    vm.settings.setGridSpacing(sp)
-                    Task { await vm.syncProfilePreferences() }
-                }
-            )) {
-                Text("None").tag(GridSpacing.none)
-                Text("Tight").tag(GridSpacing.tight)
-                Text("Normal").tag(GridSpacing.normal)
-                Text("Wide").tag(GridSpacing.wide)
-            }
-            .font(.piks(14, weight: .medium))
-
-            Toggle("Rounded grid corners", isOn: Binding(
-                get: { vm.settings.roundedGridCorners },
-                set: { r in
-                    vm.settings.setRoundedGridCorners(r)
-                    Task { await vm.syncProfilePreferences() }
-                }
-            ))
-            .font(.piks(14, weight: .medium))
-            .tint(c.accent)
-
-            Picker("Places map theme", selection: Binding(
+            Picker(selection: Binding(
                 get: { vm.settings.mapTheme },
                 set: { m in
                     vm.settings.setMapTheme(m)
                     Task { await vm.syncProfilePreferences() }
                 }
             )) {
-                Text("System").tag(ThemeMode.system)
+                Text("Match App").tag(ThemeMode.system)
                 Text("Light").tag(ThemeMode.light)
                 Text("Dark").tag(ThemeMode.dark)
+            } label: {
+                HStack(spacing: 12) {
+                    iconBadge("map", tint: c.accent, bg: c.accentSoft)
+                    Text("Places Map")
+                        .font(.piks(14, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                }
             }
-            .font(.piks(14, weight: .medium))
+            .pickerStyle(.menu)
         }
     }
 
+    private var gridSummary: String {
+        var parts = ["\(vm.settings.gridDensity.columns) columns"]
+        parts.append(vm.settings.gridAspect == .portrait ? "Portrait" : "Square")
+        switch vm.settings.gridSpacing {
+        case .none: parts.append("No gaps")
+        case .tight: parts.append("Tight")
+        case .normal: break
+        case .wide: parts.append("Wide gaps")
+        }
+        if vm.settings.roundedGridCorners { parts.append("Rounded") }
+        return parts.joined(separator: " · ")
+    }
+
+    private var photoGridSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    PhotoGridPreview(
+                        columns: vm.settings.gridDensity.columns,
+                        portrait: vm.settings.gridAspect == .portrait,
+                        spacing: vm.settings.gridSpacing,
+                        rounded: vm.settings.roundedGridCorners,
+                        accent: c.accent
+                    )
+                    .frame(height: 150)
+                    .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
+                }
+
+                Section {
+                    LabeledContent("Columns") {
+                        Picker("Columns", selection: Binding(
+                            get: { vm.settings.gridDensity },
+                            set: { d in
+                                vm.settings.setGridDensity(d)
+                                Task { await vm.syncProfilePreferences() }
+                            }
+                        )) {
+                            Text("2").tag(GridDensity.large)
+                            Text("3").tag(GridDensity.comfortable)
+                            Text("4").tag(GridDensity.compact)
+                            Text("5").tag(GridDensity.condensed)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 200)
+                    }
+
+                    LabeledContent("Tile Shape") {
+                        Picker("Tile Shape", selection: Binding(
+                            get: { vm.settings.gridAspect },
+                            set: { aspect in
+                                vm.settings.setGridAspect(aspect)
+                                Task { await vm.syncProfilePreferences() }
+                            }
+                        )) {
+                            Text("Square").tag(GridAspect.square)
+                            Text("Portrait").tag(GridAspect.portrait)
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 200)
+                    }
+
+                    Picker("Spacing", selection: Binding(
+                        get: { vm.settings.gridSpacing },
+                        set: { sp in
+                            vm.settings.setGridSpacing(sp)
+                            Task { await vm.syncProfilePreferences() }
+                        }
+                    )) {
+                        Text("None").tag(GridSpacing.none)
+                        Text("Tight").tag(GridSpacing.tight)
+                        Text("Normal").tag(GridSpacing.normal)
+                        Text("Wide").tag(GridSpacing.wide)
+                    }
+                    .pickerStyle(.menu)
+
+                    Toggle("Rounded Corners", isOn: Binding(
+                        get: { vm.settings.roundedGridCorners },
+                        set: { r in
+                            vm.settings.setRoundedGridCorners(r)
+                            Task { await vm.syncProfilePreferences() }
+                        }
+                    ))
+                    .tint(c.accent)
+                }
+            }
+            .font(.piks(14, weight: .medium))
+            .scrollContentBackground(.hidden)
+            .background(c.canvas)
+            .navigationTitle("Photo Grid")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showGridSheet = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
     // MARK: - 3. Backup & Storage Section
 
     private var backupAndStorageSection: some View {
@@ -474,13 +530,7 @@ public struct SettingsScreen: View {
                 showCacheSheet = true
             }
 
-            settingsNavRow(
-                icon: "folder",
-                title: "Storage Folder Structure",
-                subtitle: "\(sanitizedUserFolder)/YYYY/MM/ & vault/"
-            ) {
-                showFolderStructureSheet = true
-            }
+
         }
     }
 
@@ -576,24 +626,17 @@ public struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 5. Session & Tools Section
+    // MARK: - 5. About Section
 
-    private var sessionSection: some View {
-        Section("Session & Tools") {
-            HStack(spacing: 12) {
-                iconBadge("server.rack", tint: c.accent, bg: c.accentSoft)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Server")
-                        .font(.piks(14, weight: .semibold))
-                        .foregroundStyle(c.ink)
-                    Text(vm.serverUrl)
-                        .font(.piks(12))
-                        .foregroundStyle(c.muted)
-                        .lineLimit(1)
-                }
-                Spacer()
+    private var aboutSection: some View {
+        Section("About") {
+            settingsNavRow(
+                icon: "server.rack",
+                title: "Server",
+                subtitle: vm.serverUrl
+            ) {
+                showFolderStructureSheet = true
             }
-            .padding(.vertical, 2)
 
             settingsNavRow(
                 icon: "wand.and.stars",
@@ -605,35 +648,33 @@ public struct SettingsScreen: View {
 
             settingsNavRow(
                 icon: "stethoscope",
-                title: "In-App Diagnostics",
-                subtitle: "Inspect logs, cache & sync status"
+                title: "Diagnostics",
+                subtitle: "Recent app events you can copy or share"
             ) {
                 showDiagnostics = true
             }
-
-            Button {
-                PiksHaptics.tap()
-                showSignOutConfirm = true
-            } label: {
-                HStack(spacing: 12) {
-                    iconBadge("rectangle.portrait.and.arrow.right", tint: c.danger, bg: c.dangerSoft)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Sign Out")
-                            .font(.piks(14, weight: .semibold))
-                            .foregroundStyle(c.danger)
-                        Text("Clear session & local Vault keys")
-                            .font(.piks(12))
-                            .foregroundStyle(c.muted)
-                    }
-                    Spacer()
-                }
-                .padding(.vertical, 2)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
         }
     }
 
+    // Sign Out sits in its own section, as in iOS Settings, so it is never tapped by accident
+    private var signOutSection: some View {
+        Section {
+            Button(role: .destructive) {
+                PiksHaptics.tap()
+                showSignOutConfirm = true
+            } label: {
+                Text("Sign Out")
+                    .font(.piks(15, weight: .semibold))
+                    .frame(maxWidth: .infinity)
+            }
+        } footer: {
+            Text("Piks v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") · @\(vm.user?.username ?? "")")
+                .font(.piks(11.5))
+                .foregroundStyle(c.subtle)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 6)
+        }
+    }
     // MARK: - Reusable Row Helpers
 
     private func iconBadge(_ systemName: String, tint: Color, bg: Color) -> some View {
@@ -1186,6 +1227,11 @@ public struct SettingsScreen: View {
         """
         return NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
+                Text(vm.serverUrl)
+                    .font(.piks(14, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                    .textSelection(.enabled)
+
                 Text("Your uploads are organized under your username folder in the configured storage directory:")
                     .font(.piks(13))
                     .foregroundStyle(c.muted)
@@ -1203,7 +1249,7 @@ public struct SettingsScreen: View {
             }
             .padding(20)
             .background(c.surface)
-            .navigationTitle("Storage Folder Structure")
+            .navigationTitle("Server & Storage")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Close") { showFolderStructureSheet = false } }
@@ -1388,5 +1434,40 @@ public struct SettingsScreen: View {
         case .notSetup: return "Not Setup"
         case .loading: return "Loading"
         }
+    }
+}
+
+/// Miniature of the gallery grid that updates live as grid options change.
+private struct PhotoGridPreview: View {
+    let columns: Int
+    let portrait: Bool
+    let spacing: GridSpacing
+    let rounded: Bool
+    let accent: Color
+
+    var body: some View {
+        Canvas { context, size in
+            // Real gaps scaled to the preview's smaller size
+            let gap = spacing.points * 0.6
+            let cols = CGFloat(columns)
+            let tileW = (size.width - gap * (cols - 1)) / cols
+            let tileH = portrait ? tileW * 4 / 3 : tileW
+            let radius: CGFloat = rounded ? 6 : 0
+            var y: CGFloat = 0
+            var row = 0
+            while y < size.height {
+                for col in 0..<columns {
+                    let shade = 0.16 + Double((row * columns + col) * 7 % 5) * 0.09
+                    let rect = CGRect(x: CGFloat(col) * (tileW + gap), y: y, width: tileW, height: tileH)
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: radius),
+                        with: .color(accent.opacity(shade))
+                    )
+                }
+                y += tileH + gap
+                row += 1
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 }

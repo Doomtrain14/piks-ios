@@ -536,7 +536,7 @@ public final class PiksViewModel {
     public func handleIncomingURL(_ url: URL) {
         guard url.scheme?.lowercased() == PiksCoreInfo.urlScheme else { return }
         switch url.host?.lowercased() {
-        case "upload-queue", "share":
+        case "upload-queue", "share", "share-pasteboard":
             refreshLocalDbSnapshots()
             checkIncomingSharedInbox()
             if user != nil && container.database.getPendingCount() > 0 {
@@ -554,43 +554,100 @@ public final class PiksViewModel {
         }
     }
 
+    private func localFallbackSharedInboxDir() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = caches.appendingPathComponent("PiksLocalSharedInbox", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func localFallbackSharedQueuedDir() -> URL {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = caches.appendingPathComponent("PiksLocalSharedQueued", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// Consumes local-only pasteboard handoff items staged by the Share Extension when
+    /// no App Group entitlement is available (e.g. sideloaded / free Apple ID builds).
+    /// Checking `contains(pasteboardTypes:)` avoids triggering iOS paste alerts unless Piks data is present.
+    private func importPasteboardSharedItemsIfPresent() {
+        let pb = UIPasteboard.general
+        guard pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardMetaType]) else { return }
+
+        let inboxDir = localFallbackSharedInboxDir()
+        var importedAny = false
+        for itemDict in pb.items {
+            if let prefsData = itemDict[PiksCoreInfo.sharedPasteboardPrefsType] as? Data {
+                let prefsURL = inboxDir.appendingPathComponent("piks_share_prefs.json")
+                try? prefsData.write(to: prefsURL, options: .atomic)
+            }
+            if let metaData = itemDict[PiksCoreInfo.sharedPasteboardMetaType] as? Data,
+               let blobData = itemDict[PiksCoreInfo.sharedPasteboardBlobType] as? Data,
+               let meta = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] {
+                let rawName = (meta["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallbackExt = ((meta["mediaType"] as? String) == "video") ? "mp4" : "jpg"
+                let baseName = (rawName?.isEmpty == false ? rawName! : "shared_\(Int(Date().timeIntervalSince1970)).\(fallbackExt)")
+                var dest = inboxDir.appendingPathComponent(baseName)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    let ext = dest.pathExtension.isEmpty ? fallbackExt : dest.pathExtension
+                    let stem = (baseName as NSString).deletingPathExtension
+                    dest = inboxDir.appendingPathComponent("\(stem)_\(UUID().uuidString.prefix(6)).\(ext)")
+                }
+                if (try? blobData.write(to: dest, options: .atomic)) != nil {
+                    importedAny = true
+                }
+            }
+        }
+        if importedAny {
+            pb.items = []
+        }
+    }
+
     public func checkIncomingSharedInbox() {
-        guard let groupURL = PiksCoreInfo.resolveSharedContainerURL() else {
-            pendingSharedFileURLs = []
-            pendingSharedOptions = nil
-            return
-        }
-        let inbox = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil), !files.isEmpty else {
-            pendingSharedFileURLs = []
-            pendingSharedOptions = nil
-            return
-        }
+        importPasteboardSharedItemsIfPresent()
 
-        // Parse optional pre-selected share sheet preferences
-        let prefsURL = inbox.appendingPathComponent("piks_share_prefs.json")
-        if let data = try? Data(contentsOf: prefsURL),
-           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            pendingSharedOptions = StagedShareOptions(
-                encrypt: (dict["encrypt"] as? Bool) ?? false,
-                uploadQuality: UploadQuality(rawValue: (dict["uploadQuality"] as? String) ?? "") ?? settings.backupSettings.uploadQuality,
-                storageSaverTarget: StorageSaverTarget(rawValue: (dict["storageSaverTarget"] as? String) ?? "") ?? settings.backupSettings.storageSaverTarget,
-                albumId: (dict["albumId"] as? String) ?? ""
-            )
-        } else {
-            pendingSharedOptions = nil
+        var inboxDirs: [URL] = []
+        if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
+            inboxDirs.append(groupURL.appendingPathComponent("SharedInbox", isDirectory: true))
         }
+        inboxDirs.append(localFallbackSharedInboxDir())
 
-        // Exclude dotfiles, prefs manifest, and any file already tracked in upload_queue
+        var foundFiles: [URL] = []
+        var parsedOpts: StagedShareOptions? = nil
         let trackedPaths = container.database.getTrackedLocalFilePaths()
-        pendingSharedFileURLs = files.filter { url in
-            let name = url.lastPathComponent
-            guard !name.hasPrefix("."), name != "piks_share_prefs.json" else { return false }
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return false }
-            let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
-            return !trackedPaths.contains(canonical)
-        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+
+        for inbox in inboxDirs {
+            guard let files = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil), !files.isEmpty else {
+                continue
+            }
+            let prefsURL = inbox.appendingPathComponent("piks_share_prefs.json")
+            if parsedOpts == nil,
+               let data = try? Data(contentsOf: prefsURL),
+               let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                parsedOpts = StagedShareOptions(
+                    encrypt: (dict["encrypt"] as? Bool) ?? false,
+                    uploadQuality: UploadQuality(rawValue: (dict["uploadQuality"] as? String) ?? "") ?? settings.backupSettings.uploadQuality,
+                    storageSaverTarget: StorageSaverTarget(rawValue: (dict["storageSaverTarget"] as? String) ?? "") ?? settings.backupSettings.storageSaverTarget,
+                    albumId: (dict["albumId"] as? String) ?? ""
+                )
+            }
+
+            let mediaFiles = files.filter { url in
+                let name = url.lastPathComponent
+                guard !name.hasPrefix("."), name != "piks_share_prefs.json" else { return false }
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return false }
+                let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
+                return !trackedPaths.contains(canonical)
+            }
+            foundFiles.append(contentsOf: mediaFiles)
+        }
+
+        pendingSharedOptions = parsedOpts
+        pendingSharedFileURLs = foundFiles.sorted { $0.lastPathComponent < $1.lastPathComponent }
 
         if !pendingSharedFileURLs.isEmpty && user != nil && !showInitialSetupWizard {
             activeTransfersTab = .uploads
@@ -607,30 +664,38 @@ public final class PiksViewModel {
         let files = pendingSharedFileURLs
         guard !files.isEmpty else { return }
 
-        // Move confirmed files out of SharedInbox into SharedQueued so they are never re-staged
-        var queuedURLs: [URL] = []
-        if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
-            let queuedDir = groupURL.appendingPathComponent("SharedQueued", isDirectory: true)
-            try? FileManager.default.createDirectory(at: queuedDir, withIntermediateDirectories: true)
-            for src in files {
-                var dest = queuedDir.appendingPathComponent(src.lastPathComponent)
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    let ext = src.pathExtension
-                    let base = (src.lastPathComponent as NSString).deletingPathExtension
-                    dest = queuedDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
-                }
-                if (try? FileManager.default.moveItem(at: src, to: dest)) != nil {
-                    queuedURLs.append(dest)
-                } else {
-                    queuedURLs.append(src)
-                }
+        // Move confirmed files out of SharedInbox (App Group or local fallback) into SharedQueued
+        let queuedDir: URL = {
+            if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
+                let d = groupURL.appendingPathComponent("SharedQueued", isDirectory: true)
+                try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+                return d
             }
-            let prefsURL = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
-                .appendingPathComponent("piks_share_prefs.json")
-            try? FileManager.default.removeItem(at: prefsURL)
-        } else {
-            queuedURLs = files
+            return localFallbackSharedQueuedDir()
+        }()
+
+        var queuedURLs: [URL] = []
+        for src in files {
+            var dest = queuedDir.appendingPathComponent(src.lastPathComponent)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                let ext = src.pathExtension
+                let base = (src.lastPathComponent as NSString).deletingPathExtension
+                dest = queuedDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+            }
+            if (try? FileManager.default.moveItem(at: src, to: dest)) != nil {
+                queuedURLs.append(dest)
+            } else {
+                queuedURLs.append(src)
+            }
         }
+        if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
+            try? FileManager.default.removeItem(
+                at: groupURL.appendingPathComponent("SharedInbox", isDirectory: true).appendingPathComponent("piks_share_prefs.json")
+            )
+        }
+        try? FileManager.default.removeItem(
+            at: localFallbackSharedInboxDir().appendingPathComponent("piks_share_prefs.json")
+        )
 
         pendingSharedFileURLs = []
         pendingSharedOptions = nil
@@ -654,10 +719,13 @@ public final class PiksViewModel {
             }
         }
         if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
-            let prefsURL = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
-                .appendingPathComponent("piks_share_prefs.json")
-            try? FileManager.default.removeItem(at: prefsURL)
+            try? FileManager.default.removeItem(
+                at: groupURL.appendingPathComponent("SharedInbox", isDirectory: true).appendingPathComponent("piks_share_prefs.json")
+            )
         }
+        try? FileManager.default.removeItem(
+            at: localFallbackSharedInboxDir().appendingPathComponent("piks_share_prefs.json")
+        )
         pendingSharedFileURLs = []
         pendingSharedOptions = nil
     }

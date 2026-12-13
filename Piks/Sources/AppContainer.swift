@@ -59,7 +59,7 @@ public final class AppContainer: @unchecked Sendable {
         self.diagnostics = DiagnosticLogger()
         self.keychain = KeychainHelper(service: "com.piks.ios.secure", accessGroup: nil, allowMemoryFallback: true)
         self.cookieStore = SessionCookieStore(keychain: keychain)
-        self.settingsStore = SettingsStore(suiteName: PiksCoreInfo.appGroupIdentifier)
+        self.settingsStore = SettingsStore(suiteName: PiksCoreInfo.resolveAppGroupIdentifier())
 
         let dbURL = PiksDatabase.defaultURL()
         do {

@@ -4,17 +4,33 @@ import argon2
 public enum PiksCoreInfo {
     public static let appGroupIdentifier = "group.com.piks.ios"
     public static let urlScheme = "piks"
+    public static let sharedPasteboardPrefsType = "com.piks.shared.prefs"
+    public static let sharedPasteboardMetaType = "com.piks.shared.meta"
+    public static let sharedPasteboardBlobType = "com.piks.shared.blob"
 
-    /// Resolves the shared App Group container across both official and re-signed/sideloaded builds
-    /// (where bundle IDs and App Groups may gain a team suffix like `group.com.piks.ios.<TEAMID>`).
-    public static func resolveSharedContainerURL() -> URL? {
+    /// Discovers the active App Group identifier signed into this binary (checking
+    /// `embedded.mobileprovision`, `Info.plist`, default `group.com.piks.ios`, and
+    /// derived `group.<baseBundleId>` for re-signed builds). Returns `nil` when the
+    /// signing profile has no App Group entitlement.
+    public static func resolveAppGroupIdentifier() -> String? {
         let fm = FileManager.default
         var candidates: [String] = []
+
+        // 1. Exact App Groups from embedded.mobileprovision (handles AltStore/SideStore/Xcode custom IDs)
+        for groupId in provisionedAppGroupIdentifiers() {
+            if !candidates.contains(groupId) {
+                candidates.append(groupId)
+            }
+        }
+
+        // 2. Explicit Info.plist override, canonical ID, and bundle-derived ID
         if let plistGroup = Bundle.main.object(forInfoDictionaryKey: "PiksAppGroupIdentifier") as? String,
-           !plistGroup.isEmpty {
+           !plistGroup.isEmpty, !candidates.contains(plistGroup) {
             candidates.append(plistGroup)
         }
-        candidates.append(appGroupIdentifier)
+        if !candidates.contains(appGroupIdentifier) {
+            candidates.append(appGroupIdentifier)
+        }
         if let bundleId = Bundle.main.bundleIdentifier, !bundleId.isEmpty {
             let baseId = bundleId
                 .replacingOccurrences(of: ".ShareExtension", with: "")
@@ -24,12 +40,51 @@ public enum PiksCoreInfo {
                 candidates.append(derived)
             }
         }
+
         for groupId in candidates {
-            if let url = fm.containerURL(forSecurityApplicationGroupIdentifier: groupId) {
-                return url
+            if fm.containerURL(forSecurityApplicationGroupIdentifier: groupId) != nil {
+                return groupId
             }
         }
         return nil
+    }
+
+    /// Resolves the shared App Group container URL when an App Group entitlement is active.
+    public static func resolveSharedContainerURL() -> URL? {
+        guard let groupId = resolveAppGroupIdentifier() else { return nil }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupId)
+    }
+
+    private static func provisionedAppGroupIdentifiers() -> [String] {
+        var provisionURLs: [URL] = []
+        let mainProv = Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision")
+        provisionURLs.append(mainProv)
+        // Inside an .appex inside PlugIns/, also inspect parent .app's mobileprovision
+        let parentApp = Bundle.main.bundleURL
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        provisionURLs.append(parentApp.appendingPathComponent("embedded.mobileprovision"))
+
+        var result: [String] = []
+        for url in provisionURLs {
+            guard let raw = try? Data(contentsOf: url),
+                  let text = String(data: raw, encoding: .isoLatin1),
+                  let start = text.range(of: "<plist"),
+                  let end = text.range(of: "</plist>", range: start.lowerBound..<text.endIndex) else {
+                continue
+            }
+            let plistString = String(text[start.lowerBound..<end.upperBound])
+            guard let plistData = plistString.data(using: .utf8),
+                  let obj = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any],
+                  let entitlements = obj["Entitlements"] as? [String: Any],
+                  let groups = entitlements["com.apple.security.application-groups"] as? [String] else {
+                continue
+            }
+            for g in groups where !g.isEmpty && !result.contains(g) {
+                result.append(g)
+            }
+        }
+        return result
     }
 
     /// Verifies Argon2id linking and returns raw 32-byte derived key.

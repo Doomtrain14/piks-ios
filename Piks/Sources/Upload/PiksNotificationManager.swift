@@ -97,6 +97,29 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
     }
 
+    public func notifyAlbumComment(
+        albumId: String,
+        albumName: String,
+        senderName: String,
+        messagePreview: String,
+        isReply: Bool = false
+    ) {
+        requestAuthorizationIfNeeded()
+
+        let content = UNMutableNotificationContent()
+        content.title = isReply ? "\(senderName) replied in \(albumName)" : "\(senderName) in \(albumName)"
+        content.body = messagePreview.isEmpty ? "New message in shared album" : messagePreview
+        content.sound = .default
+        content.userInfo = ["albumId": albumId]
+
+        let req = UNNotificationRequest(
+            identifier: "piks.album.comment.\(albumId).\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
     // Show crisp banner + sound even while Piks is active in the foreground
     public func userNotificationCenter(
         _ center: UNUserNotificationCenter,

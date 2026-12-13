@@ -127,6 +127,7 @@ public enum ActiveAppSheet: Identifiable {
     case passwordConfirm(PasswordPromptRequest)
     case photoEditor(MediaItem)
     case shareAlbum(AlbumSummary)
+    case albumChat(AlbumSummary, MediaItem?)
     case albumPicker([String])
     case shareActivity([URL])
 
@@ -139,6 +140,7 @@ public enum ActiveAppSheet: Identifiable {
         case .passwordConfirm(let req): return "pw_\(req.id.uuidString)"
         case .photoEditor(let item): return "edit_\(item.id)"
         case .shareAlbum(let alb): return "share_\(alb.id)"
+        case .albumChat(let alb, let media): return "chat_\(alb.id)_\(media?.id ?? "")"
         case .albumPicker(let ids): return "albpick_\(ids.count)_\(ids.first ?? "")"
         case .shareActivity(let urls): return "activity_\(urls.count)_\(urls.first?.lastPathComponent ?? "")"
         }
@@ -200,7 +202,12 @@ public final class PiksViewModel {
     public var activeDownload: DownloadProgressState? = nil
     public var downloadQueue: [DownloadTaskItem] = []
     public var activeTransfersTab: TransfersTab = .uploads
+    public var unreadAlbumCommentCounts: [String: Int] = [:]
     public var emptyTrashJob: EmptyTrashJobStatus? = nil
+
+    @ObservationIgnored private var seenNotificationIds = Set<String>()
+    @ObservationIgnored private var notificationPollTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var notificationsUnsupportedOnServer = false
     public var bulkTransferProgress: BulkTransferProgress? = nil
     public var activeToast: ToastBannerState? = nil
     public var isOnline = true
@@ -233,6 +240,82 @@ public final class PiksViewModel {
     public func openUploadsSheet() {
         activeTransfersTab = .uploads
         showUploadSheet = true
+    }
+
+    public func openAlbumChat(album: AlbumSummary, attachedMedia: MediaItem? = nil) {
+        activeSheet = .albumChat(album, attachedMedia)
+    }
+
+    public func openMediaFromChat(album: AlbumSummary, mediaId: String) {
+        if selectedAlbumId == album.id, let idx = displayedItems.firstIndex(where: { $0.id == mediaId }) {
+            customLightboxItems = nil
+            lightboxIndex = idx
+            return
+        }
+        openAlbum(album)
+        Task {
+            for _ in 0..<15 {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                if let idx = displayedItems.firstIndex(where: { $0.id == mediaId }) {
+                    customLightboxItems = nil
+                    lightboxIndex = idx
+                    return
+                }
+            }
+        }
+    }
+
+    public func startNotificationPolling() {
+        guard notificationPollTask == nil else { return }
+        notificationPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.user != nil && !self.notificationsUnsupportedOnServer {
+                    await self.pollNotificationsOnce()
+                }
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+            }
+        }
+    }
+
+    public func pollNotificationsOnce() async {
+        guard user != nil, !notificationsUnsupportedOnServer else { return }
+        do {
+            let resp = try await container.api.listNotifications(unreadOnly: true, limit: 30)
+            var counts: [String: Int] = [:]
+            for notif in resp.notifications where !notif.isRead {
+                counts[notif.albumId, default: 0] += 1
+                if seenNotificationIds.insert(notif.id).inserted {
+                    // Only fire OS alert if user isn't currently inside this album's chat sheet
+                    let viewingSameChat: Bool = {
+                        if case .albumChat(let alb, _) = activeSheet {
+                            return alb.id == notif.albumId
+                        }
+                        return false
+                    }()
+                    if !viewingSameChat && notif.actorUserId != user?.id {
+                        PiksNotificationManager.shared.notifyAlbumComment(
+                            albumId: notif.albumId,
+                            albumName: notif.albumName,
+                            senderName: notif.actorDisplayName,
+                            messagePreview: notif.messagePreview,
+                            isReply: notif.type == "album_reply"
+                        )
+                    }
+                }
+            }
+            unreadAlbumCommentCounts = counts
+        } catch let err as ApiException where err.status == 404 {
+            notificationsUnsupportedOnServer = true
+        } catch {
+            // Silent retry on next poll
+        }
+    }
+
+    public func markAlbumCommentsRead(albumId: String) async {
+        unreadAlbumCommentCounts.removeValue(forKey: albumId)
+        guard !notificationsUnsupportedOnServer else { return }
+        try? await container.api.markNotificationsRead(albumId: albumId)
     }
 
     // Convenience bridges backed by activeSheet
@@ -525,6 +608,8 @@ public final class PiksViewModel {
                 container.backupCoordinator.triggerQueueProcessing(force: true)
             }
             Task { await checkActiveEmptyTrashJob() }
+            startNotificationPolling()
+            Task { await pollNotificationsOnce() }
         }
     }
 

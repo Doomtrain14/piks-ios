@@ -968,6 +968,66 @@ public final class PiksApiClient: @unchecked Sendable {
         return resp.album
     }
 
+    // MARK: - Shared Album Comments, Replies, Reactions & Notifications
+
+    public func listAlbumComments(albumId: String, since: String? = nil, limit: Int = 120) async throws -> AlbumCommentsResponse {
+        var qi = [URLQueryItem(name: "limit", value: String(limit))]
+        if let since, !since.isEmpty {
+            qi.append(URLQueryItem(name: "since", value: since))
+        }
+        return try await requestJSON(
+            method: "GET",
+            path: "/api/albums/\(encodeSegment(albumId))/comments",
+            queryItems: qi
+        )
+    }
+
+    public func postAlbumComment(
+        albumId: String,
+        body: String,
+        parentId: String? = nil,
+        mediaId: String? = nil
+    ) async throws -> AlbumComment {
+        var payload: [String: Any] = ["body": body]
+        if let parentId, !parentId.isEmpty { payload["parentId"] = parentId }
+        if let mediaId, !mediaId.isEmpty { payload["mediaId"] = mediaId }
+        let resp: AlbumCommentResponse = try await requestJSONDict(
+            method: "POST",
+            path: "/api/albums/\(encodeSegment(albumId))/comments",
+            body: payload
+        )
+        return resp.comment
+    }
+
+    public func deleteAlbumComment(albumId: String, commentId: String) async throws {
+        let _: OkResponse = try await requestJSON(
+            method: "DELETE",
+            path: "/api/albums/\(encodeSegment(albumId))/comments/\(encodeSegment(commentId))"
+        )
+    }
+
+    public func toggleCommentReaction(albumId: String, commentId: String, emoji: String) async throws -> AlbumComment {
+        let resp: AlbumCommentResponse = try await requestJSONDict(
+            method: "POST",
+            path: "/api/albums/\(encodeSegment(albumId))/comments/\(encodeSegment(commentId))/reactions",
+            body: ["emoji": emoji]
+        )
+        return resp.comment
+    }
+
+    public func listNotifications(unreadOnly: Bool = true, limit: Int = 30) async throws -> NotificationsResponse {
+        var qi = [URLQueryItem(name: "limit", value: String(limit))]
+        if unreadOnly { qi.append(URLQueryItem(name: "unreadOnly", value: "true")) }
+        return try await requestJSON(method: "GET", path: "/api/notifications", queryItems: qi)
+    }
+
+    public func markNotificationsRead(ids: [String]? = nil, albumId: String? = nil) async throws {
+        var payload: [String: Any] = [:]
+        if let ids, !ids.isEmpty { payload["ids"] = ids }
+        if let albumId, !albumId.isEmpty { payload["albumId"] = albumId }
+        let _: OkResponse = try await requestJSONDict(method: "POST", path: "/api/notifications/read", body: payload)
+    }
+
     // MARK: - Admin
 
     public func adminGetOverview() async throws -> AdminOverview {

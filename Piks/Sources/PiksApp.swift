@@ -157,6 +157,8 @@ private struct PiksRootView: View {
                     PhotoEditorScreen(vm: vm, item: media)
                 case .shareAlbum(let album):
                     ShareAlbumSheet(vm: vm, album: album)
+                case .albumChat(let album, let media):
+                    AlbumChatSheet(vm: vm, album: album, initialMedia: media)
                 case .albumPicker(let ids):
                     AlbumPickerSheet(vm: vm, mediaIds: ids)
                 case .shareActivity(let urls):

@@ -324,12 +324,47 @@ public struct UploadQueueSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
     }
 
+    private enum UploadQualityOption: Hashable {
+        case original
+        case saverPhotos
+        case saverVideos
+        case saverBoth
+    }
+
+    private var qualityOptionBinding: Binding<UploadQualityOption> {
+        Binding(
+            get: {
+                if uploadQuality == .original { return .original }
+                switch saverTarget {
+                case .imagesOnly: return .saverPhotos
+                case .videosOnly: return .saverVideos
+                case .both: return .saverBoth
+                }
+            },
+            set: { next in
+                switch next {
+                case .original:
+                    uploadQuality = .original
+                case .saverPhotos:
+                    uploadQuality = .storageSaver
+                    saverTarget = .imagesOnly
+                case .saverVideos:
+                    uploadQuality = .storageSaver
+                    saverTarget = .videosOnly
+                case .saverBoth:
+                    uploadQuality = .storageSaver
+                    saverTarget = .both
+                }
+            }
+        )
+    }
+
     private var qualityChipLabel: String {
         if uploadQuality == .original { return "Original" }
         switch saverTarget {
-        case .imagesOnly: return "Saver · Photos"
-        case .videosOnly: return "Saver · Videos"
-        case .both: return "Saver · Both"
+        case .imagesOnly: return "Saver: Photos"
+        case .videosOnly: return "Saver: Videos"
+        case .both: return "Saver: Both"
         }
     }
 
@@ -383,32 +418,13 @@ public struct UploadQueueSheet: View {
                 }
                 .buttonStyle(.plain)
 
-                // Compact Quality + Saver Target menu chip
+                // Compact Quality + Saver Target menu chip (native Picker keeps checkmarks cleanly aligned)
                 Menu {
-                    Button {
-                        uploadQuality = .original
-                    } label: {
-                        if uploadQuality == .original { Label("Original quality", systemImage: "checkmark") }
-                        else { Text("Original quality") }
-                    }
-                    Divider()
-                    Button {
-                        uploadQuality = .storageSaver; saverTarget = .imagesOnly
-                    } label: {
-                        if uploadQuality == .storageSaver && saverTarget == .imagesOnly { Label("Storage Saver · Photos only", systemImage: "checkmark") }
-                        else { Text("Storage Saver · Photos only") }
-                    }
-                    Button {
-                        uploadQuality = .storageSaver; saverTarget = .videosOnly
-                    } label: {
-                        if uploadQuality == .storageSaver && saverTarget == .videosOnly { Label("Storage Saver · Videos only", systemImage: "checkmark") }
-                        else { Text("Storage Saver · Videos only") }
-                    }
-                    Button {
-                        uploadQuality = .storageSaver; saverTarget = .both
-                    } label: {
-                        if uploadQuality == .storageSaver && saverTarget == .both { Label("Storage Saver · Photos & Videos", systemImage: "checkmark") }
-                        else { Text("Storage Saver · Photos & Videos") }
+                    Picker("Upload Quality", selection: qualityOptionBinding) {
+                        Text("Original").tag(UploadQualityOption.original)
+                        Text("Saver: Photos").tag(UploadQualityOption.saverPhotos)
+                        Text("Saver: Videos").tag(UploadQualityOption.saverVideos)
+                        Text("Saver: Both").tag(UploadQualityOption.saverBoth)
                     }
                 } label: {
                     HStack(spacing: 4) {
@@ -424,23 +440,13 @@ public struct UploadQueueSheet: View {
                     .overlay(Capsule().stroke(c.border, lineWidth: 1))
                 }
 
-                // Compact Target Album menu chip
+                // Compact Target Album menu chip (native Picker keeps checkmarks cleanly aligned)
                 if !uploadableAlbums.isEmpty {
                     Menu {
-                        Button {
-                            selectedAlbumId = ""
-                        } label: {
-                            if selectedAlbumId.isEmpty { Label("Library only (no album)", systemImage: "checkmark") }
-                            else { Text("Library only (no album)") }
-                        }
-                        Divider()
-                        ForEach(uploadableAlbums) { album in
-                            Button {
-                                selectedAlbumId = album.id
-                            } label: {
-                                let label = album.isSharedWithMe ? "\(album.name) (Shared)" : album.name
-                                if selectedAlbumId == album.id { Label(label, systemImage: "checkmark") }
-                                else { Text(label) }
+                        Picker("Target Album", selection: $selectedAlbumId) {
+                            Text("Library only").tag("")
+                            ForEach(uploadableAlbums) { album in
+                                Text(album.isSharedWithMe ? "\(album.name) (Shared)" : album.name).tag(album.id)
                             }
                         }
                     } label: {

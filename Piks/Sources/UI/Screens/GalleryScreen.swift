@@ -721,6 +721,9 @@ public struct GalleryScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 if !album.isSharedWithMe {
+                    if album.isShared {
+                        albumChatButton(album)
+                    }
                     Button {
                         PiksHaptics.tap()
                         vm.shareAlbumTarget = album
@@ -760,6 +763,7 @@ public struct GalleryScreen: View {
                             .clipShape(Circle())
                     }
                 } else {
+                    albumChatButton(album)
                     Button {
                         guard album.canUpload else { return }
                         PiksHaptics.tap()
@@ -845,6 +849,27 @@ public struct GalleryScreen: View {
         .padding(.vertical, 12)
         .background(c.surface)
         .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+    }
+
+    private func albumChatButton(_ album: AlbumSummary) -> some View {
+        let unread = vm.unreadAlbumCommentCounts[album.id] ?? 0
+        return Button {
+            PiksHaptics.tap()
+            vm.openAlbumChat(album: album, attachedMedia: nil)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(unread > 0 ? "Chat (\(unread))" : "Chat")
+                    .font(.piks(12.5, weight: .semibold))
+            }
+            .foregroundStyle(unread > 0 ? .white : c.accentInk)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(unread > 0 ? c.accent : c.accentSoft)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var matchingAlbumsRow: some View {

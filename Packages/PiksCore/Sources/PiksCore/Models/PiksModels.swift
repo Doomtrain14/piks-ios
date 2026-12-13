@@ -1385,3 +1385,161 @@ public struct ApiErrorBody: Codable, Sendable {
     public let code: String?
     public let expectedOffset: Int64?
 }
+
+// MARK: - Shared Album Comments, Replies, Reactions & Notifications
+
+public struct AlbumCommentReaction: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let emoji: String
+    public let count: Int
+    public let userIds: [String]
+    public let reactedByMe: Bool
+    public var id: String { emoji }
+
+    public init(emoji: String, count: Int, userIds: [String] = [], reactedByMe: Bool = false) {
+        self.emoji = emoji
+        self.count = count
+        self.userIds = userIds
+        self.reactedByMe = reactedByMe
+    }
+
+    enum CodingKeys: String, CodingKey { case emoji, count, userIds, reactedByMe }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        emoji = try c.decode(String.self, forKey: .emoji)
+        count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 0
+        userIds = try c.decodeIfPresent([String].self, forKey: .userIds) ?? []
+        reactedByMe = try c.decodeIfPresent(Bool.self, forKey: .reactedByMe) ?? false
+    }
+}
+
+public struct AlbumComment: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let albumId: String
+    public let userId: String
+    public let username: String
+    public let displayName: String
+    public let hasAvatar: Bool
+    public let avatarUpdatedAt: String?
+    public let body: String
+    public let parentId: String?
+    public let replyToDisplayName: String?
+    public let replyToBody: String?
+    public let mediaId: String?
+    public let mediaIsEncrypted: Bool
+    public let reactions: [AlbumCommentReaction]
+    public let createdAt: String
+    public let updatedAt: String?
+
+    public init(
+        id: String,
+        albumId: String,
+        userId: String,
+        username: String,
+        displayName: String,
+        hasAvatar: Bool = false,
+        avatarUpdatedAt: String? = nil,
+        body: String,
+        parentId: String? = nil,
+        replyToDisplayName: String? = nil,
+        replyToBody: String? = nil,
+        mediaId: String? = nil,
+        mediaIsEncrypted: Bool = false,
+        reactions: [AlbumCommentReaction] = [],
+        createdAt: String = "",
+        updatedAt: String? = nil
+    ) {
+        self.id = id; self.albumId = albumId; self.userId = userId; self.username = username
+        self.displayName = displayName; self.hasAvatar = hasAvatar; self.avatarUpdatedAt = avatarUpdatedAt
+        self.body = body; self.parentId = parentId; self.replyToDisplayName = replyToDisplayName
+        self.replyToBody = replyToBody; self.mediaId = mediaId; self.mediaIsEncrypted = mediaIsEncrypted
+        self.reactions = reactions; self.createdAt = createdAt; self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, albumId, userId, username, displayName, hasAvatar, avatarUpdatedAt
+        case body, parentId, replyToDisplayName, replyToBody, mediaId, mediaIsEncrypted
+        case reactions, createdAt, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        albumId = try c.decodeIfPresent(String.self, forKey: .albumId) ?? ""
+        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? username
+        hasAvatar = try c.decodeIfPresent(Bool.self, forKey: .hasAvatar) ?? false
+        avatarUpdatedAt = try c.decodeIfPresent(String.self, forKey: .avatarUpdatedAt)
+        body = try c.decodeIfPresent(String.self, forKey: .body) ?? ""
+        parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
+        replyToDisplayName = try c.decodeIfPresent(String.self, forKey: .replyToDisplayName)
+        replyToBody = try c.decodeIfPresent(String.self, forKey: .replyToBody)
+        mediaId = try c.decodeIfPresent(String.self, forKey: .mediaId)
+        mediaIsEncrypted = try c.decodeIfPresent(Bool.self, forKey: .mediaIsEncrypted) ?? false
+        reactions = try c.decodeIfPresent([AlbumCommentReaction].self, forKey: .reactions) ?? []
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+public struct AlbumCommentsResponse: Codable, Sendable {
+    public let comments: [AlbumComment]
+    public let unreadCount: Int
+
+    enum CodingKeys: String, CodingKey { case comments, unreadCount }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        comments = try c.decodeIfPresent([AlbumComment].self, forKey: .comments) ?? []
+        unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
+    }
+}
+
+public struct AlbumCommentResponse: Codable, Sendable {
+    public let comment: AlbumComment
+}
+
+public struct AlbumActivityNotification: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let type: String // "album_comment" | "album_reply" | "album_reaction"
+    public let albumId: String
+    public let albumName: String
+    public let commentId: String?
+    public let mediaId: String?
+    public let actorUserId: String
+    public let actorDisplayName: String
+    public let messagePreview: String
+    public let isRead: Bool
+    public let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, type, albumId, albumName, commentId, mediaId
+        case actorUserId, actorDisplayName, messagePreview, isRead, createdAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        type = try c.decodeIfPresent(String.self, forKey: .type) ?? "album_comment"
+        albumId = try c.decodeIfPresent(String.self, forKey: .albumId) ?? ""
+        albumName = try c.decodeIfPresent(String.self, forKey: .albumName) ?? "Shared Album"
+        commentId = try c.decodeIfPresent(String.self, forKey: .commentId)
+        mediaId = try c.decodeIfPresent(String.self, forKey: .mediaId)
+        actorUserId = try c.decodeIfPresent(String.self, forKey: .actorUserId) ?? ""
+        actorDisplayName = try c.decodeIfPresent(String.self, forKey: .actorDisplayName) ?? "Member"
+        messagePreview = try c.decodeIfPresent(String.self, forKey: .messagePreview) ?? ""
+        isRead = try c.decodeIfPresent(Bool.self, forKey: .isRead) ?? false
+        createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
+    }
+}
+
+public struct NotificationsResponse: Codable, Sendable {
+    public let notifications: [AlbumActivityNotification]
+    public let unreadCount: Int
+
+    enum CodingKeys: String, CodingKey { case notifications, unreadCount }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        notifications = try c.decodeIfPresent([AlbumActivityNotification].self, forKey: .notifications) ?? []
+        unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
+    }
+}

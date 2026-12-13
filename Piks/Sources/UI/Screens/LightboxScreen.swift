@@ -209,6 +209,20 @@ public struct LightboxScreen: View {
 
             Spacer()
 
+            if !isTrashView, let sharedAlb = vm.selectedAlbum, (sharedAlb.isShared || sharedAlb.isSharedWithMe) {
+                Button {
+                    PiksHaptics.tap()
+                    vm.openAlbumChat(album: sharedAlb, attachedMedia: item)
+                } label: {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Comment on photo")
+            }
+
             if !isTrashView && own && (!item.isEncrypted || vm.vault.isUnlocked()) {
                 Button { showTagSheet = true } label: {
                     Image(systemName: "tag")

@@ -113,7 +113,7 @@ public final class AppContainer: @unchecked Sendable {
             },
             onCheckNotifications: {
                 guard cookieRef.hasSessionCookie(), !settingsForNotif.serverUrl.isEmpty else { return }
-                let cachedUserId = settingsForNotif.getCachedUserProfile(serverUrl: settingsForNotif.serverUrl)?.id
+                let cachedUserId = settingsForNotif.loadCachedUserProfile(forServerUrl: settingsForNotif.serverUrl)?.id
                 guard let resp = try? await apiRef.listNotifications(unreadOnly: true, limit: 30) else { return }
                 for notif in resp.notifications where !notif.isRead {
                     guard notif.actorUserId != cachedUserId else { continue }

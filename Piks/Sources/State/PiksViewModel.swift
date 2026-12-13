@@ -267,14 +267,14 @@ public final class PiksViewModel {
 
     public func openAlbumChatById(_ albumId: String) {
         if let existing = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId }) {
-            openAlbum(existing.id)
+            openAlbum(existing)
             openAlbumChat(album: existing)
             return
         }
         Task {
             await loadAlbums()
             if let found = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId }) {
-                openAlbum(found.id)
+                openAlbum(found)
                 openAlbumChat(album: found)
             }
         }

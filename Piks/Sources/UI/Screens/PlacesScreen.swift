@@ -59,6 +59,8 @@ public struct PlacesScreen: View {
                 geotaggedPoints: geotagged,
                 useDarkTiles: useDarkTiles,
                 detailedOsm: detailedOsm,
+                vaultUnlocked: vaultUnlocked,
+                prefetcher: vm.container.prefetcher,
                 accentColor: UIColor(c.accent),
                 accentKey: vm.settings.accentColorHex,
                 command: mapCommand,
@@ -82,6 +84,14 @@ public struct PlacesScreen: View {
                 }
             )
             .ignoresSafeArea(edges: .bottom)
+            .task(id: "\(geotagged.count)_\(useDarkTiles)_\(detailedOsm)") {
+                guard !geotagged.isEmpty else { return }
+                await CachedPiksTileOverlay.prefetchPhotoAreas(
+                    points: geotagged,
+                    useDarkTiles: useDarkTiles,
+                    detailedOsm: detailedOsm
+                )
+            }
 
             // Top-center floating summary pill + Refresh button
             VStack {
@@ -465,6 +475,103 @@ private final class CachedPiksTileOverlay: MKTileOverlay {
             result(finalData, nil)
         }.resume()
     }
+
+    private static func latLngToTileXY(latDeg: Double, lngDeg: Double, zoom: Int) -> (Int, Int) {
+        let n = Double(1 << zoom)
+        let clampedLat = min(85.0511, max(-85.0511, latDeg))
+        let latRad = clampedLat * .pi / 180.0
+        let maxCoord = (1 << zoom) - 1
+        let x = min(maxCoord, max(0, Int(floor((lngDeg + 180.0) / 360.0 * n))))
+        let y = min(maxCoord, max(0, Int(floor((1.0 - log(tan(latRad) + 1.0 / cos(latRad)) / .pi) / 2.0 * n))))
+        return (x, y)
+    }
+
+    /// Background-prefetches map tiles covering all user photo clusters into the persistent
+    /// URLCache + RAM cache so opening Places and zooming into photo areas is near-instant.
+    static func prefetchPhotoAreas(
+        points: [GeotaggedMedia],
+        useDarkTiles: Bool,
+        detailedOsm: Bool
+    ) async {
+        guard !points.isEmpty else { return }
+        let maxZ = detailedOsm ? 18 : 16
+        let zoomSpecs: [(Int, Int)] = [(4, 0), (7, 0), (10, 1), (12, 1), (14, 1)].filter { $0.0 <= maxZ }
+
+        var seenKeys = Set<String>()
+        var coords: [(Int, Int, Int)] = []
+        let cap = 96
+        outer: for (z, radius) in zoomSpecs {
+            let maxCoord = (1 << z) - 1
+            var seenCenters = Set<String>()
+            for pt in points {
+                let (cx, cy) = latLngToTileXY(latDeg: pt.latitude, lngDeg: pt.longitude, zoom: z)
+                let cKey = "\(cx)_\(cy)"
+                guard seenCenters.insert(cKey).inserted else { continue }
+                for dx in -radius...radius {
+                    for dy in -radius...radius {
+                        let tx = min(maxCoord, max(0, cx + dx))
+                        let ty = min(maxCoord, max(0, cy + dy))
+                        let k = "\(z)_\(tx)_\(ty)"
+                        if seenKeys.insert(k).inserted {
+                            coords.append((z, tx, ty))
+                            if coords.count >= cap { break outer }
+                        }
+                    }
+                }
+            }
+        }
+        guard !coords.isEmpty else { return }
+
+        let overlays: [CachedPiksTileOverlay]
+        if detailedOsm {
+            overlays = [
+                CachedPiksTileOverlay(
+                    urlTemplate: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                    cacheNamespace: useDarkTiles ? "osm_dark" : "osm_light",
+                    applyDarkOsmFilter: useDarkTiles
+                )
+            ]
+        } else {
+            let baseSvc = useDarkTiles ? "World_Dark_Gray_Base" : "World_Light_Gray_Base"
+            let refSvc = useDarkTiles ? "World_Dark_Gray_Reference" : "World_Light_Gray_Reference"
+            overlays = [
+                CachedPiksTileOverlay(
+                    urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(baseSvc)/MapServer/tile/{z}/{y}/{x}",
+                    cacheNamespace: useDarkTiles ? "esri_dark_base" : "esri_light_base"
+                ),
+                CachedPiksTileOverlay(
+                    urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(refSvc)/MapServer/tile/{z}/{y}/{x}",
+                    cacheNamespace: useDarkTiles ? "esri_dark_ref" : "esri_light_ref"
+                ),
+            ]
+        }
+
+        let sem = AsyncSemaphore(value: 4)
+        await withTaskGroup(of: Void.self) { group in
+            for overlay in overlays {
+                for (z, x, y) in coords {
+                    let path = MKTileOverlayPath(x: x, y: y, z: z, contentScaleFactor: 1.0)
+                    let memKey = "\(overlay.cacheNamespace)_\(z)_\(x)_\(y)" as NSString
+                    if Self.ramCache.object(forKey: memKey) != nil { continue }
+                    let url = overlay.url(forTilePath: path)
+                    let req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
+                    if Self.tileSession.configuration.urlCache?.cachedResponse(for: req) != nil && !overlay.applyDarkOsmFilter {
+                        continue
+                    }
+                    group.addTask {
+                        await sem.wait()
+                        defer { Task { await sem.signal() } }
+                        guard !Task.isCancelled else { return }
+                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                            overlay.loadTile(at: path) { _, _ in
+                                cont.resume()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 private struct PiksTileMapView: UIViewRepresentable {
@@ -472,6 +579,8 @@ private struct PiksTileMapView: UIViewRepresentable {
     let geotaggedPoints: [GeotaggedMedia]
     let useDarkTiles: Bool
     let detailedOsm: Bool
+    let vaultUnlocked: Bool
+    let prefetcher: MediaPrefetcher
     let accentColor: UIColor
     let accentKey: String
     let command: PlacesMapCommand?
@@ -513,13 +622,15 @@ private struct PiksTileMapView: UIViewRepresentable {
 
         // Diff annotations incrementally (never wipes unchanged pins -> zero marker flicker!)
         let accentChanged = context.coordinator.lastAccentKey != accentKey
-        if accentChanged {
+        let vaultChanged = context.coordinator.lastVaultUnlocked != vaultUnlocked
+        if accentChanged || vaultChanged {
             context.coordinator.lastAccentKey = accentKey
+            context.coordinator.lastVaultUnlocked = vaultUnlocked
             context.coordinator.pinImageCache.removeAll()
         }
 
         let newIds = clusters.map(\.id)
-        if context.coordinator.lastClusterIds != newIds || accentChanged {
+        if context.coordinator.lastClusterIds != newIds || accentChanged || vaultChanged {
             context.coordinator.lastClusterIds = newIds
             let desiredById = Dictionary(uniqueKeysWithValues: clusters.map { ($0.id, $0) })
 
@@ -528,11 +639,8 @@ private struct PiksTileMapView: UIViewRepresentable {
                 if desiredById[id] == nil {
                     toRemove.append(ann)
                     context.coordinator.activeAnnotations.removeValue(forKey: id)
-                } else if accentChanged, let view = map.view(for: ann) {
-                    view.image = context.coordinator.clusterPinImage(
-                        count: ann.cluster.count,
-                        accentColor: accentColor
-                    )
+                } else if (accentChanged || vaultChanged), let view = map.view(for: ann) {
+                    context.coordinator.configurePinView(view, for: ann, in: map)
                 }
             }
             if !toRemove.isEmpty {
@@ -656,6 +764,7 @@ private struct PiksTileMapView: UIViewRepresentable {
         var parent: PiksTileMapView
         var lastStyleKey = ""
         var lastAccentKey = ""
+        var lastVaultUnlocked = false
         var lastClusterIds: [String] = []
         var activeAnnotations: [String: ClusterAnnotation] = [:]
         var lastEmittedZoom: Double = 3.5
@@ -665,6 +774,7 @@ private struct PiksTileMapView: UIViewRepresentable {
 
         init(parent: PiksTileMapView) {
             self.parent = parent
+            self.lastVaultUnlocked = parent.vaultUnlocked
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
@@ -689,10 +799,53 @@ private struct PiksTileMapView: UIViewRepresentable {
             let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseId)
                 ?? MKAnnotationView(annotation: clusterAnn, reuseIdentifier: reuseId)
             view.annotation = clusterAnn
-            view.image = clusterPinImage(count: clusterAnn.cluster.count, accentColor: parent.accentColor)
-            view.centerOffset = .zero
             view.canShowCallout = false
+            configurePinView(view, for: clusterAnn, in: mapView)
             return view
+        }
+
+        func configurePinView(_ view: MKAnnotationView, for clusterAnn: ClusterAnnotation, in mapView: MKMapView) {
+            let cluster = clusterAnn.cluster
+            let coverItem = cluster.items.first?.item
+            let canShowThumb = coverItem != nil && (!coverItem!.isEncrypted || parent.vaultUnlocked)
+
+            if canShowThumb, let item = coverItem,
+               let cachedThumb = parent.prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted) {
+                view.image = photoClusterPinImage(
+                    mediaId: item.id,
+                    thumb: cachedThumb,
+                    count: cluster.count,
+                    accentColor: parent.accentColor
+                )
+                view.centerOffset = CGPoint(x: 0, y: -30)
+                return
+            }
+
+            view.image = clusterPinImage(count: cluster.count, accentColor: parent.accentColor)
+            view.centerOffset = .zero
+
+            if canShowThumb, let item = coverItem {
+                let targetClusterId = cluster.id
+                let count = cluster.count
+                let accent = parent.accentColor
+                let prefetcher = parent.prefetcher
+                Task { [weak self, weak mapView, weak clusterAnn] in
+                    guard let loaded = await prefetcher.loadThumbnail(for: item, maxPixelSize: 144) else { return }
+                    await MainActor.run {
+                        guard let self, let mapView, let clusterAnn else { return }
+                        guard self.activeAnnotations[targetClusterId] === clusterAnn else { return }
+                        if let currentView = mapView.view(for: clusterAnn) {
+                            currentView.image = self.photoClusterPinImage(
+                                mediaId: item.id,
+                                thumb: loaded,
+                                count: count,
+                                accentColor: accent
+                            )
+                            currentView.centerOffset = CGPoint(x: 0, y: -30)
+                        }
+                    }
+                }
+            }
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
@@ -700,6 +853,112 @@ private struct PiksTileMapView: UIViewRepresentable {
                 parent.onSelectCluster(ann.cluster)
                 mapView.deselectAnnotation(ann, animated: false)
             }
+        }
+
+        /// Renders a rounded-square photo thumbnail map pin with crisp white border, bottom pointer tail,
+        /// soft shadow, and a top-right accent count badge (e.g. 2, 14, 99+) for multi-photo clusters.
+        func photoClusterPinImage(mediaId: String, thumb: UIImage, count: Int, accentColor: UIColor) -> UIImage {
+            let label = count > 1 ? (count > 99 ? "99+" : "\(count)") : "1"
+            let cacheKey = "photo_\(mediaId)_\(label)"
+            if let cached = pinImageCache[cacheKey] {
+                return cached
+            }
+
+            let cardSize: CGFloat = 48
+            let padTop: CGFloat = 10
+            let padSide: CGFloat = 10
+            let tailH: CGFloat = 7
+            let padBottom: CGFloat = 4
+            let totalSize = CGSize(width: cardSize + padSide * 2, height: padTop + cardSize + tailH + padBottom)
+
+            let format = UIGraphicsImageRendererFormat.default()
+            format.opaque = false
+            let renderer = UIGraphicsImageRenderer(size: totalSize, format: format)
+            let image = renderer.image { ctx in
+                let cg = ctx.cgContext
+                let cardRect = CGRect(x: padSide, y: padTop, width: cardSize, height: cardSize)
+                let cornerR: CGFloat = 10
+                let borderW: CGFloat = 2.5
+
+                // White frame with soft drop shadow
+                cg.saveGState()
+                cg.setShadow(
+                    offset: CGSize(width: 0, height: 1.5),
+                    blur: 4.5,
+                    color: UIColor.black.withAlphaComponent(0.36).cgColor
+                )
+                let framePath = UIBezierPath(roundedRect: cardRect, cornerRadius: cornerR)
+                UIColor.white.setFill()
+                framePath.fill()
+                cg.restoreGState()
+
+                // Bottom pointer triangle
+                let cx = cardRect.midX
+                let tail = UIBezierPath()
+                tail.move(to: CGPoint(x: cx - 5.5, y: cardRect.maxY - 1))
+                tail.addLine(to: CGPoint(x: cx + 5.5, y: cardRect.maxY - 1))
+                tail.addLine(to: CGPoint(x: cx, y: cardRect.maxY + tailH))
+                tail.close()
+                UIColor.white.setFill()
+                tail.fill()
+
+                // Center-cropped thumbnail inside rounded inner clip
+                let innerRect = cardRect.insetBy(dx: borderW, dy: borderW)
+                cg.saveGState()
+                UIBezierPath(roundedRect: innerRect, cornerRadius: cornerR - borderW * 0.6).addClip()
+                let imgSize = thumb.size
+                if imgSize.width > 0 && imgSize.height > 0 {
+                    let scale = max(innerRect.width / imgSize.width, innerRect.height / imgSize.height)
+                    let drawW = imgSize.width * scale
+                    let drawH = imgSize.height * scale
+                    let drawRect = CGRect(
+                        x: innerRect.midX - drawW / 2,
+                        y: innerRect.midY - drawH / 2,
+                        width: drawW,
+                        height: drawH
+                    )
+                    thumb.draw(in: drawRect)
+                }
+                cg.restoreGState()
+
+                // Crisp outer accent hairline
+                accentColor.withAlphaComponent(0.52).setStroke()
+                framePath.lineWidth = 1.0
+                framePath.stroke()
+
+                // Top-right count pill badge for multi-photo clusters
+                if count > 1 {
+                    let badgeText = count > 99 ? "99+" : "\(count)"
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: UIFont.systemFont(ofSize: 10.5, weight: .bold),
+                        .foregroundColor: UIColor.white,
+                    ]
+                    let nsStr = NSString(string: badgeText)
+                    let textSize = nsStr.size(withAttributes: attrs)
+                    let badgeH: CGFloat = 19
+                    let badgeW = max(badgeH, textSize.width + 10)
+                    let badgeRight = min(totalSize.width - 2, cardRect.maxX + 6)
+                    let badgeTop = max(2, cardRect.minY - 6)
+                    let badgeRect = CGRect(x: badgeRight - badgeW, y: badgeTop, width: badgeW, height: badgeH)
+
+                    let badgePath = UIBezierPath(roundedRect: badgeRect, cornerRadius: badgeH / 2)
+                    accentColor.setFill()
+                    badgePath.fill()
+                    UIColor.white.setStroke()
+                    badgePath.lineWidth = 1.8
+                    badgePath.stroke()
+
+                    let textRect = CGRect(
+                        x: badgeRect.midX - textSize.width / 2,
+                        y: badgeRect.midY - textSize.height / 2,
+                        width: textSize.width,
+                        height: textSize.height
+                    )
+                    nsStr.draw(in: textRect, withAttributes: attrs)
+                }
+            }
+            pinImageCache[cacheKey] = image
+            return image
         }
 
         /// Renders a circular canvas cluster pin matching Android's createClusterPinDrawable 1:1:

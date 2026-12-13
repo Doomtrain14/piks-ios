@@ -5,14 +5,20 @@ public struct AlbumsScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
 
+    private enum AlbumConfirmAction: Identifiable {
+        case delete(AlbumSummary)
+        case leave(AlbumSummary)
+        var id: String {
+            switch self {
+            case .delete(let a): return "del_\(a.id)"
+            case .leave(let a): return "leave_\(a.id)"
+            }
+        }
+    }
+
     @State private var showCreateAlbum = false
-    @State private var newAlbumName = ""
-    @State private var newAlbumDesc = ""
     @State private var renamingAlbum: AlbumSummary? = nil
-    @State private var renameName = ""
-    @State private var renameDesc = ""
-    @State private var deletingAlbum: AlbumSummary? = nil
-    @State private var leavingAlbum: AlbumSummary? = nil
+    @State private var confirmAction: AlbumConfirmAction? = nil
     @State private var revealEpoch: Int = 0
 
     private var albumsRevealKey: String {
@@ -62,17 +68,17 @@ public struct AlbumsScreen: View {
 
                             Button {
                                 PiksHaptics.tap()
-                                newAlbumName = ""
-                                newAlbumDesc = ""
                                 showCreateAlbum = true
                             } label: {
-                                Text("New Album")
-                                    .font(.piks(12.5, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, 13)
-                                    .padding(.vertical, 8)
-                                    .background(c.accent)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                HStack(spacing: 4) {
+                                    Image(systemName: "plus").font(.system(size: 12, weight: .bold))
+                                    Text("New Album").font(.piks(12.5, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 13)
+                                .padding(.vertical, 8)
+                                .background(c.accent)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
                             .buttonStyle(.plain)
                         }
@@ -141,57 +147,55 @@ public struct AlbumsScreen: View {
                 }
             }
         }
-        .alert("New Album", isPresented: $showCreateAlbum) {
-            TextField("Album name", text: $newAlbumName)
-            TextField("Description (optional)", text: $newAlbumDesc)
-            Button("Cancel", role: .cancel) {}
-            Button("Create") {
-                let name = newAlbumName.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !name.isEmpty else { return }
-                Task { _ = await vm.createAlbum(name: name, description: newAlbumDesc) }
-            }
+        .sheet(isPresented: $showCreateAlbum) {
+            CreateAlbumSheet(vm: vm)
         }
-        .alert("Edit Album", isPresented: Binding(
-            get: { renamingAlbum != nil },
-            set: { if !$0 { renamingAlbum = nil } }
-        )) {
-            TextField("Album name", text: $renameName)
-            TextField("Description", text: $renameDesc)
-            Button("Cancel", role: .cancel) { renamingAlbum = nil }
-            Button("Save") {
-                if let a = renamingAlbum {
-                    Task { await vm.renameAlbum(id: a.id, name: renameName, description: renameDesc) }
-                }
-                renamingAlbum = nil
-            }
+        .sheet(item: $renamingAlbum) { album in
+            EditAlbumSheet(vm: vm, album: album)
         }
         .alert(
-            "Delete \"\(deletingAlbum?.name ?? "")\"?",
-            isPresented: Binding(get: { deletingAlbum != nil }, set: { if !$0 { deletingAlbum = nil } })
+            confirmAlertTitle,
+            isPresented: Binding(
+                get: { confirmAction != nil },
+                set: { if !$0 { confirmAction = nil } }
+            )
         ) {
-            Button("Cancel", role: .cancel) { deletingAlbum = nil }
-            Button("Delete", role: .destructive) {
-                if let a = deletingAlbum {
+            Button("Cancel", role: .cancel) { confirmAction = nil }
+            switch confirmAction {
+            case .delete(let a):
+                Button("Delete", role: .destructive) {
                     Task { await vm.deleteAlbum(id: a.id) }
+                    confirmAction = nil
                 }
-                deletingAlbum = nil
-            }
-        } message: {
-            Text("Photos and videos inside this album will remain safely in your library.")
-        }
-        .alert(
-            "Leave \"\(leavingAlbum?.name ?? "")\"?",
-            isPresented: Binding(get: { leavingAlbum != nil }, set: { if !$0 { leavingAlbum = nil } })
-        ) {
-            Button("Cancel", role: .cancel) { leavingAlbum = nil }
-            Button("Leave", role: .destructive) {
-                if let a = leavingAlbum {
+            case .leave(let a):
+                Button("Leave", role: .destructive) {
                     Task { await vm.leaveSharedAlbum(id: a.id) }
+                    confirmAction = nil
                 }
-                leavingAlbum = nil
+            case .none:
+                EmptyView()
             }
         } message: {
-            Text("You will no longer see this shared album. Any photos you uploaded stay in your own library.")
+            Text(confirmAlertMessage)
+        }
+    }
+
+    private var confirmAlertTitle: String {
+        switch confirmAction {
+        case .delete(let a): return "Delete \"\(a.name)\"?"
+        case .leave(let a): return "Leave \"\(a.name)\"?"
+        case .none: return ""
+        }
+    }
+
+    private var confirmAlertMessage: String {
+        switch confirmAction {
+        case .delete:
+            return "Photos and videos inside this album will remain safely in your library."
+        case .leave:
+            return "You will no longer see this shared album. Any photos you uploaded stay in your own library."
+        case .none:
+            return ""
         }
     }
 
@@ -317,16 +321,14 @@ public struct AlbumsScreen: View {
                             vm.shareAlbumTarget = album
                         }
                         Button("Rename", systemImage: "pencil") {
-                            renameName = album.name
-                            renameDesc = album.description
                             renamingAlbum = album
                         }
                         Button("Delete", systemImage: "trash", role: .destructive) {
-                            deletingAlbum = album
+                            confirmAction = .delete(album)
                         }
                     } else {
                         Button("Leave album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            leavingAlbum = album
+                            confirmAction = .leave(album)
                         }
                     }
                 } label: {
@@ -352,19 +354,292 @@ public struct AlbumsScreen: View {
                     vm.shareAlbumTarget = album
                 }
                 Button("Rename", systemImage: "pencil") {
-                    renameName = album.name
-                    renameDesc = album.description
                     renamingAlbum = album
                 }
                 Button("Delete", systemImage: "trash", role: .destructive) {
-                    deletingAlbum = album
+                    confirmAction = .delete(album)
                 }
             } else {
                 Button("Leave Shared Album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                    leavingAlbum = album
+                    confirmAction = .leave(album)
                 }
             }
         }
+    }
+}
+
+/// Dedicated Create Album sheet with Title, optional Description, and optional Piks media multi-select.
+private struct CreateAlbumSheet: View {
+    @Environment(\.piksColors) private var c
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var vm: PiksViewModel
+
+    @State private var titleText = ""
+    @State private var descriptionText = ""
+    @State private var libraryItems: [MediaItem] = []
+    @State private var nextCursor: String? = nil
+    @State private var loadingMedia = false
+    @State private var selectedIds: Set<String> = []
+    @State private var submitting = false
+
+    private var trimmedTitle: String {
+        titleText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        PiksCard {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Album Details")
+                                    .font(.piks(14, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                PiksTextField("Album title", text: $titleText, autocapitalization: .words)
+                                PiksTextField("Description (optional)", text: $descriptionText, autocapitalization: .sentences)
+                            }
+                        }
+
+                        // Optional Piks photo & video picker
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Add Photos & Videos (Optional)")
+                                        .font(.piks(14.5, weight: .bold))
+                                        .foregroundStyle(c.ink)
+                                    Text(
+                                        selectedIds.isEmpty
+                                            ? "Skip to create an empty album, or tap items below."
+                                            : "\(selectedIds.count) item\(selectedIds.count == 1 ? "" : "s") selected"
+                                    )
+                                    .font(.piks(12))
+                                    .foregroundStyle(selectedIds.isEmpty ? c.muted : c.accent)
+                                }
+                                Spacer()
+                                if !selectedIds.isEmpty {
+                                    Button("Clear") {
+                                        PiksHaptics.tap()
+                                        selectedIds.removeAll()
+                                    }
+                                    .font(.piks(12.5, weight: .semibold))
+                                    .foregroundStyle(c.accent)
+                                }
+                            }
+
+                            if loadingMedia && libraryItems.isEmpty {
+                                ProgressView()
+                                    .tint(c.accent)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 32)
+                            } else if libraryItems.isEmpty {
+                                Text("No photos or videos in your Piks library yet. You can still create an empty album now.")
+                                    .font(.piks(12.5))
+                                    .foregroundStyle(c.muted)
+                                    .padding(.vertical, 16)
+                            } else {
+                                LazyVGrid(
+                                    columns: [
+                                        GridItem(.flexible(), spacing: 4),
+                                        GridItem(.flexible(), spacing: 4),
+                                        GridItem(.flexible(), spacing: 4),
+                                    ],
+                                    spacing: 4
+                                ) {
+                                    ForEach(libraryItems) { item in
+                                        let isSelected = selectedIds.contains(item.id)
+                                        Button {
+                                            PiksHaptics.tick()
+                                            if isSelected {
+                                                selectedIds.remove(item.id)
+                                            } else {
+                                                selectedIds.insert(item.id)
+                                            }
+                                        } label: {
+                                            Color.clear
+                                                .aspectRatio(1, contentMode: .fit)
+                                                .overlay {
+                                                    ZStack {
+                                                        PiksMediaThumbView(
+                                                            item: item,
+                                                            prefetcher: vm.container.prefetcher,
+                                                            vaultUnlocked: vm.vault.isUnlocked(),
+                                                            shareKeyVersion: vm.vault.shareKeyVersion,
+                                                            maxPixelSize: 220
+                                                        )
+                                                        if item.isVideo {
+                                                            VStack {
+                                                                Spacer()
+                                                                HStack {
+                                                                    Spacer()
+                                                                    Text(FormatUtils.formatDuration(item.durationSec))
+                                                                        .font(.piks(9.5, weight: .semibold))
+                                                                        .foregroundStyle(.white)
+                                                                        .padding(.horizontal, 5)
+                                                                        .padding(.vertical, 2)
+                                                                        .background(.black.opacity(0.62))
+                                                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                                                        .padding(4)
+                                                                }
+                                                            }
+                                                        }
+                                                        VStack {
+                                                            HStack {
+                                                                Spacer()
+                                                                ZStack {
+                                                                    Circle()
+                                                                        .fill(isSelected ? Color.white : Color.black.opacity(0.35))
+                                                                        .overlay(
+                                                                            Circle().stroke(isSelected ? c.accent : Color.white, lineWidth: 1.5)
+                                                                        )
+                                                                    if isSelected {
+                                                                        Image(systemName: "checkmark.circle.fill")
+                                                                            .font(.system(size: 20))
+                                                                            .foregroundStyle(c.accent)
+                                                                    }
+                                                                }
+                                                                .frame(width: 22, height: 22)
+                                                                .padding(5)
+                                                            }
+                                                            Spacer()
+                                                        }
+                                                    }
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                    .overlay(
+                                                        RoundedRectangle(cornerRadius: 8)
+                                                            .stroke(isSelected ? c.accent : Color.clear, lineWidth: 2.5)
+                                                    )
+                                                    .scaleEffect(isSelected ? 0.94 : 1.0)
+                                                    .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isSelected)
+                                                }
+                                        }
+                                        .buttonStyle(.plain)
+                                        .onAppear {
+                                            if item.id == libraryItems.last?.id, nextCursor != nil, !loadingMedia {
+                                                Task { await loadLibraryPage(reset: false) }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if loadingMedia && !libraryItems.isEmpty {
+                                    ProgressView()
+                                        .tint(c.accent)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 12)
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                }
+
+                // Bottom sticky Create CTA (works with 0 or N selected items)
+                VStack(spacing: 0) {
+                    Rectangle().fill(c.border).frame(height: 1)
+                    PiksPrimaryButton(
+                        title: selectedIds.isEmpty ? "Create Album" : "Create Album (\(selectedIds.count))",
+                        icon: "folder.badge.plus",
+                        loading: submitting,
+                        disabled: trimmedTitle.isEmpty || submitting
+                    ) {
+                        PiksHaptics.tap()
+                        Task {
+                            submitting = true
+                            let created = await vm.createAlbum(
+                                name: trimmedTitle,
+                                description: descriptionText.trimmingCharacters(in: .whitespacesAndNewlines),
+                                mediaIds: Array(selectedIds)
+                            )
+                            submitting = false
+                            if created != nil {
+                                dismiss()
+                            }
+                        }
+                    }
+                    .padding(14)
+                }
+                .background(c.surface)
+            }
+            .background(c.canvas)
+            .navigationTitle("New Album")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .task {
+                await loadLibraryPage(reset: true)
+            }
+        }
+    }
+
+    private func loadLibraryPage(reset: Bool) async {
+        guard !loadingMedia else { return }
+        let cursor = reset ? nil : nextCursor
+        if !reset && cursor == nil { return }
+        loadingMedia = true
+        defer { loadingMedia = false }
+        if let res = try? await vm.container.api.listMedia(cursor: cursor, limit: 90) {
+            if reset {
+                libraryItems = res.items
+            } else {
+                let existing = Set(libraryItems.map(\.id))
+                libraryItems.append(contentsOf: res.items.filter { !existing.contains($0.id) })
+            }
+            nextCursor = res.nextCursor
+        }
+    }
+}
+
+private struct EditAlbumSheet: View {
+    @Environment(\.piksColors) private var c
+    @Environment(\.dismiss) private var dismiss
+    @Bindable var vm: PiksViewModel
+    let album: AlbumSummary
+
+    @State private var name: String
+    @State private var desc: String
+    @State private var saving = false
+
+    init(vm: PiksViewModel, album: AlbumSummary) {
+        self.vm = vm
+        self.album = album
+        self._name = State(initialValue: album.name)
+        self._desc = State(initialValue: album.description)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Album Details") {
+                    TextField("Album title", text: $name)
+                    TextField("Description (optional)", text: $desc)
+                }
+            }
+            .navigationTitle("Edit Album")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !clean.isEmpty, !saving else { return }
+                        saving = true
+                        Task {
+                            await vm.renameAlbum(id: album.id, name: clean, description: desc.trimmingCharacters(in: .whitespacesAndNewlines))
+                            saving = false
+                            dismiss()
+                        }
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 }
 

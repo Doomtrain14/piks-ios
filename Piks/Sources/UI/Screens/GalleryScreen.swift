@@ -976,7 +976,7 @@ public struct GalleryScreen: View {
                 HStack(spacing: 4) {
                     Image(systemName: densityIconName)
                         .font(.system(size: 12.5, weight: .semibold))
-                    Text("\(vm.settings.gridDensity.columns)")
+                    Text("\(effectiveColumnCount)")
                         .font(.piks(11.5, weight: .bold))
                 }
                 .foregroundStyle(c.muted)

@@ -1116,7 +1116,17 @@ public struct AlbumChatSheet: View {
             }
             }
 
-            if !isMine {
+            if isMine {
+                PiksAvatarView(
+                    userId: comment.userId,
+                    displayName: comment.displayName,
+                    hasAvatar: comment.hasAvatar,
+                    avatarVersion: comment.avatarUpdatedAt,
+                    prefetcher: vm.container.prefetcher,
+                    size: 28
+                )
+                .padding(.bottom, 2)
+            } else {
                 Spacer(minLength: 44)
             }
         }

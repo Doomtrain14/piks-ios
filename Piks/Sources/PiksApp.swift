@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import PiksCore
 
 @main
@@ -44,8 +45,15 @@ struct PiksApp: App {
 
 private struct PiksRootView: View {
     @Environment(\.colorScheme) private var systemScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Bindable var vm: PiksViewModel
     @State private var minSplashDone = false
+
+    /// Mirrors PiksAppShell's iPad sidebar layout, where the chat lives in the detail pane.
+    private var usesIPadSidebar: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+            && vm.user != nil && !vm.showInitialSetupWizard
+    }
 
     private var effectiveDark: Bool {
         switch vm.settings.themeMode {
@@ -98,7 +106,8 @@ private struct PiksRootView: View {
             }
 
             // Full-screen shared album conversation, pushed in from the right above Lightbox
-            if let chat = vm.chatTarget, vm.user != nil {
+            // (on iPad with the sidebar, PiksAppShell shows it in the detail pane instead)
+            if let chat = vm.chatTarget, vm.user != nil, !usesIPadSidebar {
                 // The chat slides itself in and out (see AlbumChatSheet) so its messages move with the page
                 AlbumChatSheet(vm: vm, album: chat.album, initialMedia: chat.media)
                     .id(chat.id)

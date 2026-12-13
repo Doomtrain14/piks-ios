@@ -45,6 +45,8 @@ public struct SettingsScreen: View {
     @State private var showSignOutConfirm = false
     @State private var showMessageNotifications = false
     @State private var showGridSheet = false
+    /// Same width the photo grid gets, so column counts shown here match the grid.
+    @State private var contentWidth: CGFloat = 0
 
     private var sanitizedUserFolder: String {
         let raw = (vm.user?.username ?? "user").lowercased()
@@ -72,6 +74,11 @@ public struct SettingsScreen: View {
         }
         .scrollContentBackground(.hidden)
         .background(c.canvas)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.size.width
+        } action: { width in
+            contentWidth = width
+        }
         .onAppear {
             displayNameInput = vm.user?.displayName ?? ""
             customHexInput = vm.settings.accentColorHex
@@ -380,7 +387,7 @@ public struct SettingsScreen: View {
     }
 
     private var gridSummary: String {
-        var parts = ["\(vm.settings.gridDensity.columns) columns"]
+        var parts = ["\(shownColumns(vm.settings.gridDensity.columns)) columns"]
         parts.append(vm.settings.gridAspect == .portrait ? "Portrait" : "Square")
         switch vm.settings.gridSpacing {
         case .none: parts.append("No gaps")
@@ -392,12 +399,17 @@ public struct SettingsScreen: View {
         return parts.joined(separator: " · ")
     }
 
+    /// Columns the photo grid really shows for a density at this screen width (more on iPad and in landscape).
+    private func shownColumns(_ base: Int) -> Int {
+        PiksAdaptiveGrid.columns(base: base, width: contentWidth)
+    }
+
     private var photoGridSheet: some View {
         NavigationStack {
             Form {
                 Section {
                     PhotoGridPreview(
-                        columns: vm.settings.gridDensity.columns,
+                        columns: shownColumns(vm.settings.gridDensity.columns),
                         portrait: vm.settings.gridAspect == .portrait,
                         spacing: vm.settings.gridSpacing,
                         rounded: vm.settings.roundedGridCorners,
@@ -405,10 +417,6 @@ public struct SettingsScreen: View {
                     )
                     .frame(height: 150)
                     .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
-                } footer: {
-                    if UIDevice.current.userInterfaceIdiom == .pad {
-                        Text("Columns are for iPhone width. On iPad, Piks adds columns to fill the screen.")
-                    }
                 }
 
                 Section {
@@ -420,10 +428,10 @@ public struct SettingsScreen: View {
                                 Task { await vm.syncProfilePreferences() }
                             }
                         )) {
-                            Text("2").tag(GridDensity.large)
-                            Text("3").tag(GridDensity.comfortable)
-                            Text("4").tag(GridDensity.compact)
-                            Text("5").tag(GridDensity.condensed)
+                            Text("\(shownColumns(GridDensity.large.columns))").tag(GridDensity.large)
+                            Text("\(shownColumns(GridDensity.comfortable.columns))").tag(GridDensity.comfortable)
+                            Text("\(shownColumns(GridDensity.compact.columns))").tag(GridDensity.compact)
+                            Text("\(shownColumns(GridDensity.condensed.columns))").tag(GridDensity.condensed)
                         }
                         .pickerStyle(.segmented)
                         .frame(maxWidth: 200)

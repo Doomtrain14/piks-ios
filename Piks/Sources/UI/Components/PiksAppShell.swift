@@ -216,13 +216,81 @@ public struct PiksAppShell: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                sidebarProfileFooter
+            }
             .navigationTitle("Piks")
+            // Inline like the detail bar, so both headers share one bottom edge
+            .navigationBarTitleDisplayMode(.inline)
             .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 320)
             .toolbar(removing: .sidebarToggle)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    leadingActivityButton
+                }
+            }
         } detail: {
             sidebarDetail
+                .overlay {
+                    // The conversation covers the detail pane only; the sidebar stays usable
+                    if let chat = vm.chatTarget {
+                        AlbumChatSheet(vm: vm, album: chat.album, initialMedia: chat.media)
+                            .id(chat.id)
+                            .transition(.identity)
+                    }
+                }
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: vm.chatTarget?.id) { _, chatId in
+            // The Lightbox is full screen above the panes, so close it when a chat opens from it
+            if chatId != nil {
+                vm.lightboxIndex = nil
+                vm.customLightboxItems = nil
+            }
+        }
+    }
+
+    /// Signed-in account at the foot of the iPad sidebar; opens Settings.
+    @ViewBuilder
+    private var sidebarProfileFooter: some View {
+        if let user = vm.user {
+            Button {
+                PiksHaptics.tap()
+                vm.navigate(to: .settings)
+            } label: {
+                HStack(spacing: 10) {
+                    PiksAvatarView(
+                        userId: user.id,
+                        displayName: user.displayName,
+                        hasAvatar: user.hasAvatar,
+                        avatarVersion: user.avatarUpdatedAt,
+                        prefetcher: vm.container.prefetcher,
+                        size: 34
+                    )
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(user.displayName)
+                            .font(.piks(14, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                            .lineLimit(1)
+                        Text("@\(user.username)")
+                            .font(.piks(12))
+                            .foregroundStyle(c.muted)
+                            .lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 15))
+                        .foregroundStyle(c.subtle)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+            .accessibilityLabel("\(user.displayName), open Settings")
+        }
     }
 
     @ViewBuilder
@@ -293,7 +361,8 @@ public struct PiksAppShell: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(
                 text: searchTextBinding,
-                placement: .navigationBarDrawer(displayMode: .automatic),
+                // iPad: search sits in the navigation bar, keeping the header one row like the sidebar's
+                placement: usesSidebar ? SearchFieldPlacement.toolbar : .navigationBarDrawer(displayMode: .automatic),
                 prompt: "Search Piks…"
             ) {
                 searchSuggestionsContent
@@ -397,14 +466,17 @@ public struct PiksAppShell: View {
 
     @ToolbarContentBuilder
     private var leadingActivityToolbarItem: some ToolbarContent {
-        if #available(iOS 26.0, *) {
-            ToolbarItem(placement: .topBarLeading) {
-                leadingActivityButton
-            }
-            .sharedBackgroundVisibility(.hidden)
-        } else {
-            ToolbarItem(placement: .topBarLeading) {
-                leadingActivityButton
+        // On iPad the logo lives in the sidebar header instead of beside every page title
+        if !usesSidebar {
+            if #available(iOS 26.0, *) {
+                ToolbarItem(placement: .topBarLeading) {
+                    leadingActivityButton
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .topBarLeading) {
+                    leadingActivityButton
+                }
             }
         }
     }

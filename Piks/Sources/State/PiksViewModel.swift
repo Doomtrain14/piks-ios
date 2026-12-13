@@ -119,6 +119,17 @@ public struct InitialSetupConfig: Sendable {
     public let biometricVaultUnlock: Bool
 }
 
+/// Shared album conversation shown as a full-screen page above the gallery and Lightbox.
+public struct AlbumChatTarget: Identifiable, Equatable {
+    public let album: AlbumSummary
+    public let media: MediaItem?
+    public var id: String { album.id }
+
+    public static func == (lhs: AlbumChatTarget, rhs: AlbumChatTarget) -> Bool {
+        lhs.album.id == rhs.album.id && lhs.media?.id == rhs.media?.id
+    }
+}
+
 public enum ActiveAppSheet: Identifiable {
     case upload
     case vaultSetup
@@ -127,7 +138,6 @@ public enum ActiveAppSheet: Identifiable {
     case passwordConfirm(PasswordPromptRequest)
     case photoEditor(MediaItem)
     case shareAlbum(AlbumSummary)
-    case albumChat(AlbumSummary, MediaItem?)
     case albumPicker([String])
     case shareActivity([URL])
 
@@ -140,7 +150,6 @@ public enum ActiveAppSheet: Identifiable {
         case .passwordConfirm(let req): return "pw_\(req.id.uuidString)"
         case .photoEditor(let item): return "edit_\(item.id)"
         case .shareAlbum(let alb): return "share_\(alb.id)"
-        case .albumChat(let alb, let media): return "chat_\(alb.id)_\(media?.id ?? "")"
         case .albumPicker(let ids): return "albpick_\(ids.count)_\(ids.first ?? "")"
         case .shareActivity(let urls): return "activity_\(urls.count)_\(urls.first?.lastPathComponent ?? "")"
         }
@@ -242,8 +251,16 @@ public final class PiksViewModel {
         showUploadSheet = true
     }
 
+    public var chatTarget: AlbumChatTarget? = nil
+
     public func openAlbumChat(album: AlbumSummary, attachedMedia: MediaItem? = nil) {
-        activeSheet = .albumChat(album, attachedMedia)
+        // The chat page sits below modal sheets, so close any open sheet first
+        activeSheet = nil
+        chatTarget = AlbumChatTarget(album: album, media: attachedMedia)
+    }
+
+    public func closeAlbumChat() {
+        chatTarget = nil
     }
 
     public func openMediaFromChat(album: AlbumSummary, mediaId: String) {
@@ -385,8 +402,8 @@ public final class PiksViewModel {
 
     /// True when the chat for this album is on screen right now (its messages need no banner).
     private func isViewingChat(albumId: String) -> Bool {
-        guard isAppActive, case .albumChat(let alb, _) = activeSheet else { return false }
-        return alb.id == albumId
+        guard isAppActive, let chat = chatTarget else { return false }
+        return chat.album.id == albumId
     }
 
     private func dispatchNotificationIfNeeded(_ notif: AlbumActivityNotification) {
@@ -1135,6 +1152,7 @@ public final class PiksViewModel {
         notificationPollTask = nil
         seenNotificationIds.removeAll()
         unreadAlbumCommentCounts = [:]
+        chatTarget = nil
         PiksNotificationManager.shared.clearSeenNotifications()
         showToast("Signed out")
     }

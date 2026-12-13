@@ -95,6 +95,165 @@ private struct ChatBubbleShape: Shape {
     }
 }
 
+/// Bounds of the pressed chat bubble, keyed by comment id, for positioning the actions overlay.
+private struct ChatBubbleBoundsKey: PreferenceKey {
+    static let defaultValue: [String: Anchor<CGRect>] = [:]
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, latest in latest })
+    }
+}
+
+/// Places the actions panel below the pressed bubble (or above it when there is no room),
+/// aligned to the bubble's side and kept inside the screen.
+private struct ChatActionPanelLayout: Layout {
+    let anchor: CGRect
+    let alignTrailing: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions()
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard let panel = subviews.first else { return }
+        let size = panel.sizeThatFits(.unspecified)
+        let margin: CGFloat = 12
+        let gap: CGFloat = 12
+        let below = anchor.maxY + gap
+        let above = anchor.minY - gap - size.height
+        let y: CGFloat
+        if below + size.height <= bounds.height - margin {
+            y = below
+        } else if above >= margin {
+            y = above
+        } else {
+            y = max(margin, bounds.height - margin - size.height)
+        }
+        let rawX = alignTrailing ? anchor.maxX - size.width : anchor.minX
+        let x = min(max(margin, rawX), max(margin, bounds.width - margin - size.width))
+        panel.place(at: CGPoint(x: bounds.minX + x, y: bounds.minY + y), anchor: .topLeading, proposal: .unspecified)
+    }
+}
+
+/// Emoji that springs in shortly after the reaction bar appears (staggered by position).
+private struct ReactionPopButton: View {
+    @Environment(\.piksColors) private var c
+    let emoji: String
+    let index: Int
+    let selected: Bool
+    let action: () -> Void
+    @State private var shown = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(emoji)
+                .font(.system(size: 26))
+                .frame(width: 42, height: 42)
+                .background(Circle().fill(selected ? c.accentSoft : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .scaleEffect(shown ? 1 : 0.2)
+        .opacity(shown ? 1 : 0)
+        .onAppear {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.55).delay(0.04 + Double(index) * 0.035)) {
+                shown = true
+            }
+        }
+    }
+}
+
+/// Dims the conversation except the pressed bubble, with a reaction bar and a
+/// Reply / Copy / Delete menu directly below it.
+private struct ChatActionsOverlay: View {
+    @Environment(\.piksColors) private var c
+    let rect: CGRect
+    let container: CGSize
+    let isMine: Bool
+    let emojis: [String]
+    let myReactions: Set<String>
+    let onReact: (String) -> Void
+    let onReply: () -> Void
+    let onCopy: (() -> Void)?
+    let onDelete: (() -> Void)?
+    let onDismiss: () -> Void
+    @State private var shown = false
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Path { p in
+                p.addRect(CGRect(origin: .zero, size: container))
+                p.addRoundedRect(in: rect.insetBy(dx: -6, dy: -6), cornerSize: CGSize(width: 20, height: 20))
+            }
+            .fill(Color.black.opacity(0.42), style: FillStyle(eoFill: true))
+            .contentShape(Rectangle())
+            .onTapGesture(perform: onDismiss)
+            .opacity(shown ? 1 : 0)
+
+            ChatActionPanelLayout(anchor: rect, alignTrailing: isMine) {
+                panel
+                    .scaleEffect(shown ? 1 : 0.7, anchor: isMine ? .topTrailing : .topLeading)
+                    .opacity(shown ? 1 : 0)
+            }
+            .frame(width: container.width, height: container.height)
+        }
+        .frame(width: container.width, height: container.height)
+        .onAppear {
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) { shown = true }
+        }
+    }
+
+    private var panel: some View {
+        VStack(alignment: isMine ? .trailing : .leading, spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(Array(emojis.enumerated()), id: \.offset) { index, emoji in
+                    ReactionPopButton(
+                        emoji: emoji,
+                        index: index,
+                        selected: myReactions.contains(emoji),
+                        action: { onReact(emoji) }
+                    )
+                }
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(c.surfaceRaised))
+            .shadow(color: Color.black.opacity(0.18), radius: 10, y: 4)
+
+            VStack(spacing: 0) {
+                menuRow("Reply", systemImage: "arrowshape.turn.up.left", tint: c.ink, action: onReply)
+                if let onCopy {
+                    Divider()
+                    menuRow("Copy", systemImage: "doc.on.doc", tint: c.ink, action: onCopy)
+                }
+                if let onDelete {
+                    Divider()
+                    menuRow("Delete", systemImage: "trash", tint: c.danger, action: onDelete)
+                }
+            }
+            .frame(width: 230)
+            .background(RoundedRectangle(cornerRadius: 14).fill(c.surfaceRaised))
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .shadow(color: Color.black.opacity(0.2), radius: 14, y: 6)
+        }
+    }
+
+    private func menuRow(_ title: String, systemImage: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 16))
+                Spacer()
+                Image(systemName: systemImage)
+                    .font(.system(size: 16))
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// Animates newly sent or received chat bubbles in with a crisp directional spring pop.
 private struct ChatBubblePopModifier: ViewModifier {
     let isMine: Bool
@@ -121,16 +280,16 @@ private struct ChatBubblePopModifier: ViewModifier {
     }
 }
 
-/// Shared Album Conversation sheet supporting:
+/// Full-screen Shared Album Conversation page supporting:
 /// - Distinct outgoing (right, accent + right tail) & incoming (left, neutral + left tail) chat bubbles
 /// - Spring pop + slide animations when sending and receiving messages
 /// - Threaded replies to any comment or reply
-/// - Emoji reactions on any message (tap pill to toggle, or pick from quick bar)
+/// - Press & hold any message for emoji reactions plus Reply / Copy / Delete
+/// - Emoji reaction pills (tap to toggle)
 /// - Photo-linked comments (pre-attached from Lightbox or tapped inline to jump to the photo)
 /// - Live auto-refresh & automatic notification read marking
 public struct AlbumChatSheet: View {
     @Environment(\.piksColors) private var c
-    @Environment(\.dismiss) private var dismiss
     @Bindable var vm: PiksViewModel
 
     let album: AlbumSummary
@@ -147,7 +306,8 @@ public struct AlbumChatSheet: View {
 
     @State private var draftText = ""
     @State private var replyingTo: AlbumComment? = nil
-    @State private var reactionPickerTargetId: String? = nil
+    @State private var actionTarget: AlbumComment? = nil
+    @State private var edgeDragX: CGFloat = 0
     @FocusState private var isComposerFocused: Bool
 
     private static let quickEmojis = ["❤️", "😂", "👍", "🔥", "😮", "🎉"]
@@ -209,6 +369,13 @@ public struct AlbumChatSheet: View {
                                             )
                                         )
                                         .id(comment.id)
+                                        .transition(
+                                            .asymmetric(
+                                                insertion: .identity,
+                                                removal: .scale(scale: 0.6, anchor: isMine ? .trailing : .leading)
+                                                    .combined(with: .opacity)
+                                            )
+                                        )
                                 }
                             }
                             .padding(.horizontal, 12)
@@ -222,6 +389,7 @@ public struct AlbumChatSheet: View {
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 6).onChanged { _ in
                                 if isComposerFocused { isComposerFocused = false }
+                                if actionTarget != nil { dismissActions() }
                             }
                         )
                         .onChange(of: comments.last?.id) { _, lastId in
@@ -250,12 +418,35 @@ public struct AlbumChatSheet: View {
                 composerBar
             }
             .background(c.canvas)
-            .navigationTitle("\(album.name) · Chat")
+            .overlayPreferenceValue(ChatBubbleBoundsKey.self) { anchors in
+                GeometryReader { proxy in
+                    if let target = actionTarget, let anchor = anchors[target.id] {
+                        actionsOverlay(for: target, rect: proxy[anchor], container: proxy.size)
+                            .transition(.opacity)
+                    }
+                }
+            }
+            .navigationTitle(album.name)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(c.surface, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button {
+                        PiksHaptics.tap()
+                        close()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(c.accent)
+                            .frame(width: 32, height: 32, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Back")
+                }
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 1) {
-                        Text("\(album.name) · Chat")
+                        Text(album.name)
                             .font(.piks(15, weight: .bold))
                             .foregroundStyle(c.ink)
                             .lineLimit(1)
@@ -268,9 +459,6 @@ public struct AlbumChatSheet: View {
                                 .foregroundStyle(vm.sseConnected ? c.success : c.muted)
                         }
                     }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
                 }
             }
             .onChange(of: vm.realtimeEventSequence) { _, _ in
@@ -312,7 +500,84 @@ public struct AlbumChatSheet: View {
                     await loadComments(initial: false)
                 }
             }
+            .onChange(of: comments.map(\.id)) { _, ids in
+                if let target = actionTarget, !ids.contains(target.id) { actionTarget = nil }
+            }
         }
+        .background(c.canvas.ignoresSafeArea())
+        .offset(x: edgeDragX)
+        .overlay(alignment: .leading) {
+            // Swipe from the left edge to go back, like a pushed navigation page
+            Color.clear
+                .frame(width: 22)
+                .contentShape(Rectangle())
+                .padding(.top, 64)
+                .gesture(
+                    DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                        .onChanged { value in
+                            edgeDragX = max(0, value.translation.width)
+                        }
+                        .onEnded { value in
+                            if value.translation.width > 110 || value.predictedEndTranslation.width > 260 {
+                                close()
+                            } else {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.86)) { edgeDragX = 0 }
+                            }
+                        }
+                )
+        }
+    }
+
+    private func close() {
+        isComposerFocused = false
+        actionTarget = nil
+        vm.closeAlbumChat()
+    }
+
+    private func dismissActions() {
+        withAnimation(.easeOut(duration: 0.16)) { actionTarget = nil }
+    }
+
+    private func actionsOverlay(for comment: AlbumComment, rect: CGRect, container: CGSize) -> some View {
+        let isMine = comment.userId == vm.user?.id
+        let canDelete = isMine || !album.isSharedWithMe
+        let messageText = comment.body
+        var copyAction: (() -> Void)? = nil
+        if !messageText.isEmpty {
+            copyAction = {
+                UIPasteboard.general.string = messageText
+                dismissActions()
+                vm.showToast("Message copied")
+            }
+        }
+        var deleteAction: (() -> Void)? = nil
+        if canDelete {
+            deleteAction = {
+                PiksHaptics.tap()
+                dismissActions()
+                Task { await deleteComment(comment) }
+            }
+        }
+        return ChatActionsOverlay(
+            rect: rect,
+            container: container,
+            isMine: isMine,
+            emojis: Self.quickEmojis,
+            myReactions: Set(comment.reactions.filter(\.reactedByMe).map(\.emoji)),
+            onReact: { emoji in
+                PiksHaptics.tick()
+                dismissActions()
+                Task { await toggleReaction(comment: comment, emoji: emoji) }
+            },
+            onReply: {
+                dismissActions()
+                withAnimation(.easeOut(duration: 0.16)) { replyingTo = comment }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { isComposerFocused = true }
+            },
+            onCopy: copyAction,
+            onDelete: deleteAction,
+            onDismiss: { dismissActions() }
+        )
     }
 
     private var unsupportedBanner: some View {
@@ -330,14 +595,12 @@ public struct AlbumChatSheet: View {
     }
 
     private func commentRow(_ comment: AlbumComment, isMine: Bool) -> some View {
-        let canDelete = isMine || (!album.isSharedWithMe)
         let parent = comment.parentId.flatMap { commentsById[$0] }
         let replyAuthor = comment.replyToDisplayName ?? parent?.displayName
         let replySnippet = comment.replyToBody ?? parent?.body
 
         let primaryText: Color = isMine ? .white : c.ink
         let secondaryText: Color = isMine ? Color.white.opacity(0.78) : c.subtle
-        let actionTint: Color = isMine ? Color.white.opacity(0.82) : c.muted
         let innerCardBg: Color = isMine ? Color.white.opacity(0.16) : c.surfaceSubtle
         let innerCardBorder: Color = isMine ? Color.white.opacity(0.22) : c.border
         let bubbleShape = ChatBubbleShape(isMine: isMine)
@@ -360,7 +623,7 @@ public struct AlbumChatSheet: View {
             VStack(alignment: isMine ? .trailing : .leading, spacing: 4) {
                 // Bubble body with left/right curved tail
                 VStack(alignment: .leading, spacing: 6) {
-                    // Top metadata row (sender name for others, timestamp + quick actions)
+                    // Top metadata row (sender name for others + timestamp)
                     HStack(spacing: 6) {
                         if !isMine {
                             Text(comment.displayName)
@@ -371,50 +634,6 @@ public struct AlbumChatSheet: View {
                         Text(relativeTime(comment.createdAt))
                             .font(.piks(10.5))
                             .foregroundStyle(secondaryText)
-
-                        Spacer(minLength: 8)
-
-                        Button {
-                            PiksHaptics.tick()
-                            withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
-                                reactionPickerTargetId = (reactionPickerTargetId == comment.id) ? nil : comment.id
-                            }
-                        } label: {
-                            Image(systemName: "face.smiling")
-                                .font(.system(size: 13))
-                                .foregroundStyle(actionTint)
-                                .frame(width: 22, height: 20)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        Button {
-                            PiksHaptics.tick()
-                            withAnimation(.easeOut(duration: 0.16)) {
-                                replyingTo = comment
-                            }
-                        } label: {
-                            Image(systemName: "arrowshape.turn.up.left")
-                                .font(.system(size: 12))
-                                .foregroundStyle(actionTint)
-                                .frame(width: 22, height: 20)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-
-                        if canDelete {
-                            Button {
-                                PiksHaptics.tap()
-                                Task { await deleteComment(comment) }
-                            } label: {
-                                Image(systemName: "trash")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(isMine ? Color.white.opacity(0.82) : c.danger.opacity(0.85))
-                                    .frame(width: 20, height: 20)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
                     }
 
                     // Quoted reply stripe when replying to another comment or reply
@@ -444,7 +663,7 @@ public struct AlbumChatSheet: View {
                     if let mediaId = comment.mediaId, !mediaId.isEmpty {
                         Button {
                             PiksHaptics.tap()
-                            dismiss()
+                            close()
                             vm.openMediaFromChat(album: album, mediaId: mediaId)
                         } label: {
                             HStack(spacing: 8) {
@@ -495,35 +714,22 @@ public struct AlbumChatSheet: View {
                     bubbleShape.stroke(isMine ? Color.clear : c.border, lineWidth: 1)
                 )
                 .shadow(color: Color.black.opacity(isMine ? 0.10 : 0.04), radius: 3, y: 1)
-
-                // Quick emoji reaction bar (toggled per message)
-                if reactionPickerTargetId == comment.id {
-                    HStack(spacing: 5) {
-                        ForEach(Self.quickEmojis, id: \.self) { emoji in
-                            Button {
-                                PiksHaptics.tick()
-                                withAnimation(.spring(response: 0.22, dampingFraction: 0.78)) {
-                                    reactionPickerTargetId = nil
-                                }
-                                Task { await toggleReaction(comment: comment, emoji: emoji) }
-                            } label: {
-                                Text(emoji)
-                                    .font(.system(size: 18))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 4)
-                                    .background(c.surfaceRaised)
-                                    .clipShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
+                .contentShape(bubbleShape)
+                .scaleEffect(actionTarget?.id == comment.id ? 1.04 : 1, anchor: isMine ? .trailing : .leading)
+                .animation(.spring(response: 0.3, dampingFraction: 0.6), value: actionTarget?.id == comment.id)
+                .anchorPreference(key: ChatBubbleBoundsKey.self, value: .bounds) { anchor in
+                    actionTarget?.id == comment.id ? [comment.id: anchor] : [:]
+                }
+                // Simultaneous so a drag that starts on a bubble still scrolls the conversation
+                .simultaneousGesture(
+                    LongPressGesture(minimumDuration: 0.35, maximumDistance: 10).onEnded { _ in
+                        PiksHaptics.tap()
+                        isComposerFocused = false
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                            actionTarget = comment
                         }
                     }
-                    .padding(5)
-                    .background(c.surface)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().stroke(c.border, lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.08), radius: 4, y: 2)
-                    .transition(.scale(scale: 0.85).combined(with: .opacity))
-                }
+                )
 
                 // Existing reaction pills (tap to toggle your reaction)
                 let activeReactions = comment.reactions.filter { $0.count > 0 }

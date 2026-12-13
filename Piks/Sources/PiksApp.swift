@@ -97,6 +97,14 @@ private struct PiksRootView: View {
                 }
             }
 
+            // Full-screen shared album conversation, pushed in from the right above Lightbox
+            if let chat = vm.chatTarget, vm.user != nil {
+                AlbumChatSheet(vm: vm, album: chat.album, initialMedia: chat.media)
+                    .id(chat.id)
+                    .transition(.move(edge: .trailing))
+                    .zIndex(60)
+            }
+
             // Global 5-second Undo Toast Banner
             if let toast = vm.activeToast {
                 VStack {
@@ -131,6 +139,7 @@ private struct PiksRootView: View {
         .tint(colorTokens.accent)
         .animation(.easeInOut(duration: 0.25), value: vm.booting || !minSplashDone)
         .animation(.easeInOut(duration: 0.2), value: vm.lightboxIndex != nil)
+        .animation(.spring(response: 0.38, dampingFraction: 0.92), value: vm.chatTarget?.id)
         .animation(.easeInOut(duration: 0.2), value: vm.activeToast?.id)
         .animation(.easeInOut(duration: 0.18), value: vm.showVaultUnlockOverlay)
         .animation(.easeInOut(duration: 0.2), value: vm.isAppLocked)
@@ -160,8 +169,6 @@ private struct PiksRootView: View {
                     PhotoEditorScreen(vm: vm, item: media)
                 case .shareAlbum(let album):
                     ShareAlbumSheet(vm: vm, album: album)
-                case .albumChat(let album, let media):
-                    AlbumChatSheet(vm: vm, album: album, initialMedia: media)
                 case .albumPicker(let ids):
                     AlbumPickerSheet(vm: vm, mediaIds: ids)
                 case .shareActivity(let urls):

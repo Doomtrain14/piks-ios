@@ -855,6 +855,28 @@ private struct PiksTileMapView: UIViewRepresentable {
             }
         }
 
+        /// Pins grow out of their location point with a springy pop as they come into view.
+        func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
+            var index = 0
+            for view in views where view.annotation is ClusterAnnotation {
+                let lift = view.bounds.height * 0.5
+                let start: CGFloat = 0.2
+                view.transform = CGAffineTransform(translationX: 0, y: lift * (1 - start)).scaledBy(x: start, y: start)
+                view.alpha = 0
+                UIView.animate(
+                    withDuration: 0.5,
+                    delay: min(0.3, Double(index) * 0.028),
+                    usingSpringWithDamping: 0.58,
+                    initialSpringVelocity: 0.6,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    view.transform = .identity
+                    view.alpha = 1
+                }
+                index += 1
+            }
+        }
+
         /// Renders a rounded-square photo thumbnail map pin with crisp white border, bottom pointer tail,
         /// soft shadow, and a top-right accent count badge (e.g. 2, 14, 99+) for multi-photo clusters.
         func photoClusterPinImage(mediaId: String, thumb: UIImage, count: Int, accentColor: UIColor) -> UIImage {

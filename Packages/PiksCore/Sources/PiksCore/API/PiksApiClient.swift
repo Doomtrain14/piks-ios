@@ -1038,6 +1038,7 @@ public final class PiksApiClient: @unchecked Sendable {
     }
 
     /// Streams real-time Server-Sent Events from `GET /api/events/stream` until cancelled or disconnected.
+    /// Reads raw bytes directly (bypassing AsyncBytes.lines buffering) and disables gzip proxy buffering.
     public func streamRealtimeEvents(
         onEvent: @escaping @Sendable (RealtimeServerEvent) async -> Void
     ) async throws {
@@ -1049,6 +1050,7 @@ public final class PiksApiClient: @unchecked Sendable {
         req.httpMethod = "GET"
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         attachCookies(to: &req)
 
         let (bytes, response) = try await sseSession.bytes(for: req)
@@ -1060,14 +1062,24 @@ public final class PiksApiClient: @unchecked Sendable {
             throw ApiException(status: http.statusCode, message: "SSE HTTP \(http.statusCode)")
         }
 
-        for try await line in bytes.lines {
+        var lineBytes = [UInt8]()
+        lineBytes.reserveCapacity(512)
+        for try await byte in bytes {
             if Task.isCancelled { break }
-            if line.hasPrefix("data:") {
-                let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                if let data = jsonStr.data(using: .utf8),
-                   let evt = try? decoder.decode(RealtimeServerEvent.self, from: data) {
-                    await onEvent(evt)
+            if byte == 0x0A { // '\n'
+                if !lineBytes.isEmpty {
+                    if lineBytes.last == 0x0D { lineBytes.removeLast() } // strip '\r'
+                    if let line = String(bytes: lineBytes, encoding: .utf8), line.hasPrefix("data:") {
+                        let jsonStr = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        if let data = jsonStr.data(using: .utf8),
+                           let evt = try? decoder.decode(RealtimeServerEvent.self, from: data) {
+                            await onEvent(evt)
+                        }
+                    }
+                    lineBytes.removeAll(keepingCapacity: true)
                 }
+            } else {
+                lineBytes.append(byte)
             }
         }
     }

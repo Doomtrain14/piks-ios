@@ -253,6 +253,22 @@ public struct AlbumChatSheet: View {
             .navigationTitle("\(album.name) · Chat")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .principal) {
+                    VStack(spacing: 1) {
+                        Text("\(album.name) · Chat")
+                            .font(.piks(15, weight: .bold))
+                            .foregroundStyle(c.ink)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(vm.sseConnected ? c.success : c.subtle)
+                                .frame(width: 6, height: 6)
+                            Text(vm.sseConnected ? "Live" : "Syncing…")
+                                .font(.piks(10.5, weight: .medium))
+                                .foregroundStyle(vm.sseConnected ? c.success : c.muted)
+                        }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                 }
@@ -288,9 +304,10 @@ public struct AlbumChatSheet: View {
                 vm.startRealtimeStream()
                 await loadComments(initial: true)
                 await vm.markAlbumCommentsRead(albumId: album.id)
-                // Lightweight fallback sync every 20s in case SSE reconnects
+                // Smart fallback: 20s when SSE is live, 3s if SSE is reconnecting
                 while !Task.isCancelled && !serverUnsupported {
-                    try? await Task.sleep(nanoseconds: 20_000_000_000)
+                    let waitNs: UInt64 = vm.sseConnected ? 20_000_000_000 : 3_000_000_000
+                    try? await Task.sleep(nanoseconds: waitNs)
                     guard !Task.isCancelled else { break }
                     await loadComments(initial: false)
                 }

@@ -283,6 +283,7 @@ public final class PiksViewModel {
     // Real-time SSE event broadcast for open AlbumChatSheet + live notifications
     public var realtimeEventSequence: Int = 0
     public var latestRealtimeEvent: RealtimeServerEvent? = nil
+    public var sseConnected: Bool = false
     @ObservationIgnored private var realtimeStreamTask: Task<Void, Never>? = nil
 
     public func startRealtimeStream() {
@@ -299,11 +300,14 @@ public final class PiksViewModel {
                             self?.handleRealtimeEvent(evt)
                         }
                     }
+                    await MainActor.run { [weak self] in self?.sseConnected = false }
                     backoffSec = 2
                 } catch let err as ApiException where err.status == 404 || err.status == 401 {
+                    await MainActor.run { [weak self] in self?.sseConnected = false }
                     self.container.diagnostics.log("SSE", "Stream stopped (HTTP \(err.status))")
                     break
                 } catch {
+                    await MainActor.run { [weak self] in self?.sseConnected = false }
                     if Task.isCancelled { break }
                     self.container.diagnostics.log("SSE", "Disconnected, retrying in \(backoffSec)s")
                     try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
@@ -311,6 +315,7 @@ public final class PiksViewModel {
                 }
             }
             await MainActor.run { [weak self] in
+                self?.sseConnected = false
                 self?.realtimeStreamTask = nil
             }
         }
@@ -319,16 +324,20 @@ public final class PiksViewModel {
     public func stopRealtimeStream() {
         realtimeStreamTask?.cancel()
         realtimeStreamTask = nil
+        sseConnected = false
     }
 
     private func handleRealtimeEvent(_ event: RealtimeServerEvent) {
         switch event.type {
         case "connected":
+            sseConnected = true
             container.diagnostics.log("SSE", "Connected live")
         case "comment_created", "comment_updated", "comment_deleted":
+            sseConnected = true
             latestRealtimeEvent = event
             realtimeEventSequence &+= 1
         case "notification":
+            sseConnected = true
             if let notif = event.notification {
                 dispatchNotificationIfNeeded(notif)
             }

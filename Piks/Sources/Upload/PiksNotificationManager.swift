@@ -191,6 +191,34 @@ public final class PiksNotificationManager: NSObject, UNUserNotificationCenterDe
         }
     }
 
+    /// Current system permission for alerts (used by Settings → Message Notifications).
+    public func authorizationStatus() async -> UNAuthorizationStatus {
+        await withCheckedContinuation { cont in
+            UNUserNotificationCenter.current().getNotificationSettings { settings in
+                cont.resume(returning: settings.authorizationStatus)
+            }
+        }
+    }
+
+    /// Posts a local notification used by Settings → Message Notifications → Send test.
+    public func notifyTest(message: String, onDispatched: (@Sendable (Bool) -> Void)? = nil) {
+        let content = UNMutableNotificationContent()
+        content.title = "Piks"
+        content.body = message
+        content.sound = .default
+        if #available(iOS 15.0, *) {
+            content.interruptionLevel = .active
+        }
+        let req = UNNotificationRequest(
+            identifier: "piks.test.\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        scheduleAfterAuth(req) { delivered in
+            onDispatched?(delivered)
+        }
+    }
+
     // Show crisp banner + sound even while Piks is active in the foreground
     public func userNotificationCenter(
         _ center: UNUserNotificationCenter,

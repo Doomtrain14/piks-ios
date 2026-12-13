@@ -60,8 +60,10 @@ public final class PiksApiClient: @unchecked Sendable {
         let sseCfg = URLSessionConfiguration.default
         sseCfg.httpShouldSetCookies = false
         sseCfg.httpCookieAcceptPolicy = .never
-        sseCfg.timeoutIntervalForRequest = 3600
-        sseCfg.timeoutIntervalForResource = 0
+        // The server sends a heartbeat every 25 s, so 75 s of silence means the socket is dead → reconnect.
+        sseCfg.timeoutIntervalForRequest = 75
+        sseCfg.timeoutIntervalForResource = 7 * 24 * 3600
+        sseCfg.waitsForConnectivity = false
         sseCfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         self.sseSession = URLSession(configuration: sseCfg)
 
@@ -1035,6 +1037,11 @@ public final class PiksApiClient: @unchecked Sendable {
         if let ids, !ids.isEmpty { payload["ids"] = ids }
         if let albumId, !albumId.isEmpty { payload["albumId"] = albumId }
         let _: OkResponse = try await requestJSONDict(method: "POST", path: "/api/notifications/read", body: payload)
+    }
+
+    /// Asks the server to push a test notification to this account's live devices (server v0.1.11+).
+    public func sendTestNotification() async throws -> TestNotificationResponse {
+        try await requestJSONDict(method: "POST", path: "/api/notifications/test", body: [:])
     }
 
     /// Streams real-time Server-Sent Events from `GET /api/events/stream` until cancelled or disconnected.

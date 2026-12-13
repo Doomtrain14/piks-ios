@@ -43,6 +43,7 @@ public struct SettingsScreen: View {
     // In-app diagnostics & sign out
     @State private var showDiagnostics = false
     @State private var showSignOutConfirm = false
+    @State private var showMessageNotifications = false
 
     private var sanitizedUserFolder: String {
         let raw = (vm.user?.username ?? "user").lowercased()
@@ -62,6 +63,7 @@ public struct SettingsScreen: View {
 
             libraryAndWorkspaceSection
             appearanceSection
+            notificationsSection
             backupAndStorageSection
             securityAndPrivacySection
             sessionSection
@@ -107,6 +109,9 @@ public struct SettingsScreen: View {
         .sheet(isPresented: $showChangePassword) { changePasswordSheet }
         .sheet(item: $pinSheetMode) { mode in pinActionSheet(mode: mode) }
         .sheet(isPresented: $showDiagnostics) { diagnosticsSheet }
+        .sheet(isPresented: $showMessageNotifications) {
+            MessageNotificationsSheet(vm: vm) { showMessageNotifications = false }
+        }
         .alert("Sign Out?", isPresented: $showSignOutConfirm) {
             Button("Cancel", role: .cancel) {}
             Button("Sign Out", role: .destructive) {
@@ -552,6 +557,21 @@ public struct SettingsScreen: View {
             ) {
                 currentPw = ""; newPw = ""; pwError = nil
                 showChangePassword = true
+            }
+        }
+    }
+
+    // MARK: - Notifications Section
+
+    private var notificationsSection: some View {
+        Section("Notifications") {
+            settingsNavRow(
+                icon: "bell.badge",
+                title: "Message Notifications",
+                subtitle: vm.sseConnected ? "Live · instant while Piks is open" : "Shared album messages & replies",
+                badge: vm.sseConnected ? ("LIVE", c.success, c.successSoft) : ("OFFLINE", c.warning, c.warningSoft)
+            ) {
+                showMessageNotifications = true
             }
         }
     }

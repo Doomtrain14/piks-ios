@@ -285,9 +285,14 @@ public final class PiksViewModel {
     public var latestRealtimeEvent: RealtimeServerEvent? = nil
     public var sseConnected: Bool = false
     @ObservationIgnored private var realtimeStreamTask: Task<Void, Never>? = nil
+    @ObservationIgnored private var realtimeStreamGeneration: Int = 0
+    @ObservationIgnored private var isAppActive: Bool = true
+    @ObservationIgnored private var backgroundStreamTaskId: UIBackgroundTaskIdentifier = .invalid
 
     public func startRealtimeStream() {
         guard realtimeStreamTask == nil else { return }
+        realtimeStreamGeneration &+= 1
+        let generation = realtimeStreamGeneration
         realtimeStreamTask = Task { [weak self] in
             var backoffSec: UInt64 = 2
             while !Task.isCancelled {
@@ -300,24 +305,27 @@ public final class PiksViewModel {
                             self?.handleRealtimeEvent(evt)
                         }
                     }
-                    await MainActor.run { [weak self] in self?.sseConnected = false }
+                    if Task.isCancelled { break }
+                    self.sseConnected = false
+                    self.container.diagnostics.log("SSE", "Stream closed by server, reconnecting")
                     backoffSec = 2
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
                 } catch let err as ApiException where err.status == 404 || err.status == 401 {
-                    await MainActor.run { [weak self] in self?.sseConnected = false }
+                    self.sseConnected = false
                     self.container.diagnostics.log("SSE", "Stream stopped (HTTP \(err.status))")
                     break
                 } catch {
-                    await MainActor.run { [weak self] in self?.sseConnected = false }
                     if Task.isCancelled { break }
-                    self.container.diagnostics.log("SSE", "Disconnected, retrying in \(backoffSec)s")
+                    self.sseConnected = false
+                    self.container.diagnostics.log("SSE", "Disconnected (\(error.localizedDescription)), retrying in \(backoffSec)s")
                     try? await Task.sleep(nanoseconds: backoffSec * 1_000_000_000)
-                    backoffSec = min(backoffSec * 2, 15)
+                    backoffSec = min(backoffSec * 2, 30)
                 }
             }
-            await MainActor.run { [weak self] in
-                self?.sseConnected = false
-                self?.realtimeStreamTask = nil
-            }
+            // A newer stream may have been started after this one was cancelled; leave its state alone
+            guard let self, self.realtimeStreamGeneration == generation else { return }
+            self.sseConnected = false
+            self.realtimeStreamTask = nil
         }
     }
 
@@ -325,6 +333,29 @@ public final class PiksViewModel {
         realtimeStreamTask?.cancel()
         realtimeStreamTask = nil
         sseConnected = false
+    }
+
+    /// iOS suspends apps seconds after they leave the screen, and only Apple Push can wake them again.
+    /// Keep the live connection for the short grace period iOS grants, so a reply arriving right after
+    /// leaving Piks still produces a notification.
+    private func keepRealtimeStreamBriefly() {
+        endBackgroundStreamTask()
+        guard realtimeStreamTask != nil else { return }
+        backgroundStreamTaskId = UIApplication.shared.beginBackgroundTask(withName: "PiksLiveMessages") { [weak self] in
+            MainActor.assumeIsolated {
+                self?.stopRealtimeStream()
+                self?.endBackgroundStreamTask()
+            }
+        }
+        if backgroundStreamTaskId == .invalid {
+            stopRealtimeStream()
+        }
+    }
+
+    private func endBackgroundStreamTask() {
+        guard backgroundStreamTaskId != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(backgroundStreamTaskId)
+        backgroundStreamTaskId = .invalid
     }
 
     private func handleRealtimeEvent(_ event: RealtimeServerEvent) {
@@ -339,21 +370,28 @@ public final class PiksViewModel {
         case "notification":
             sseConnected = true
             if let notif = event.notification {
-                dispatchNotificationIfNeeded(notif)
+                if notif.type == "system_test" {
+                    if PiksNotificationManager.shared.markSeenIfNew(notif.id) {
+                        PiksNotificationManager.shared.notifyTest(message: notif.messagePreview)
+                    }
+                } else {
+                    dispatchNotificationIfNeeded(notif)
+                }
             }
         default:
             break
         }
     }
 
+    /// True when the chat for this album is on screen right now (its messages need no banner).
+    private func isViewingChat(albumId: String) -> Bool {
+        guard isAppActive, case .albumChat(let alb, _) = activeSheet else { return false }
+        return alb.id == albumId
+    }
+
     private func dispatchNotificationIfNeeded(_ notif: AlbumActivityNotification) {
         guard let currentUser = user, !notif.isRead else { return }
-        let viewingSameChat: Bool = {
-            if case .albumChat(let alb, _) = activeSheet {
-                return alb.id == notif.albumId
-            }
-            return false
-        }()
+        let viewingSameChat = isViewingChat(albumId: notif.albumId)
         if !viewingSameChat {
             unreadAlbumCommentCounts[notif.albumId, default: 0] += 1
         }
@@ -374,6 +412,32 @@ public final class PiksViewModel {
                     self?.container.diagnostics.log("Notif", "OS notification blocked or not authorized")
                 }
             }
+        }
+    }
+
+    /// Settings → Message Notifications → Send test. Pushes a notification through the server's live
+    /// connection; falls back to a local notification so permission problems are still visible.
+    public func sendTestNotification() async -> String {
+        let status = await PiksNotificationManager.shared.authorizationStatus()
+        if status == .denied {
+            return "Notifications are turned off for Piks. Turn them on in iOS Settings → Piks → Notifications."
+        }
+        do {
+            let res = try await container.api.sendTestNotification()
+            if sseConnected && res.liveConnections > 0 {
+                return "Sent through the live connection — a Piks banner should appear within a second."
+            }
+            PiksNotificationManager.shared.notifyTest(
+                message: "Local test only — this iPhone is not connected live to your server right now."
+            )
+            return "This iPhone is not connected live to the server, so messages may be delayed. "
+                + "Check your connection and try again."
+        } catch let err as ApiException where err.status == 404 {
+            PiksNotificationManager.shared.notifyTest(message: "Local test notification from Piks")
+            return "Your server is older than v0.1.11. Update it to test live delivery (a local test notification was shown)."
+        } catch {
+            PiksNotificationManager.shared.notifyTest(message: "Local test notification from Piks")
+            return "Couldn't reach the server (\(error.localizedDescription)). A local test notification was shown."
         }
     }
 
@@ -399,12 +463,7 @@ public final class PiksViewModel {
             var counts: [String: Int] = [:]
             for notif in resp.notifications where !notif.isRead {
                 counts[notif.albumId, default: 0] += 1
-                let viewingSameChat: Bool = {
-                    if case .albumChat(let alb, _) = activeSheet {
-                        return alb.id == notif.albumId
-                    }
-                    return false
-                }()
+                let viewingSameChat = isViewingChat(albumId: notif.albumId)
                 if !viewingSameChat && notif.actorUserId != currentUser.id
                     && !seenNotificationIds.contains(notif.id)
                     && !PiksNotificationManager.shared.hasSeen(notif.id) {
@@ -708,6 +767,8 @@ public final class PiksViewModel {
     }
 
     public func onAppForegrounded() {
+        isAppActive = true
+        endBackgroundStreamTask()
         let lockCfg = settings.appLockSettings
         if lockCfg.enabled && container.appLockManager.hasPin() && container.appLockManager.shouldLockOnForeground(timeoutSeconds: lockCfg.timeoutSeconds) {
             isAppLocked = true
@@ -735,7 +796,8 @@ public final class PiksViewModel {
     }
 
     public func onAppBackgrounded() {
-        stopRealtimeStream()
+        isAppActive = false
+        keepRealtimeStreamBriefly()
         container.appLockManager.onAppBackgrounded()
         container.backupCoordinator.scheduleBackgroundTasks()
     }

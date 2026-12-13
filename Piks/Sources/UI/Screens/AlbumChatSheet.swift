@@ -159,7 +159,7 @@ public struct AlbumChatSheet: View {
     }
 
     private var commentsById: [String: AlbumComment] {
-        Dictionary(uniqueKeysWithValues: comments.map { ($0.id, $0) })
+        Dictionary(comments.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
     public var body: some View {
@@ -737,7 +737,12 @@ public struct AlbumChatSheet: View {
             )
             animatedCommentIds.insert(created.id)
             withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
-                comments.append(created)
+                // The live stream may already have delivered this message before the POST returned
+                if let idx = comments.firstIndex(where: { $0.id == created.id }) {
+                    comments[idx] = created
+                } else {
+                    comments.append(created)
+                }
                 draftText = ""
                 replyingTo = nil
                 attachedMedia = nil

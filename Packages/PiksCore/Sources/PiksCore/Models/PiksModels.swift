@@ -1544,6 +1544,21 @@ public struct NotificationsResponse: Codable, Sendable {
     }
 }
 
+/// Response of `POST /api/notifications/test` (server v0.1.11+).
+public struct TestNotificationResponse: Decodable, Sendable {
+    public let ok: Bool
+    public let liveConnections: Int
+    public let delivered: Bool
+
+    enum CodingKeys: String, CodingKey { case ok, liveConnections, delivered }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        liveConnections = try c.decodeIfPresent(Int.self, forKey: .liveConnections) ?? 0
+        delivered = try c.decodeIfPresent(Bool.self, forKey: .delivered) ?? false
+    }
+}
+
 public struct RealtimeServerEvent: Decodable, Sendable {
     public let type: String
     public let albumId: String?

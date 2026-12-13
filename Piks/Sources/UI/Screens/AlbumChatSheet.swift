@@ -161,7 +161,7 @@ private struct ReactionPopButton: View {
     }
 }
 
-/// Dims the conversation except the pressed bubble, with a reaction bar and a
+/// Reaction bar for the pressed bubble (the chat dims everything else) with a
 /// Reply / Copy / Delete menu directly below it.
 private struct ChatActionsOverlay: View {
     @Environment(\.piksColors) private var c
@@ -179,14 +179,10 @@ private struct ChatActionsOverlay: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Path { p in
-                p.addRect(CGRect(origin: .zero, size: container))
-                p.addRoundedRect(in: rect.insetBy(dx: -6, dy: -6), cornerSize: CGSize(width: 20, height: 20))
-            }
-            .fill(Color.black.opacity(0.42), style: FillStyle(eoFill: true))
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onDismiss)
-            .opacity(shown ? 1 : 0)
+            // The chat itself draws the dimming; this layer only catches taps outside the menu
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture(perform: onDismiss)
 
             ChatActionPanelLayout(anchor: rect, alignTrailing: isMine) {
                 panel
@@ -308,9 +304,18 @@ public struct AlbumChatSheet: View {
     @State private var replyingTo: AlbumComment? = nil
     @State private var actionTarget: AlbumComment? = nil
     @State private var edgeDragX: CGFloat = 0
+    @State private var receipts: [String: AlbumChatReceipt] = [:]
+    @State private var typingPeers: [String: TypingPeer] = [:]
+    @State private var typingAnnounced = false
+    @State private var lastTypingSentAt = Date.distantPast
+    @State private var typingIdleTask: Task<Void, Never>? = nil
     @FocusState private var isComposerFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     private static let quickEmojis = ["❤️", "😂", "👍", "🔥", "😮", "🎉"]
+    /// Darkness of everything except the pressed message while its menu is open.
+    private static let dimAlpha: Double = 0.6
+    private static let dimmedRowOpacity: Double = 0.22
 
     public init(vm: PiksViewModel, album: AlbumSummary, initialMedia: MediaItem? = nil) {
         self.vm = vm
@@ -323,185 +328,116 @@ public struct AlbumChatSheet: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                if serverUnsupported {
-                    unsupportedBanner
-                }
+        let dimmed = actionTarget != nil
+        VStack(spacing: 0) {
+            chatHeader
+                .overlay { Color.black.opacity(dimmed ? Self.dimAlpha : 0).allowsHitTesting(false) }
 
-                if loading && comments.isEmpty {
-                    Spacer()
-                    ProgressView("Loading conversation…")
-                        .tint(c.accent)
-                    Spacer()
-                } else if comments.isEmpty {
-                    Spacer()
-                    VStack(spacing: 10) {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 36))
-                            .foregroundStyle(c.subtle)
-                        Text("No messages yet")
-                            .font(.piks(16, weight: .bold))
-                            .foregroundStyle(c.ink)
-                        Text("Start a conversation about \"\(album.name)\" or comment on a specific photo.")
-                            .font(.piks(13))
-                            .foregroundStyle(c.muted)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 28)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        isComposerFocused = false
-                    }
-                    Spacer()
-                } else {
-                    ScrollViewReader { proxy in
-                        ScrollView {
-                            LazyVStack(alignment: .leading, spacing: 10) {
-                                ForEach(comments) { comment in
-                                    let isMine = comment.userId == vm.user?.id
-                                    commentRow(comment, isMine: isMine)
-                                        .modifier(
-                                            ChatBubblePopModifier(
-                                                isMine: isMine,
-                                                animate: animatedCommentIds.contains(comment.id)
-                                            )
-                                        )
-                                        .id(comment.id)
-                                        .transition(
-                                            .asymmetric(
-                                                insertion: .identity,
-                                                removal: .scale(scale: 0.6, anchor: isMine ? .trailing : .leading)
-                                                    .combined(with: .opacity)
-                                            )
-                                        )
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 14)
-                        }
-                        .scrollDismissesKeyboard(.immediately)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            if isComposerFocused { isComposerFocused = false }
-                        }
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 6).onChanged { _ in
-                                if isComposerFocused { isComposerFocused = false }
-                                if actionTarget != nil { dismissActions() }
-                            }
-                        )
-                        .onChange(of: comments.last?.id) { _, lastId in
-                            if let lastId {
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
-                                    proxy.scrollTo(lastId, anchor: .bottom)
-                                }
-                            }
-                        }
-                        .onAppear {
-                            if let lastId = comments.last?.id {
-                                proxy.scrollTo(lastId, anchor: .bottom)
-                            }
-                        }
-                    }
-                }
+            if serverUnsupported {
+                unsupportedBanner
+            }
 
-                if let err = errorMessage, !serverUnsupported {
-                    Text(err)
-                        .font(.piks(11.5))
-                        .foregroundStyle(c.danger)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 4)
+            if loading && comments.isEmpty {
+                Spacer()
+                ProgressView("Loading conversation…")
+                    .tint(c.accent)
+                Spacer()
+            } else if comments.isEmpty {
+                Spacer()
+                VStack(spacing: 10) {
+                    Image(systemName: "bubble.left.and.bubble.right")
+                        .font(.system(size: 36))
+                        .foregroundStyle(c.subtle)
+                    Text("No messages yet")
+                        .font(.piks(16, weight: .bold))
+                        .foregroundStyle(c.ink)
+                    Text("Start a conversation about \"\(album.name)\" or comment on a specific photo.")
+                        .font(.piks(13))
+                        .foregroundStyle(c.muted)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 28)
                 }
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    isComposerFocused = false
+                }
+                Spacer()
+            } else {
+                messageList(dimmed: dimmed)
+            }
 
-                composerBar
+            if let err = errorMessage, !serverUnsupported {
+                Text(err)
+                    .font(.piks(11.5))
+                    .foregroundStyle(c.danger)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 4)
             }
-            .background(c.canvas)
-            .overlayPreferenceValue(ChatBubbleBoundsKey.self) { anchors in
-                GeometryReader { proxy in
-                    if let target = actionTarget, let anchor = anchors[target.id] {
-                        actionsOverlay(for: target, rect: proxy[anchor], container: proxy.size)
-                            .transition(.opacity)
-                    }
+
+            composerBar
+                .overlay { Color.black.opacity(dimmed ? Self.dimAlpha : 0).allowsHitTesting(false) }
+        }
+        .background(c.canvas)
+        .overlayPreferenceValue(ChatBubbleBoundsKey.self) { anchors in
+            GeometryReader { proxy in
+                if let target = actionTarget, let anchor = anchors[target.id] {
+                    actionsOverlay(for: target, rect: proxy[anchor], container: proxy.size)
+                        .transition(.opacity)
                 }
             }
-            .navigationTitle(album.name)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(c.surface, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        PiksHaptics.tap()
-                        close()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(c.accent)
-                            .frame(width: 32, height: 32, alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Back")
-                }
-                ToolbarItem(placement: .principal) {
-                    VStack(spacing: 1) {
-                        Text(album.name)
-                            .font(.piks(15, weight: .bold))
-                            .foregroundStyle(c.ink)
-                            .lineLimit(1)
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(vm.sseConnected ? c.success : c.subtle)
-                                .frame(width: 6, height: 6)
-                            Text(vm.sseConnected ? "Live" : "Syncing…")
-                                .font(.piks(10.5, weight: .medium))
-                                .foregroundStyle(vm.sseConnected ? c.success : c.muted)
-                        }
-                    }
-                }
+        }
+        .animation(.easeOut(duration: 0.18), value: dimmed)
+        .onChange(of: vm.realtimeEventSequence) { _, _ in
+            for evt in vm.drainChatEvents() where evt.albumId == album.id {
+                handleChatEvent(evt)
             }
-            .onChange(of: vm.realtimeEventSequence) { _, _ in
-                guard let evt = vm.latestRealtimeEvent, evt.albumId == album.id else { return }
-                switch evt.type {
-                case "comment_created":
-                    if let created = evt.comment, !comments.contains(where: { $0.id == created.id }) {
-                        animatedCommentIds.insert(created.id)
-                        withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
-                            comments.append(created)
-                        }
-                        Task { await vm.markAlbumCommentsRead(albumId: album.id) }
-                    }
-                case "comment_updated":
-                    if let updated = evt.comment, let idx = comments.firstIndex(where: { $0.id == updated.id }) {
-                        withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
-                            comments[idx] = updated
-                        }
-                    }
-                case "comment_deleted":
-                    if let cid = evt.commentId {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            comments.removeAll { $0.id == cid }
-                        }
-                    }
-                default:
-                    break
-                }
-            }
-            .task(id: album.id) {
-                vm.startRealtimeStream()
-                await loadComments(initial: true)
+        }
+        .task(id: album.id) {
+            vm.startRealtimeStream()
+            await loadComments(initial: true)
+            if scenePhase == .active {
                 await vm.markAlbumCommentsRead(albumId: album.id)
-                // Smart fallback: 20s when SSE is live, 3s if SSE is reconnecting
-                while !Task.isCancelled && !serverUnsupported {
-                    let waitNs: UInt64 = vm.sseConnected ? 20_000_000_000 : 3_000_000_000
-                    try? await Task.sleep(nanoseconds: waitNs)
-                    guard !Task.isCancelled else { break }
+            }
+            // Smart fallback: 20s when SSE is live, 3s if SSE is reconnecting
+            while !Task.isCancelled && !serverUnsupported {
+                let waitNs: UInt64 = vm.sseConnected ? 20_000_000_000 : 3_000_000_000
+                try? await Task.sleep(nanoseconds: waitNs)
+                guard !Task.isCancelled else { break }
+                // Polling marks messages seen on the server, so only poll while the chat is on screen
+                if scenePhase == .active {
                     await loadComments(initial: false)
                 }
             }
-            .onChange(of: comments.map(\.id)) { _, ids in
-                if let target = actionTarget, !ids.contains(target.id) { actionTarget = nil }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, initialLoadDone else { return }
+            Task {
+                await loadComments(initial: false)
+                await vm.markAlbumCommentsRead(albumId: album.id)
+            }
+        }
+        .onChange(of: comments.map(\.id)) { _, ids in
+            if let target = actionTarget, !ids.contains(target.id) { actionTarget = nil }
+        }
+        .onChange(of: draftText) { _, text in
+            handleDraftChanged(text)
+        }
+        .task(id: typingPeers.isEmpty) {
+            // Drop typing indicators that stopped refreshing (sender left, lost connection…)
+            while !typingPeers.isEmpty && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                let now = Date()
+                let alive = typingPeers.filter { $0.value.expiresAt > now }
+                if alive.count != typingPeers.count {
+                    withAnimation(.easeOut(duration: 0.2)) { typingPeers = alive }
+                }
+            }
+        }
+        .onDisappear {
+            typingIdleTask?.cancel()
+            if typingAnnounced {
+                vm.sendTyping(albumId: album.id, typing: false)
             }
         }
         .background(c.canvas.ignoresSafeArea())
@@ -527,6 +463,282 @@ public struct AlbumChatSheet: View {
                 )
         }
     }
+
+    /// Plain header (no system toolbar, so no glass button background): back, centered title + status.
+    private var chatHeader: some View {
+        ZStack {
+            VStack(spacing: 1) {
+                Text(album.name)
+                    .font(.piks(16, weight: .bold))
+                    .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                if let typing = typingLabel {
+                    Text(typing)
+                        .font(.piks(11.5, weight: .medium))
+                        .foregroundStyle(c.accent)
+                        .lineLimit(1)
+                } else {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(vm.sseConnected ? c.success : c.subtle)
+                            .frame(width: 6, height: 6)
+                        Text(vm.sseConnected ? "Live" : "Syncing…")
+                            .font(.piks(11, weight: .medium))
+                            .foregroundStyle(vm.sseConnected ? c.success : c.muted)
+                    }
+                }
+            }
+            .padding(.horizontal, 56)
+
+            HStack {
+                Button {
+                    PiksHaptics.tap()
+                    close()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(c.accent)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back")
+                Spacer()
+            }
+            .padding(.leading, 4)
+        }
+        .frame(height: 50)
+        .frame(maxWidth: .infinity)
+        .background(c.surface.ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(c.border).frame(height: 1)
+        }
+    }
+
+    private func messageList(dimmed: Bool) -> some View {
+        let breaks = dayBreaks
+        let lastMine = lastMineId
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    ForEach(comments) { comment in
+                        let isMine = comment.userId == vm.user?.id
+                        VStack(spacing: 10) {
+                            if let label = breaks[comment.id] {
+                                ChatDateBreakView(label: label)
+                                    .opacity(dimmed ? Self.dimmedRowOpacity : 1)
+                            }
+                            commentRow(comment, isMine: isMine, isLastMine: comment.id == lastMine)
+                                .modifier(
+                                    ChatBubblePopModifier(
+                                        isMine: isMine,
+                                        animate: animatedCommentIds.contains(comment.id)
+                                    )
+                                )
+                                .opacity(dimmed && actionTarget?.id != comment.id ? Self.dimmedRowOpacity : 1)
+                        }
+                        .id(comment.id)
+                        .transition(
+                            .asymmetric(
+                                insertion: .identity,
+                                removal: .scale(scale: 0.6, anchor: isMine ? .trailing : .leading)
+                                    .combined(with: .opacity)
+                            )
+                        )
+                    }
+                    if let typing = typingLabel {
+                        TypingIndicatorView(label: typing)
+                            .opacity(dimmed ? Self.dimmedRowOpacity : 1)
+                            .id("typing-indicator")
+                            .transition(.scale(scale: 0.8, anchor: .leading).combined(with: .opacity))
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 14)
+            }
+            .background(Color.black.opacity(dimmed ? Self.dimAlpha : 0))
+            .scrollDismissesKeyboard(.immediately)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isComposerFocused { isComposerFocused = false }
+            }
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 6).onChanged { _ in
+                    if isComposerFocused { isComposerFocused = false }
+                    if actionTarget != nil { dismissActions() }
+                }
+            )
+            .onChange(of: comments.last?.id) { _, lastId in
+                if let lastId {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) {
+                        proxy.scrollTo(lastId, anchor: .bottom)
+                    }
+                }
+            }
+            .onAppear {
+                if let lastId = comments.last?.id {
+                    proxy.scrollTo(lastId, anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    private func handleChatEvent(_ evt: RealtimeServerEvent) {
+        switch evt.type {
+        case "comment_created":
+            guard let created = evt.comment else { return }
+            typingPeers.removeValue(forKey: created.userId)
+            if !comments.contains(where: { $0.id == created.id }) {
+                animatedCommentIds.insert(created.id)
+                withAnimation(.spring(response: 0.36, dampingFraction: 0.72)) {
+                    comments.append(created)
+                }
+                if scenePhase == .active && created.userId != vm.user?.id {
+                    Task { await vm.markAlbumCommentsRead(albumId: album.id) }
+                }
+            }
+        case "comment_updated":
+            if let updated = evt.comment, let idx = comments.firstIndex(where: { $0.id == updated.id }) {
+                withAnimation(.spring(response: 0.26, dampingFraction: 0.72)) {
+                    comments[idx] = updated
+                }
+            }
+        case "comment_deleted":
+            if let cid = evt.commentId {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    comments.removeAll { $0.id == cid }
+                }
+            }
+        case "typing":
+            guard let uid = evt.userId, uid != vm.user?.id else { return }
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                if evt.typing == false {
+                    typingPeers.removeValue(forKey: uid)
+                } else {
+                    typingPeers[uid] = TypingPeer(
+                        name: evt.displayName ?? "Someone",
+                        expiresAt: Date().addingTimeInterval(6)
+                    )
+                }
+            }
+        case "chat_receipt":
+            if let receipt = evt.receipt, receipt.userId != vm.user?.id {
+                receipts[receipt.userId] = receipt
+            }
+        default:
+            break
+        }
+    }
+
+    /// Announces typing (refreshed every few seconds), and stops after 5 s idle or when the draft is cleared.
+    private func handleDraftChanged(_ text: String) {
+        guard !serverUnsupported else { return }
+        typingIdleTask?.cancel()
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if typingAnnounced {
+                vm.sendTyping(albumId: album.id, typing: false)
+                typingAnnounced = false
+            }
+            return
+        }
+        if !typingAnnounced || Date().timeIntervalSince(lastTypingSentAt) > 3.5 {
+            vm.sendTyping(albumId: album.id, typing: true)
+            typingAnnounced = true
+            lastTypingSentAt = Date()
+        }
+        let albumId = album.id
+        typingIdleTask = Task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            guard !Task.isCancelled else { return }
+            vm.sendTyping(albumId: albumId, typing: false)
+            typingAnnounced = false
+        }
+    }
+
+    private var typingLabel: String? {
+        let names = typingPeers.values.map { peer -> String in
+            let first = peer.name.split(separator: " ").first.map(String.init) ?? peer.name
+            return first.isEmpty ? peer.name : first
+        }.sorted()
+        switch names.count {
+        case 0: return nil
+        case 1: return "\(names[0]) is typing…"
+        case 2: return "\(names[0]) and \(names[1]) are typing…"
+        default: return "\(names.count) people are typing…"
+        }
+    }
+
+    /// First message of each day gets a date break above it.
+    private var dayBreaks: [String: String] {
+        var out: [String: String] = [:]
+        var previous: DateComponents? = nil
+        let cal = Calendar.current
+        for comment in comments {
+            guard let date = Self.parseDate(comment.createdAt) else { continue }
+            let day = cal.dateComponents([.year, .month, .day], from: date)
+            if day != previous {
+                out[comment.id] = Self.dayLabel(for: date)
+                previous = day
+            }
+        }
+        return out
+    }
+
+    private var lastMineId: String? {
+        comments.last(where: { $0.userId == vm.user?.id })?.id
+    }
+
+    /// Delivery state of my messages from the other members' receipts (hidden on servers without receipts).
+    private func deliveryStatus(_ comment: AlbumComment) -> ChatDeliveryStatus? {
+        guard comment.userId == vm.user?.id, !receipts.isEmpty else { return nil }
+        if receipts.values.contains(where: { ($0.readAt ?? "") >= comment.createdAt }) { return .seen }
+        if receipts.values.contains(where: { ($0.deliveredAt ?? "") >= comment.createdAt }) { return .delivered }
+        return .sent
+    }
+
+    private func seenCaption(_ comment: AlbumComment) -> String? {
+        guard let status = deliveryStatus(comment) else { return nil }
+        switch status {
+        case .seen:
+            let seenBy = receipts.values.filter { ($0.readAt ?? "") >= comment.createdAt }
+            if seenBy.count == receipts.count {
+                return receipts.count == 1 ? "Seen" : "Seen by everyone"
+            }
+            let names = seenBy.map { $0.displayName.split(separator: " ").first.map(String.init) ?? $0.displayName }
+            return "Seen by " + names.sorted().joined(separator: ", ")
+        case .delivered:
+            return "Delivered"
+        case .sent:
+            return "Sent"
+        }
+    }
+
+    private static func parseDate(_ iso: String) -> Date? {
+        if let d = isoFractional.date(from: iso) { return d }
+        return isoPlain.date(from: iso)
+    }
+
+    private static func dayLabel(for date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "Today" }
+        if cal.isDateInYesterday(date) { return "Yesterday" }
+        let startToday = cal.startOfDay(for: Date())
+        if let weekAgo = cal.date(byAdding: .day, value: -6, to: startToday), date >= weekAgo {
+            return date.formatted(.dateTime.weekday(.wide))
+        }
+        if cal.component(.year, from: date) == cal.component(.year, from: Date()) {
+            return date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day())
+        }
+        return date.formatted(.dateTime.month(.abbreviated).day().year())
+    }
+
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoPlain = ISO8601DateFormatter()
 
     private func close() {
         isComposerFocused = false
@@ -594,7 +806,7 @@ public struct AlbumChatSheet: View {
         .background(c.warningSoft)
     }
 
-    private func commentRow(_ comment: AlbumComment, isMine: Bool) -> some View {
+    private func commentRow(_ comment: AlbumComment, isMine: Bool, isLastMine: Bool) -> some View {
         let parent = comment.parentId.flatMap { commentsById[$0] }
         let replyAuthor = comment.replyToDisplayName ?? parent?.displayName
         let replySnippet = comment.replyToBody ?? parent?.body
@@ -634,6 +846,9 @@ public struct AlbumChatSheet: View {
                         Text(relativeTime(comment.createdAt))
                             .font(.piks(10.5))
                             .foregroundStyle(secondaryText)
+                        if let status = deliveryStatus(comment) {
+                            DeliveryTicks(status: status)
+                        }
                     }
 
                     // Quoted reply stripe when replying to another comment or reply
@@ -759,6 +974,14 @@ public struct AlbumChatSheet: View {
                         .buttonStyle(.plain)
                     }
                     .padding(isMine ? .trailing : .leading, 8)
+                }
+
+                if isLastMine, let caption = seenCaption(comment) {
+                    Text(caption)
+                        .font(.piks(11))
+                        .foregroundStyle(c.subtle)
+                        .padding(.trailing, 8)
+                        .transition(.opacity)
                 }
             }
 
@@ -898,6 +1121,11 @@ public struct AlbumChatSheet: View {
         defer { if initial { loading = false } }
         do {
             let res = try await vm.container.api.listAlbumComments(albumId: album.id)
+            let myId = vm.user?.id
+            receipts = Dictionary(
+                res.receipts.filter { $0.userId != myId }.map { ($0.userId, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
             let existingIds = Set(comments.map(\.id))
             if initialLoadDone {
                 let newlyArrived = res.comments.filter { !existingIds.contains($0.id) }
@@ -909,7 +1137,9 @@ public struct AlbumChatSheet: View {
                         comments = res.comments
                     }
                     // Keep notifications marked read while actively viewing this chat
-                    await vm.markAlbumCommentsRead(albumId: album.id)
+                    if scenePhase == .active {
+                        await vm.markAlbumCommentsRead(albumId: album.id)
+                    }
                 } else {
                     comments = res.comments
                 }
@@ -973,6 +1203,15 @@ public struct AlbumChatSheet: View {
 
     private func toggleReaction(comment: AlbumComment, emoji: String) async {
         do {
+            // One reaction per member: picking a different emoji first removes the previous one
+            let current = comments.first(where: { $0.id == comment.id }) ?? comment
+            if let previous = current.reactions.first(where: { $0.reactedByMe && $0.emoji != emoji })?.emoji {
+                _ = try await vm.container.api.toggleCommentReaction(
+                    albumId: album.id,
+                    commentId: comment.id,
+                    emoji: previous
+                )
+            }
             let updated = try await vm.container.api.toggleCommentReaction(
                 albumId: album.id,
                 commentId: comment.id,
@@ -993,5 +1232,84 @@ public struct AlbumChatSheet: View {
         let rel = RelativeDateTimeFormatter()
         rel.unitsStyle = .abbreviated
         return rel.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+private struct TypingPeer: Equatable {
+    let name: String
+    let expiresAt: Date
+}
+
+private enum ChatDeliveryStatus {
+    case sent, delivered, seen
+}
+
+/// Double (or single) check mark used for delivery status inside outgoing bubbles.
+private struct DeliveryTicks: View {
+    let status: ChatDeliveryStatus
+
+    var body: some View {
+        HStack(spacing: -6) {
+            Image(systemName: "checkmark")
+            if status != .sent {
+                Image(systemName: "checkmark")
+            }
+        }
+        .font(.system(size: 10, weight: .bold))
+        .foregroundStyle(Color.white.opacity(status == .seen ? 1 : 0.6))
+        .accessibilityLabel(status == .seen ? "Seen" : (status == .delivered ? "Delivered" : "Sent"))
+    }
+}
+
+private struct ChatDateBreakView: View {
+    @Environment(\.piksColors) private var c
+    let label: String
+
+    var body: some View {
+        Text(label)
+            .font(.piks(11.5, weight: .semibold))
+            .foregroundStyle(c.muted)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .background(Capsule().fill(c.surface))
+            .overlay(Capsule().stroke(c.border, lineWidth: 1))
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// "Alice is typing…" with three bouncing dots in an incoming-style bubble.
+private struct TypingIndicatorView: View {
+    @Environment(\.piksColors) private var c
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TimelineView(.animation) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                HStack(spacing: 5) {
+                    ForEach(0..<3, id: \.self) { i in
+                        let phase = (t / 1.1 - Double(i) * 0.18).truncatingRemainder(dividingBy: 1)
+                        let local = phase < 0 ? phase + 1 : phase
+                        let lift = local < 0.4 ? sin(local / 0.4 * .pi) : 0
+                        Circle()
+                            .fill(c.muted)
+                            .frame(width: 7, height: 7)
+                            .offset(y: -5 * lift)
+                            .opacity(0.45 + 0.55 * lift)
+                    }
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 16).fill(c.surface))
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.border, lineWidth: 1))
+
+            Text(label)
+                .font(.piks(11))
+                .foregroundStyle(c.subtle)
+                .lineLimit(1)
+        }
+        .padding(.leading, 34)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

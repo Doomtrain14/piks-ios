@@ -771,6 +771,8 @@ private struct PiksTileMapView: UIViewRepresentable {
         var lastCommand: PlacesMapCommand? = nil
         var didFitInitialRegion = false
         var pinImageCache: [String: UIImage] = [:]
+        /// Photos whose pin already popped in; regrouping on zoom or panning back reuses them without animating
+        var poppedPinKeys = Set<String>()
 
         init(parent: PiksTileMapView) {
             self.parent = parent
@@ -855,10 +857,13 @@ private struct PiksTileMapView: UIViewRepresentable {
             }
         }
 
-        /// Pins grow out of their location point with a springy pop as they come into view.
+        /// Pins grow out of their location point with a springy pop the first time their photo appears.
         func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
             var index = 0
-            for view in views where view.annotation is ClusterAnnotation {
+            for view in views {
+                guard let ann = view.annotation as? ClusterAnnotation else { continue }
+                let popKey = ann.cluster.items.first?.item.id ?? ann.cluster.id
+                guard poppedPinKeys.insert(popKey).inserted else { continue }
                 let lift = view.bounds.height * 0.5
                 let start: CGFloat = 0.2
                 view.transform = CGAffineTransform(translationX: 0, y: lift * (1 - start)).scaledBy(x: start, y: start)

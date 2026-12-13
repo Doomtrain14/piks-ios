@@ -1482,15 +1482,35 @@ public struct AlbumComment: Codable, Equatable, Hashable, Sendable, Identifiable
     }
 }
 
+/// How far another album member has received / seen the conversation (server timestamps, v0.1.12+).
+public struct AlbumChatReceipt: Codable, Equatable, Sendable {
+    public let userId: String
+    public let displayName: String
+    public let deliveredAt: String?
+    public let readAt: String?
+
+    enum CodingKeys: String, CodingKey { case userId, displayName, deliveredAt, readAt }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+        deliveredAt = try c.decodeIfPresent(String.self, forKey: .deliveredAt)
+        readAt = try c.decodeIfPresent(String.self, forKey: .readAt)
+    }
+}
+
 public struct AlbumCommentsResponse: Codable, Sendable {
     public let comments: [AlbumComment]
     public let unreadCount: Int
+    /// Receipts of the other album members (empty on older servers).
+    public let receipts: [AlbumChatReceipt]
 
-    enum CodingKeys: String, CodingKey { case comments, unreadCount }
+    enum CodingKeys: String, CodingKey { case comments, unreadCount, receipts }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         comments = try c.decodeIfPresent([AlbumComment].self, forKey: .comments) ?? []
         unreadCount = try c.decodeIfPresent(Int.self, forKey: .unreadCount) ?? 0
+        receipts = try c.decodeIfPresent([AlbumChatReceipt].self, forKey: .receipts) ?? []
     }
 }
 
@@ -1565,9 +1585,15 @@ public struct RealtimeServerEvent: Decodable, Sendable {
     public let comment: AlbumComment?
     public let commentId: String?
     public let notification: AlbumActivityNotification?
+    // typing
+    public let userId: String?
+    public let displayName: String?
+    public let typing: Bool?
+    // chat_receipt
+    public let receipt: AlbumChatReceipt?
 
     enum CodingKeys: String, CodingKey {
-        case type, albumId, comment, commentId, notification
+        case type, albumId, comment, commentId, notification, userId, displayName, typing, receipt
     }
 
     public init(from decoder: Decoder) throws {
@@ -1577,5 +1603,9 @@ public struct RealtimeServerEvent: Decodable, Sendable {
         comment = try c.decodeIfPresent(AlbumComment.self, forKey: .comment)
         commentId = try c.decodeIfPresent(String.self, forKey: .commentId)
         notification = try c.decodeIfPresent(AlbumActivityNotification.self, forKey: .notification)
+        userId = try c.decodeIfPresent(String.self, forKey: .userId)
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+        typing = try c.decodeIfPresent(Bool.self, forKey: .typing)
+        receipt = try c.decodeIfPresent(AlbumChatReceipt.self, forKey: .receipt)
     }
 }

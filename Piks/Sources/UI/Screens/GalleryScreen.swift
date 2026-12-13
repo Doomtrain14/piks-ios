@@ -705,103 +705,30 @@ public struct GalleryScreen: View {
         .padding(.top, 10)
     }
 
-    // MARK: - Album Detail Header (Clean 2-row layout, no redundant title, owner avatar photo & breathing permission pills)
+    // MARK: - Album Detail Header (title on its own line; owner / count + actions below)
 
     private func albumDetailHeader(_ album: AlbumSummary) -> some View {
         let ownerName = album.ownerDisplayName ?? album.ownerUsername ?? "Owner"
         let desc = album.description.trimmingCharacters(in: .whitespacesAndNewlines)
+        let itemCountText = "\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")"
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: Clear bold album title + uncluttered action controls
-            HStack(alignment: .center, spacing: 10) {
+            // Row 1: single-line title (shrinks slightly before truncating) + overflow menu
+            HStack(alignment: .center, spacing: 8) {
                 Text(album.name)
-                    .font(.piks(21, weight: .bold))
+                    .font(.piks(22, weight: .bold))
                     .foregroundStyle(c.ink)
-                    .lineLimit(2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                if !album.isSharedWithMe {
-                    if album.isShared {
-                        albumChatButton(album)
-                    }
-                    Button {
-                        PiksHaptics.tap()
-                        vm.shareAlbumTarget = album
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "person.2.fill").font(.system(size: 12, weight: .semibold))
-                            Text(album.isShared ? "Shared" : "Share").font(.piks(12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(album.isShared ? c.accentInk : c.ink)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(album.isShared ? c.accentSoft : c.surfaceSubtle)
-                        .clipShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-
-                    Menu {
-                        Button("Choose Cover Photo", systemImage: "photo.badge.checkmark") {
-                            showAlbumCoverPicker = true
-                        }
-                        if album.coverMediaId != nil {
-                            Button("Reset Cover", systemImage: "arrow.counterclockwise") {
-                                Task { await vm.setAlbumCover(albumId: album.id, mediaId: nil, clear: true) }
-                            }
-                        }
-                        Divider()
-                        Button("Delete Album", systemImage: "trash", role: .destructive) {
-                            PiksHaptics.tap()
-                            showDeleteAlbumConfirm = true
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(c.ink)
-                            .frame(width: 34, height: 34)
-                            .background(c.surfaceSubtle)
-                            .clipShape(Circle())
-                    }
-                } else {
-                    albumChatButton(album)
-                    Button {
-                        guard album.canUpload else { return }
-                        PiksHaptics.tap()
-                        vm.showUploadSheet = true
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "icloud.and.arrow.up").font(.system(size: 12, weight: .semibold))
-                            Text("Upload").font(.piks(12.5, weight: .semibold))
-                        }
-                        .foregroundStyle(album.canUpload ? c.accentInk : c.subtle)
-                        .padding(.horizontal, 11)
-                        .padding(.vertical, 7)
-                        .background(album.canUpload ? c.accentSoft : c.surfaceSubtle)
-                        .clipShape(Capsule())
-                        .opacity(album.canUpload ? 1.0 : 0.55)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!album.canUpload)
-
-                    Menu {
-                        Button("Leave Shared Album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
-                            PiksHaptics.tap()
-                            showLeaveSharedConfirm = true
-                        }
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(c.ink)
-                            .frame(width: 34, height: 34)
-                            .background(c.surfaceSubtle)
-                            .clipShape(Circle())
-                    }
-                }
+                albumOptionsMenu(album)
             }
 
-            // Row 2: Owner avatar + metadata (no redundant Shared / Can upload tags)
-            if album.isSharedWithMe {
-                HStack(spacing: 10) {
+            // Row 2: owner photo / item count on the left, compact actions on the right
+            HStack(spacing: 10) {
+                if album.isSharedWithMe {
                     if let ownerId = album.ownerId, !ownerId.isEmpty {
                         PiksAvatarView(
                             userId: ownerId,
@@ -809,7 +736,7 @@ public struct GalleryScreen: View {
                             hasAvatar: album.ownerHasAvatar ?? true,
                             avatarVersion: album.ownerAvatarUpdatedAt,
                             prefetcher: vm.container.prefetcher,
-                            size: 28
+                            size: 30
                         )
                     }
                     VStack(alignment: .leading, spacing: 2) {
@@ -817,25 +744,48 @@ public struct GalleryScreen: View {
                             .font(.piks(13, weight: .semibold))
                             .foregroundStyle(c.ink)
                             .lineLimit(1)
-                        Text("\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")")
-                            .font(.piks(11.5))
-                            .foregroundStyle(c.muted)
+                        HStack(spacing: 0) {
+                            Text(itemCountText)
+                                .foregroundStyle(c.muted)
+                            if !album.allowDownload {
+                                Text(" · Downloads off")
+                                    .foregroundStyle(c.warning)
+                            }
+                        }
+                        .font(.piks(11.5))
+                        .lineLimit(1)
                     }
-                    Spacer()
-                    if !album.allowDownload {
-                        Label("No downloads", systemImage: "nosign")
-                            .font(.piks(11, weight: .medium))
-                            .foregroundStyle(c.warning)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(c.warningSoft)
-                            .clipShape(Capsule())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(album.isShared ? "\(itemCountText) · Shared" : itemCountText)
+                        .font(.piks(13, weight: .medium))
+                        .foregroundStyle(c.muted)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                if album.isShared || album.isSharedWithMe {
+                    albumChatButton(album)
+                }
+                if album.isSharedWithMe {
+                    albumHeaderChip(
+                        systemImage: "icloud.and.arrow.up",
+                        title: "Upload",
+                        highlighted: album.canUpload,
+                        enabled: album.canUpload
+                    ) {
+                        vm.showUploadSheet = true
+                    }
+                } else {
+                    albumHeaderChip(
+                        systemImage: "person.2.fill",
+                        title: album.isShared ? "Shared" : "Share",
+                        highlighted: album.isShared,
+                        enabled: true
+                    ) {
+                        vm.shareAlbumTarget = album
                     }
                 }
-            } else {
-                Text("\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")")
-                    .font(.piks(12.5, weight: .medium))
-                    .foregroundStyle(c.muted)
             }
 
             if !desc.isEmpty {
@@ -849,6 +799,66 @@ public struct GalleryScreen: View {
         .padding(.vertical, 12)
         .background(c.surface)
         .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+    }
+
+    private func albumOptionsMenu(_ album: AlbumSummary) -> some View {
+        Menu {
+            if album.isSharedWithMe {
+                Button("Leave Shared Album", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                    PiksHaptics.tap()
+                    showLeaveSharedConfirm = true
+                }
+            } else {
+                Button("Choose Cover Photo", systemImage: "photo.badge.checkmark") {
+                    showAlbumCoverPicker = true
+                }
+                if album.coverMediaId != nil {
+                    Button("Reset Cover", systemImage: "arrow.counterclockwise") {
+                        Task { await vm.setAlbumCover(albumId: album.id, mediaId: nil, clear: true) }
+                    }
+                }
+                Divider()
+                Button("Delete Album", systemImage: "trash", role: .destructive) {
+                    PiksHaptics.tap()
+                    showDeleteAlbumConfirm = true
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(c.ink)
+                .frame(width: 34, height: 34)
+                .background(c.surfaceSubtle)
+                .clipShape(Circle())
+        }
+    }
+
+    private func albumHeaderChip(
+        systemImage: String,
+        title: String,
+        highlighted: Bool,
+        enabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            guard enabled else { return }
+            PiksHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage).font(.system(size: 12, weight: .semibold))
+                Text(title).font(.piks(12.5, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundStyle(enabled ? (highlighted ? c.accentInk : c.ink) : c.subtle)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(highlighted && enabled ? c.accentSoft : c.surfaceSubtle)
+            .clipShape(Capsule())
+            .opacity(enabled ? 1 : 0.55)
+            .fixedSize()
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     private func albumChatButton(_ album: AlbumSummary) -> some View {
@@ -868,6 +878,7 @@ public struct GalleryScreen: View {
             .padding(.vertical, 7)
             .background(unread > 0 ? c.accent : c.accentSoft)
             .clipShape(Capsule())
+            .fixedSize()
         }
         .buttonStyle(.plain)
     }

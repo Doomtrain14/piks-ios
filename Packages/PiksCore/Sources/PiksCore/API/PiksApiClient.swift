@@ -981,6 +981,15 @@ public final class PiksApiClient: @unchecked Sendable {
 
     // MARK: - Shared Album Comments, Replies, Reactions & Notifications
 
+    /// Tells the other album members this user is (or stopped) typing (server v0.1.12+).
+    public func sendTyping(albumId: String, typing: Bool) async throws {
+        let _: OkResponse = try await requestJSONDict(
+            method: "POST",
+            path: "/api/albums/\(encodeSegment(albumId))/typing",
+            body: ["typing": typing]
+        )
+    }
+
     public func listAlbumComments(albumId: String, since: String? = nil, limit: Int = 120) async throws -> AlbumCommentsResponse {
         var qi = [URLQueryItem(name: "limit", value: String(limit))]
         if let since, !since.isEmpty {

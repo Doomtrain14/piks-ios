@@ -261,6 +261,7 @@ public final class PiksViewModel {
 
     public func closeAlbumChat() {
         chatTarget = nil
+        pendingChatEvents.removeAll()
     }
 
     public func openMediaFromChat(album: AlbumSummary, mediaId: String) {
@@ -301,6 +302,18 @@ public final class PiksViewModel {
     public var realtimeEventSequence: Int = 0
     public var latestRealtimeEvent: RealtimeServerEvent? = nil
     public var sseConnected: Bool = false
+    @ObservationIgnored private var pendingChatEvents: [RealtimeServerEvent] = []
+
+    /// Returns (and clears) chat events received since the last call.
+    public func drainChatEvents() -> [RealtimeServerEvent] {
+        let events = pendingChatEvents
+        pendingChatEvents.removeAll()
+        return events
+    }
+
+    public func sendTyping(albumId: String, typing: Bool) {
+        Task { try? await container.api.sendTyping(albumId: albumId, typing: typing) }
+    }
     @ObservationIgnored private var realtimeStreamTask: Task<Void, Never>? = nil
     @ObservationIgnored private var realtimeStreamGeneration: Int = 0
     @ObservationIgnored private var isAppActive: Bool = true
@@ -380,8 +393,13 @@ public final class PiksViewModel {
         case "connected":
             sseConnected = true
             container.diagnostics.log("SSE", "Connected live")
-        case "comment_created", "comment_updated", "comment_deleted":
+        case "comment_created", "comment_updated", "comment_deleted", "typing", "chat_receipt":
             sseConnected = true
+            // Queue (not just "latest") so bursts of events are never coalesced away before the chat reads them
+            if chatTarget != nil {
+                pendingChatEvents.append(event)
+                if pendingChatEvents.count > 200 { pendingChatEvents.removeFirst(pendingChatEvents.count - 200) }
+            }
             latestRealtimeEvent = event
             realtimeEventSequence &+= 1
         case "notification":

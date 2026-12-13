@@ -1184,8 +1184,8 @@ public final class PiksViewModel {
             "Avatar",
             "Signed in as @\(profile.username) (\(profile.role)); profile photo on server: \(profile.hasAvatar ? "yes" : "no")"
         )
-        let accountKey = "\(settings.serverUrl)|\(profile.id)"
-        let prevKey = settings.getLastAccountKey()
+        let accountKey = SettingsStore.normalizeAccountKey("\(settings.serverUrl)|\(profile.id)")
+        let prevKey = SettingsStore.normalizeAccountKey(settings.getLastAccountKey())
         if !prevKey.isEmpty && prevKey != accountKey {
             container.backupCoordinator.cancelActiveUploads()
             container.database.clearAllOnAccountSwitch()

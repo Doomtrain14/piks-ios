@@ -81,7 +81,7 @@ public final class PiksApiClient: @unchecked Sendable {
     }
 
     public func baseUrl() -> String {
-        baseUrlProvider().trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        SettingsStore.normalizeServerUrl(baseUrlProvider())
     }
 
     public func mediaBlobUrl(mediaId: String, download: Bool = false) -> String {
@@ -1209,7 +1209,7 @@ public final class PiksApiClient: @unchecked Sendable {
     // MARK: - Internals
 
     private func buildURL(path: String, queryItems: [URLQueryItem] = [], overrideBaseUrl: String? = nil) throws -> URL {
-        let root = (overrideBaseUrl ?? baseUrl()).trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let root = SettingsStore.normalizeServerUrl(overrideBaseUrl ?? baseUrl())
         guard !root.isEmpty else {
             throw ApiException(status: 0, message: "Server URL is not configured")
         }

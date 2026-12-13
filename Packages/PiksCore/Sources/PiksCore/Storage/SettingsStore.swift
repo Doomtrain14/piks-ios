@@ -212,7 +212,7 @@ public final class SettingsStore: @unchecked Sendable {
             self.defaults = .standard
         }
 
-        self.serverUrl = defaults.string(forKey: Keys.serverUrl) ?? ""
+        self.serverUrl = Self.normalizeServerUrl(defaults.string(forKey: Keys.serverUrl) ?? "")
         self.themeMode = ThemeMode.fromKey(defaults.string(forKey: Keys.themeMode))
         self.mapTheme = ThemeMode.fromKey(defaults.string(forKey: Keys.mapTheme))
         self.gridDensity = GridDensity.fromKey(defaults.string(forKey: Keys.gridDensity))
@@ -360,7 +360,7 @@ public final class SettingsStore: @unchecked Sendable {
     public func loadCachedUserProfile(forServerUrl serverUrl: String) -> UserProfile? {
         let normalized = Self.normalizeServerUrl(serverUrl)
         guard !normalized.isEmpty,
-              defaults.string(forKey: Keys.cachedUserProfileServer) == normalized,
+              Self.normalizeServerUrl(defaults.string(forKey: Keys.cachedUserProfileServer) ?? "") == normalized,
               let data = defaults.data(forKey: Keys.cachedUserProfileJson) else {
             return nil
         }
@@ -368,15 +368,17 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func hasCompletedOnboarding(accountKey: String) -> Bool {
-        guard !accountKey.isEmpty else { return true }
+        let normalizedKey = Self.normalizeAccountKey(accountKey)
+        guard !normalizedKey.isEmpty else { return true }
         let list = Self.splitLines(defaults.string(forKey: Keys.onboardedAccounts))
-        return list.contains(accountKey)
+        return list.contains { Self.normalizeAccountKey($0) == normalizedKey }
     }
 
     public func markOnboardingCompleted(accountKey: String) {
-        guard !accountKey.isEmpty else { return }
-        var set = Set(Self.splitLines(defaults.string(forKey: Keys.onboardedAccounts)))
-        set.insert(accountKey)
+        let normalizedKey = Self.normalizeAccountKey(accountKey)
+        guard !normalizedKey.isEmpty else { return }
+        var set = Set(Self.splitLines(defaults.string(forKey: Keys.onboardedAccounts)).map { Self.normalizeAccountKey($0) })
+        set.insert(normalizedKey)
         defaults.set(set.joined(separator: "\n"), forKey: Keys.onboardedAccounts)
     }
 
@@ -449,10 +451,33 @@ public final class SettingsStore: @unchecked Sendable {
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
         guard !trimmed.isEmpty else { return "" }
         let lower = trimmed.lowercased()
-        if !lower.hasPrefix("http://") && !lower.hasPrefix("https://") {
+        if lower.hasPrefix("http://") {
+            trimmed = "http://" + trimmed.dropFirst(7)
+        } else if lower.hasPrefix("https://") {
+            trimmed = "https://" + trimmed.dropFirst(8)
+        } else {
             trimmed = "https://\(trimmed)"
         }
+        if let schemeRange = trimmed.range(of: "://") {
+            let hostStart = schemeRange.upperBound
+            let rest = trimmed[hostStart...]
+            if let pathStart = rest.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+                trimmed = String(trimmed[..<hostStart]) + trimmed[hostStart..<pathStart].lowercased() + String(trimmed[pathStart...])
+            } else {
+                trimmed = String(trimmed[..<hostStart]) + rest.lowercased()
+            }
+        }
         return trimmed
+    }
+
+    public static func normalizeAccountKey(_ accountKey: String) -> String {
+        let trimmed = accountKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let sep = trimmed.lastIndex(of: "|"), sep > trimmed.startIndex else {
+            return trimmed
+        }
+        let urlPart = normalizeServerUrl(String(trimmed[..<sep]))
+        let userPart = String(trimmed[trimmed.index(after: sep)...])
+        return "\(urlPart)|\(userPart)"
     }
 
     private static func splitLines(_ raw: String?) -> [String] {

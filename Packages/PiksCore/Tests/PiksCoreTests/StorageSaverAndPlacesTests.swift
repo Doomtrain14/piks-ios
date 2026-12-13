@@ -91,6 +91,24 @@ final class StorageSaverAndPlacesTests: XCTestCase {
         XCTAssertEqual(matrix[6], 1.0, accuracy: 0.001)
         XCTAssertEqual(matrix[12], 1.0, accuracy: 0.001)
         XCTAssertEqual(matrix[18], 1.0, accuracy: 0.001)
+
+        // New editing capabilities: straighten auto-scale, filters, flipV, autoEnhance
+        XCTAssertEqual(PhotoEditParams.straightenAutoScale(angleDegrees: 0, width: 1000, height: 1000), 1.0, accuracy: 0.001)
+        XCTAssertEqual(PhotoEditParams.straightenAutoScale(angleDegrees: 45, width: 1000, height: 1000), 1.4142, accuracy: 0.01)
+
+        let sepiaFull = PhotoEditParams(filter: .sepia, filterIntensity: 1.0)
+        XCTAssertTrue(sepiaFull.hasChanges)
+        let sepiaZero = PhotoEditParams(filter: .sepia, filterIntensity: 0.0)
+        XCTAssertFalse(sepiaZero.hasChanges)
+        XCTAssertEqual(sepiaZero.buildColorMatrixValues()[0], 1.0, accuracy: 0.001)
+
+        let flippedV = PhotoEditParams().toggledFlipVertical()
+        XCTAssertTrue(flippedV.flipVertical)
+        XCTAssertTrue(flippedV.hasChanges)
+
+        let enhanced = PhotoEditParams().autoEnhanced()
+        XCTAssertTrue(enhanced.hasChanges)
+        XCTAssertGreaterThan(enhanced.buildColorMatrixValues()[0], 1.0)
     }
 
     func testSettingsNormalizationHelpers() {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import AVKit
 import PiksCore
@@ -17,6 +18,7 @@ public struct LightboxScreen: View {
     @State var currentIndex: Int
 
     @State private var chromeVisible = true
+    @State private var isVideoFullscreen = false
     @State private var dragDismissOffset: CGFloat = 0
     @State private var isCurrentPageZoomed = false
     @State private var showInfoSheet = false
@@ -56,8 +58,18 @@ public struct LightboxScreen: View {
                             item: item,
                             vm: vm,
                             isCurrentPage: idx == safeIndex,
-                            reserveTopChromeSpace: chromeVisible,
-                            reserveBottomFilmstripSpace: chromeVisible && mediaItems.count > 1,
+                            chromeVisible: chromeVisible,
+                            hasFilmstrip: mediaItems.count > 1,
+                            isVideoFullscreen: Binding(
+                                get: { idx == safeIndex && isVideoFullscreen },
+                                set: { fs in
+                                    if idx == safeIndex {
+                                        withAnimation(.easeInOut(duration: 0.22)) {
+                                            isVideoFullscreen = fs
+                                        }
+                                    }
+                                }
+                            ),
                             isZoomed: $isCurrentPageZoomed,
                             onTapToggleChrome: { withAnimation(.easeInOut(duration: 0.18)) { chromeVisible.toggle() } }
                         )
@@ -65,18 +77,19 @@ public struct LightboxScreen: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
+                .scrollDisabled(isVideoFullscreen)
                 .scaleEffect(contentScale)
                 .offset(y: dragDismissOffset)
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 24)
                         .onChanged { val in
-                            guard !isCurrentPageZoomed else { return }
+                            guard !isCurrentPageZoomed && !isVideoFullscreen else { return }
                             if abs(val.translation.height) > abs(val.translation.width) * 1.4 && val.translation.height > 0 {
                                 dragDismissOffset = val.translation.height
                             }
                         }
                         .onEnded { val in
-                            guard !isCurrentPageZoomed else {
+                            guard !isCurrentPageZoomed && !isVideoFullscreen else {
                                 dragDismissOffset = 0
                                 return
                             }
@@ -89,6 +102,7 @@ public struct LightboxScreen: View {
                 )
                 .onChange(of: currentIndex) { _, newIdx in
                     isCurrentPageZoomed = false
+                    isVideoFullscreen = false
                     dragDismissOffset = 0
                     let clamped = min(max(0, newIdx), max(0, mediaItems.count - 1))
                     if clamped != newIdx {
@@ -111,8 +125,8 @@ public struct LightboxScreen: View {
                     .onAppear { closeLightbox() }
             }
 
-            // Top & Bottom Chrome
-            if chromeVisible, let item = currentItem {
+            // Top & Bottom Chrome (hidden during dedicated Fullscreen Video mode)
+            if chromeVisible && !isVideoFullscreen, let item = currentItem {
                 VStack {
                     topBar(item)
                     Spacer()
@@ -125,6 +139,8 @@ public struct LightboxScreen: View {
                 .transition(.opacity)
             }
         }
+        .statusBarHidden(isVideoFullscreen)
+        .persistentSystemOverlays(isVideoFullscreen ? .hidden : .automatic)
         .onChange(of: mediaItems.count) { _, newCount in
             if newCount == 0 {
                 closeLightbox()
@@ -179,123 +195,101 @@ public struct LightboxScreen: View {
 
     private func topBar(_ item: MediaItem) -> some View {
         let own = isOwnItem(item)
-        return HStack(spacing: 8) {
-            Button { closeLightbox() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 38, height: 38)
+        let subMeta: String = {
+            var parts: [String] = []
+            if mediaItems.count > 1 {
+                parts.append("\(safeIndex + 1) of \(mediaItems.count)")
             }
-            .buttonStyle(.plain)
+            if item.isVideo {
+                parts.append("Video")
+                if let dur = item.durationSec, dur > 0 {
+                    parts.append(Self.formatDuration(dur))
+                }
+            } else if let name = item.filename, !name.isEmpty, !item.isEncrypted {
+                parts.append(name)
+            }
+            return parts.joined(separator: " · ")
+        }()
+        return HStack(spacing: 8) {
+            lightboxTopCircleButton(icon: "chevron.left", label: "Close") {
+                closeLightbox()
+            }
 
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 5) {
                     if item.isEncrypted {
                         Image(systemName: "lock.shield.fill")
                             .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .foregroundStyle(c.accent)
                     }
                     Text(FormatUtils.formatDateTime(item.takenAt))
                         .font(.piks(13.5, weight: .semibold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
                 }
-                if mediaItems.count > 1 {
-                    Text("\(safeIndex + 1) of \(mediaItems.count)")
+                if !subMeta.isEmpty {
+                    Text(subMeta)
                         .font(.piks(11))
-                        .foregroundStyle(.white.opacity(0.7))
+                        .foregroundStyle(.white.opacity(0.72))
+                        .lineLimit(1)
                 }
             }
 
             Spacer()
 
             if !isTrashView, let sharedAlb = vm.selectedAlbum, (sharedAlb.isShared || sharedAlb.isSharedWithMe) {
-                Button {
+                lightboxTopCircleButton(icon: "bubble.left.and.bubble.right", label: "Comment") {
                     PiksHaptics.tap()
                     vm.openAlbumChat(album: sharedAlb, attachedMedia: item)
-                } label: {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Comment on photo")
             }
 
             if !isTrashView && own && (!item.isEncrypted || vm.vault.isUnlocked()) {
-                Button { showTagSheet = true } label: {
-                    Image(systemName: "tag")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
+                let decMeta = item.isEncrypted ? vm.vault.getCachedMetadata(mediaId: item.id) : nil
+                let hasTags = !(decMeta?.tags ?? item.tags).isEmpty
+                lightboxTopCircleButton(icon: "tag", label: "Tags", tint: hasTags ? c.accent : .white) {
+                    showTagSheet = true
                 }
-                .buttonStyle(.plain)
             }
 
-            Button { showInfoSheet = true } label: {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-            }
-            .buttonStyle(.plain)
-
-            // Video actions live cleanly in top-right menu so AVPlayer's bottom scrubber stays 100% clear
-            if item.isVideo {
-                Menu {
-                    if isTrashView {
-                        Button("Restore", systemImage: "arrow.uturn.backward") {
-                            Task {
-                                await vm.restoreFromTrash(ids: [item.id])
-                                closeLightbox()
-                            }
-                        }
-                        Button("Delete Forever", systemImage: "trash.fill", role: .destructive) {
-                            vm.requestPermanentDelete(ids: [item.id])
-                        }
-                    } else {
-                        if own {
-                            Button(item.isFavorite ? "Unfavorite" : "Favorite", systemImage: item.isFavorite ? "heart.slash" : "heart") {
-                                PiksHaptics.tap()
-                                Task { await vm.toggleFavorite(item) }
-                            }
-                            Button("Add to Album", systemImage: "rectangle.stack.badge.plus") {
-                                vm.albumPickerTargetIds = [item.id]
-                            }
-                        }
-                        if allowDownload {
-                            Button("Save to Photos", systemImage: "square.and.arrow.down") {
-                                Task { await vm.downloadSingle(item) }
-                            }
-                            Button("Share", systemImage: "square.and.arrow.up") {
-                                Task { await vm.shareItems([item]) }
-                            }
-                        }
-                        if own {
-                            Divider()
-                            Button("Move to Trash", systemImage: "trash", role: .destructive) {
-                                Task {
-                                    await vm.moveToTrash(ids: [item.id])
-                                    if mediaItems.count <= 1 { closeLightbox() }
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                }
+            lightboxTopCircleButton(icon: "info.circle", label: "Info") {
+                showInfoSheet = true
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(
-            LinearGradient(colors: [.black.opacity(0.75), .clear], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea(edges: .top)
+            LinearGradient(
+                colors: [.black.opacity(0.80), .black.opacity(0.32), .clear],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .top)
         )
+    }
+
+    private func lightboxTopCircleButton(icon: String, label: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.black.opacity(0.45)))
+                .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    static func formatDuration(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds.rounded()))
+        let h = total / 3600
+        let m = (total % 3600) / 60
+        let s = total % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
     }
 
     private func downloadProgressPill(_ dl: DownloadProgressState) -> some View {
@@ -321,39 +315,63 @@ public struct LightboxScreen: View {
         .padding(.bottom, 8)
     }
 
+    /// Fixed-height bottom dock: Filmstrip + Unified Action Bar stay at the exact same position for both photos & videos.
     private func bottomFilmstripAndActions(_ item: MediaItem) -> some View {
-        VStack(spacing: 10) {
-            // Mini thumbnail filmstrip
+        let own = isOwnItem(item)
+        return VStack(spacing: 8) {
+            // Mini thumbnail filmstrip (frosted glass capsule, smooth active expansion)
             if mediaItems.count > 1 {
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        LazyHStack(spacing: 4) {
+                        LazyHStack(spacing: 5) {
                             ForEach(Array(mediaItems.enumerated()), id: \.element.id) { idx, m in
                                 let active = idx == safeIndex
                                 Button {
-                                    withAnimation(.easeOut(duration: 0.15)) { currentIndex = idx }
+                                    withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { currentIndex = idx }
                                 } label: {
-                                    PiksMediaThumbView(
-                                        item: m,
-                                        prefetcher: vm.container.prefetcher,
-                                        vaultUnlocked: vm.vault.isUnlocked(),
-                                        shareKeyVersion: vm.vault.shareKeyVersion,
-                                        maxPixelSize: 120
-                                    )
-                                    .frame(width: active ? 46 : 36, height: 46)
-                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    ZStack(alignment: .bottomTrailing) {
+                                        PiksMediaThumbView(
+                                            item: m,
+                                            prefetcher: vm.container.prefetcher,
+                                            vaultUnlocked: vm.vault.isUnlocked(),
+                                            shareKeyVersion: vm.vault.shareKeyVersion,
+                                            maxPixelSize: 120
+                                        )
+                                        if m.isVideo {
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 8, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .padding(2.5)
+                                                .background(Color.black.opacity(0.65))
+                                                .clipShape(RoundedRectangle(cornerRadius: 3))
+                                                .padding(2)
+                                        }
+                                    }
+                                    .frame(width: active ? 50 : 38, height: active ? 44 : 40)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                                    .opacity(active ? 1.0 : 0.58)
                                     .overlay(
-                                        RoundedRectangle(cornerRadius: 6)
-                                            .stroke(active ? c.accent : .white.opacity(0.2), lineWidth: active ? 2.5 : 1)
+                                        RoundedRectangle(cornerRadius: 7)
+                                            .stroke(active ? c.accent : .white.opacity(0.18), lineWidth: active ? 2 : 1)
                                     )
+                                    .animation(.spring(response: 0.26, dampingFraction: 0.78), value: active)
                                 }
                                 .buttonStyle(.plain)
                                 .id(idx)
                             }
                         }
-                        .padding(.horizontal, 14)
+                        .padding(.horizontal, 8)
                     }
-                    .frame(height: 50)
+                    .frame(height: 54)
+                    .background(
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(Color(hex: 0x14161B).opacity(0.78))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    )
+                    .padding(.horizontal, 12)
                     .onChange(of: currentIndex) { _, idx in
                         withAnimation { proxy.scrollTo(idx, anchor: .center) }
                     }
@@ -363,63 +381,73 @@ public struct LightboxScreen: View {
                 }
             }
 
-            // Action bar (photos only; videos keep controls in top menu so AVPlayer seekbar stays clear)
-            if !item.isVideo {
-                let own = isOwnItem(item)
-                HStack(spacing: 0) {
-                    if isTrashView {
-                        lightboxAction(icon: "arrow.uturn.backward", label: "Restore", tint: c.accent) {
+            // Unified fixed-height Action Bar (ALWAYS present for both photos and videos -> zero filmstrip jump)
+            HStack(spacing: 0) {
+                if isTrashView {
+                    lightboxAction(icon: "arrow.uturn.backward", label: "Restore", tint: c.accent) {
+                        Task {
+                            await vm.restoreFromTrash(ids: [item.id])
+                            closeLightbox()
+                        }
+                    }
+                    lightboxAction(icon: "trash.fill", label: "Delete", tint: c.danger) {
+                        vm.requestPermanentDelete(ids: [item.id])
+                    }
+                } else {
+                    if own {
+                        lightboxAction(
+                            icon: item.isFavorite ? "heart.fill" : "heart",
+                            label: "Favorite",
+                            tint: item.isFavorite ? Color(hex: 0xFF4D6D) : .white
+                        ) {
+                            Task { await vm.toggleFavorite(item) }
+                        }
+                        lightboxAction(icon: "rectangle.stack.badge.plus", label: "Album") {
+                            vm.albumPickerTargetIds = [item.id]
+                        }
+                    }
+                    if item.isVideo {
+                        lightboxAction(icon: "arrow.up.left.and.arrow.down.right", label: "Fullscreen") {
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                isVideoFullscreen = true
+                            }
+                        }
+                    } else if own && (!item.isEncrypted || vm.vault.isUnlocked()) {
+                        lightboxAction(icon: "slider.horizontal.3", label: "Edit") {
+                            vm.editingMedia = item
+                        }
+                    }
+                    if allowDownload {
+                        lightboxAction(icon: "square.and.arrow.down", label: "Save") {
+                            Task { await vm.downloadSingle(item) }
+                        }
+                        lightboxAction(icon: "square.and.arrow.up", label: "Share") {
+                            Task { await vm.shareItems([item]) }
+                        }
+                    }
+                    if own {
+                        lightboxAction(icon: "trash", label: "Delete", tint: c.danger) {
                             Task {
-                                await vm.restoreFromTrash(ids: [item.id])
-                                closeLightbox()
-                            }
-                        }
-                        lightboxAction(icon: "trash.fill", label: "Delete Forever", tint: c.danger) {
-                            vm.requestPermanentDelete(ids: [item.id])
-                        }
-                    } else {
-                        if own {
-                            lightboxAction(
-                                icon: item.isFavorite ? "heart.fill" : "heart",
-                                label: "Favorite",
-                                tint: item.isFavorite ? Color(hex: 0xFF4D6D) : .white
-                            ) {
-                                Task { await vm.toggleFavorite(item) }
-                            }
-                            lightboxAction(icon: "rectangle.stack.badge.plus", label: "Album") {
-                                vm.albumPickerTargetIds = [item.id]
-                            }
-                            if !item.isEncrypted || vm.vault.isUnlocked() {
-                                lightboxAction(icon: "slider.horizontal.3", label: "Edit") {
-                                    vm.editingMedia = item
-                                }
-                            }
-                        }
-                        if allowDownload {
-                            lightboxAction(icon: "square.and.arrow.down", label: "Save") {
-                                Task { await vm.downloadSingle(item) }
-                            }
-                            lightboxAction(icon: "square.and.arrow.up", label: "Share") {
-                                Task { await vm.shareItems([item]) }
-                            }
-                        }
-                        if own {
-                            lightboxAction(icon: "trash", label: "Delete", tint: c.danger) {
-                                Task {
-                                    await vm.moveToTrash(ids: [item.id])
-                                    if mediaItems.count <= 1 { closeLightbox() }
-                                }
+                                await vm.moveToTrash(ids: [item.id])
+                                if mediaItems.count <= 1 { closeLightbox() }
                             }
                         }
                     }
                 }
-                .padding(.bottom, 6)
             }
+            .frame(maxWidth: 540)
+            .frame(height: 54)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 4)
         }
         .padding(.top, 10)
         .background(
-            LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea(edges: .bottom)
+            LinearGradient(
+                colors: [.clear, .black.opacity(0.55), .black.opacity(0.88)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea(edges: .bottom)
         )
     }
 
@@ -449,8 +477,9 @@ private struct LightboxPageContent: View {
     let item: MediaItem
     @Bindable var vm: PiksViewModel
     let isCurrentPage: Bool
-    let reserveTopChromeSpace: Bool
-    let reserveBottomFilmstripSpace: Bool
+    let chromeVisible: Bool
+    let hasFilmstrip: Bool
+    @Binding var isVideoFullscreen: Bool
     @Binding var isZoomed: Bool
     let onTapToggleChrome: () -> Void
 
@@ -509,22 +538,17 @@ private struct LightboxPageContent: View {
                     .clipShape(Capsule())
                 }
             } else if item.isVideo {
-                ZStack {
-                    if let player {
-                        VideoPlayer(player: player)
-                            .padding(.top, reserveTopChromeSpace ? 54 : 0)
-                            .padding(.bottom, reserveBottomFilmstripSpace ? 72 : 0)
-                    } else if let thumbImage {
-                        Image(uiImage: thumbImage)
-                            .resizable()
-                            .scaledToFit()
-                    }
-                    if loadingVideo {
-                        ProgressView()
-                            .tint(.white)
-                            .scaleEffect(1.3)
-                    }
-                }
+                PiksVideoPlaybackSurface(
+                    item: item,
+                    player: player,
+                    posterImage: thumbImage,
+                    loadingVideo: loadingVideo,
+                    isCurrentPage: isCurrentPage,
+                    chromeVisible: chromeVisible,
+                    hasFilmstrip: hasFilmstrip,
+                    isFullscreen: $isVideoFullscreen,
+                    onTapToggleChrome: onTapToggleChrome
+                )
                 .task(id: "\(item.id)_\(isCurrentPage)_\(vm.vault.isUnlocked())") {
                     if !isCurrentPage {
                         player?.pause()
@@ -689,7 +713,7 @@ private struct LightboxPageContent: View {
                                 .padding(.vertical, 6)
                                 .background(.black.opacity(0.65))
                                 .clipShape(Capsule())
-                                .padding(.bottom, reserveBottomFilmstripSpace ? 132 : 76)
+                                .padding(.bottom, chromeVisible ? (hasFilmstrip ? 142 : 78) : 22)
                             }
                             .allowsHitTesting(false)
                         } else if fullImage == nil && thumbImage != nil && fullLoadFailed {
@@ -709,7 +733,7 @@ private struct LightboxPageContent: View {
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .padding(.bottom, reserveBottomFilmstripSpace ? 132 : 76)
+                                .padding(.bottom, chromeVisible ? (hasFilmstrip ? 142 : 78) : 22)
                             }
                         }
                     }
@@ -759,6 +783,443 @@ private struct LightboxPageContent: View {
                     }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Clean AVPlayerLayer Canvas & Fullscreen Video Surface
+
+private final class PlayerLayerHostView: UIView {
+    override static var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+
+private struct PiksVideoLayerView: UIViewRepresentable {
+    let player: AVPlayer
+    let fillScreen: Bool
+
+    func makeUIView(context: Context) -> PlayerLayerHostView {
+        let v = PlayerLayerHostView()
+        v.backgroundColor = .black
+        v.playerLayer.player = player
+        v.playerLayer.videoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        return v
+    }
+
+    func updateUIView(_ uiView: PlayerLayerHostView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+        let targetGravity: AVLayerVideoGravity = fillScreen ? .resizeAspectFill : .resizeAspect
+        if uiView.playerLayer.videoGravity != targetGravity {
+            uiView.playerLayer.videoGravity = targetGravity
+        }
+    }
+}
+
+private struct PiksVideoPlaybackSurface: View {
+    @Environment(\.piksColors) private var c
+    let item: MediaItem
+    let player: AVPlayer?
+    let posterImage: UIImage?
+    let loadingVideo: Bool
+    let isCurrentPage: Bool
+    let chromeVisible: Bool
+    let hasFilmstrip: Bool
+    @Binding var isFullscreen: Bool
+    let onTapToggleChrome: () -> Void
+
+    @State private var isPlaying = true
+    @State private var currentTime: Double = 0
+    @State private var duration: Double = 0
+    @State private var isScrubbing = false
+    @State private var scrubTime: Double = 0
+    @State private var isMuted = false
+    @State private var playbackRate: Float = 1.0
+    @State private var fillScreen = false
+    @State private var fullscreenControlsVisible = true
+    @State private var seekFeedback: String? = nil
+    @State private var seekFeedbackSeq = 0
+
+    private var shownTime: Double { isScrubbing ? scrubTime : currentTime }
+    private var safeDuration: Double { max(duration, max(item.durationSec ?? 0, 0.1)) }
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                if let player {
+                    PiksVideoLayerView(player: player, fillScreen: isFullscreen && fillScreen)
+                        .ignoresSafeArea()
+                } else if let posterImage {
+                    Image(uiImage: posterImage)
+                        .resizable()
+                        .scaledToFit()
+                }
+
+                // Transparent gesture layer: single tap toggles chrome/controls, double-tap left/right seeks ±10s
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) { location in
+                        let w = max(1, geo.size.width)
+                        if location.x < w * 0.35 {
+                            seek(by: -10)
+                        } else if location.x > w * 0.65 {
+                            seek(by: 10)
+                        } else {
+                            togglePlayPause()
+                        }
+                    }
+                    .onTapGesture(count: 1) {
+                        if isFullscreen {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                fullscreenControlsVisible.toggle()
+                            }
+                        } else {
+                            onTapToggleChrome()
+                        }
+                    }
+
+                if loadingVideo {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(c.accent)
+                        Text(item.isEncrypted ? "Decrypting video stream…" : "Buffering video…")
+                            .font(.piks(12.5, weight: .medium))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.72))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                }
+
+                if let seekFeedback {
+                    Text(seekFeedback)
+                        .font(.piks(16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(Color.black.opacity(0.74))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+
+                // Inline Lightbox floating transport pill — cleanly above the fixed filmstrip + action dock
+                if !isFullscreen && chromeVisible && player != nil {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 6) {
+                            Button { togglePlayPause() } label: {
+                                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 34, height: 34)
+                            }
+                            .buttonStyle(.plain)
+
+                            Text(LightboxScreen.formatDuration(shownTime))
+                                .font(.piks(11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .monospacedDigit()
+
+                            Slider(
+                                value: Binding(
+                                    get: { min(max(0, shownTime), safeDuration) },
+                                    set: { val in
+                                        isScrubbing = true
+                                        scrubTime = val
+                                    }
+                                ),
+                                in: 0...safeDuration,
+                                onEditingChanged: { editing in
+                                    if !editing {
+                                        seek(to: scrubTime)
+                                        isScrubbing = false
+                                    }
+                                }
+                            )
+                            .tint(c.accent)
+
+                            Text(LightboxScreen.formatDuration(safeDuration))
+                                .font(.piks(11, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.7))
+                                .monospacedDigit()
+
+                            Button { toggleMute() } label: {
+                                Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 30, height: 30)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                PiksHaptics.tap()
+                                isFullscreen = true
+                            } label: {
+                                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 32, height: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Fullscreen video")
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .frame(maxWidth: 560)
+                        .background(Capsule().fill(Color(hex: 0x14161B).opacity(0.84)))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, hasFilmstrip ? 138 : 74)
+                    }
+                    .transition(.opacity)
+                }
+
+                // Dedicated Fullscreen Video Overlay
+                if isFullscreen && fullscreenControlsVisible && player != nil {
+                    ZStack {
+                        // Center -10s | Play/Pause | +10s
+                        if !loadingVideo {
+                            HStack(spacing: 30) {
+                                Button { seek(by: -10) } label: {
+                                    Image(systemName: "gobackward.10")
+                                        .font(.system(size: 22, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 48, height: 48)
+                                        .background(Circle().fill(Color.black.opacity(0.52)))
+                                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button { togglePlayPause() } label: {
+                                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                                        .font(.system(size: 28, weight: .bold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 64, height: 64)
+                                        .background(Circle().fill(Color.black.opacity(0.62)))
+                                        .overlay(Circle().stroke(Color.white.opacity(0.24), lineWidth: 1.5))
+                                }
+                                .buttonStyle(.plain)
+
+                                Button { seek(by: 10) } label: {
+                                    Image(systemName: "goforward.10")
+                                        .font(.system(size: 22, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 48, height: 48)
+                                        .background(Circle().fill(Color.black.opacity(0.52)))
+                                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+
+                        VStack {
+                            // Fullscreen Top Bar
+                            HStack(spacing: 10) {
+                                Button {
+                                    PiksHaptics.tap()
+                                    isFullscreen = false
+                                } label: {
+                                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 38, height: 38)
+                                        .background(Circle().fill(Color.black.opacity(0.5)))
+                                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Exit fullscreen")
+
+                                Text(item.isEncrypted ? "Encrypted Video" : (item.filename ?? "Video"))
+                                    .font(.piks(14, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+
+                                Spacer()
+
+                                // Playback speed cycle
+                                Button { cycleSpeed() } label: {
+                                    let label = playbackRate == 1.0 ? "1×" : String(format: "%g×", playbackRate)
+                                    Text(label)
+                                        .font(.piks(12, weight: .semibold))
+                                        .foregroundStyle(playbackRate != 1.0 ? c.accent : .white)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Capsule().fill(Color.black.opacity(0.52)))
+                                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+
+                                // Fit / Fill toggle
+                                Button {
+                                    PiksHaptics.tap()
+                                    fillScreen.toggle()
+                                } label: {
+                                    Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left.square" : "aspectratio")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(fillScreen ? c.accent : .white)
+                                        .frame(width: 38, height: 38)
+                                        .background(Circle().fill(Color.black.opacity(0.5)))
+                                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(fillScreen ? "Fit video" : "Fill screen")
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 14)
+                            .background(
+                                LinearGradient(colors: [.black.opacity(0.78), .clear], startPoint: .top, endPoint: .bottom)
+                                    .ignoresSafeArea(edges: .top)
+                            )
+
+                            Spacer()
+
+                            // Fullscreen Bottom Seek Bar
+                            HStack(spacing: 10) {
+                                Text(LightboxScreen.formatDuration(shownTime))
+                                    .font(.piks(12, weight: .medium))
+                                    .foregroundStyle(.white)
+                                    .monospacedDigit()
+
+                                Slider(
+                                    value: Binding(
+                                        get: { min(max(0, shownTime), safeDuration) },
+                                        set: { val in
+                                            isScrubbing = true
+                                            scrubTime = val
+                                        }
+                                    ),
+                                    in: 0...safeDuration,
+                                    onEditingChanged: { editing in
+                                        if !editing {
+                                            seek(to: scrubTime)
+                                            isScrubbing = false
+                                        }
+                                    }
+                                )
+                                .tint(c.accent)
+
+                                Text(LightboxScreen.formatDuration(safeDuration))
+                                    .font(.piks(12, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.78))
+                                    .monospacedDigit()
+
+                                Button { toggleMute() } label: {
+                                    Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 34, height: 34)
+                                }
+                                .buttonStyle(.plain)
+
+                                Button {
+                                    PiksHaptics.tap()
+                                    isFullscreen = false
+                                } label: {
+                                    Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .frame(width: 34, height: 34)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 14)
+                            .background(
+                                LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .top, endPoint: .bottom)
+                                    .ignoresSafeArea(edges: .bottom)
+                            )
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+        .onChange(of: isFullscreen) { _, fs in
+            if fs {
+                fullscreenControlsVisible = true
+            } else {
+                fillScreen = false
+            }
+        }
+        .task(id: "\(isCurrentPage)_\(player != nil)") {
+            guard isCurrentPage, let player else { return }
+            while !Task.isCancelled {
+                if !isScrubbing {
+                    let t = player.currentTime().seconds
+                    if t.isFinite && t >= 0 { currentTime = t }
+                }
+                if let d = player.currentItem?.duration.seconds, d.isFinite && d > 0 {
+                    duration = d
+                }
+                isPlaying = player.timeControlStatus == .playing || player.rate > 0
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        .task(id: "\(isFullscreen)_\(fullscreenControlsVisible)_\(isPlaying)_\(isScrubbing)") {
+            guard isFullscreen && fullscreenControlsVisible && isPlaying && !isScrubbing else { return }
+            try? await Task.sleep(nanoseconds: 3_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeInOut(duration: 0.22)) {
+                fullscreenControlsVisible = false
+            }
+        }
+        .task(id: seekFeedbackSeq) {
+            guard seekFeedback != nil else { return }
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.2)) { seekFeedback = nil }
+        }
+    }
+
+    private func togglePlayPause() {
+        guard let player else { return }
+        if player.rate > 0 {
+            player.pause()
+            isPlaying = false
+        } else {
+            if duration > 0 && currentTime >= duration - 0.3 {
+                player.seek(to: .zero)
+                currentTime = 0
+            }
+            player.playImmediately(atRate: playbackRate)
+            isPlaying = true
+        }
+    }
+
+    private func seek(to seconds: Double) {
+        guard let player else { return }
+        let clamped = min(max(0, seconds), safeDuration)
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = clamped
+    }
+
+    private func seek(by delta: Double) {
+        seek(to: currentTime + delta)
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.78)) {
+            seekFeedback = delta < 0 ? "-10s" : "+10s"
+        }
+        seekFeedbackSeq += 1
+    }
+
+    private func toggleMute() {
+        guard let player else { return }
+        isMuted.toggle()
+        player.isMuted = isMuted
+    }
+
+    private func cycleSpeed() {
+        guard let player else { return }
+        let speeds: [Float] = [0.5, 1.0, 1.25, 1.5, 2.0]
+        let idx = speeds.firstIndex { abs($0 - playbackRate) < 0.05 } ?? 1
+        let next = speeds[(idx + 1) % speeds.count]
+        playbackRate = next
+        if isPlaying {
+            player.rate = next
         }
     }
 }

@@ -25,10 +25,33 @@ public enum PhotoEditEngine {
         // Normalize origin to (0, 0)
         ciImg = ciImg.transformed(by: CGAffineTransform(translationX: -ciImg.extent.origin.x, y: -ciImg.extent.origin.y))
 
-        // 2. Horizontal flip
+        // 2. Horizontal / Vertical flip
         if params.flipHorizontal {
             let w = ciImg.extent.width
             ciImg = ciImg.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -w, y: 0))
+        }
+        if params.flipVertical {
+            let h = ciImg.extent.height
+            ciImg = ciImg.transformed(by: CGAffineTransform(scaleX: 1, y: -1).translatedBy(x: 0, y: -h))
+        }
+
+        // 2b. Fine Straighten (-45°..+45°) with auto-zoom so no empty corners appear
+        if abs(params.straightenDegrees) > 0.05 {
+            let origExtent = ciImg.extent
+            let cx = origExtent.midX
+            let cy = origExtent.midY
+            let rad = CGFloat(-params.straightenDegrees) * .pi / 180.0 // CoreImage Y-up rotates opposite clockwise
+            let zoom = CGFloat(PhotoEditParams.straightenAutoScale(
+                angleDegrees: params.straightenDegrees,
+                width: Float(origExtent.width),
+                height: Float(origExtent.height)
+            ))
+            let t = CGAffineTransform(translationX: cx, y: cy)
+                .rotated(by: rad)
+                .scaledBy(x: zoom, y: zoom)
+                .translatedBy(x: -cx, y: -cy)
+            ciImg = ciImg.transformed(by: t).cropped(to: origExtent)
+            ciImg = ciImg.transformed(by: CGAffineTransform(translationX: -ciImg.extent.origin.x, y: -ciImg.extent.origin.y))
         }
 
         // 3. Crop (in UIKit top-left normalized coords -> CoreImage bottom-left coords)
@@ -46,24 +69,45 @@ public enum PhotoEditEngine {
         }
 
         // 4. 4x5 Color Matrix (matching Android PhotoEditEngine.buildColorMatrixValues)
-        let m = params.buildColorMatrixValues()
-        if let filter = CIFilter(name: "CIColorMatrix") {
-            filter.setValue(ciImg, forKey: kCIInputImageKey)
-            filter.setValue(CIVector(x: CGFloat(m[0]), y: CGFloat(m[1]), z: CGFloat(m[2]), w: CGFloat(m[3])), forKey: "inputRVector")
-            filter.setValue(CIVector(x: CGFloat(m[5]), y: CGFloat(m[6]), z: CGFloat(m[7]), w: CGFloat(m[8])), forKey: "inputGVector")
-            filter.setValue(CIVector(x: CGFloat(m[10]), y: CGFloat(m[11]), z: CGFloat(m[12]), w: CGFloat(m[13])), forKey: "inputBVector")
-            filter.setValue(CIVector(x: CGFloat(m[15]), y: CGFloat(m[16]), z: CGFloat(m[17]), w: CGFloat(m[18])), forKey: "inputAVector")
-            filter.setValue(
-                CIVector(
-                    x: CGFloat(m[4] / 255.0),
-                    y: CGFloat(m[9] / 255.0),
-                    z: CGFloat(m[14] / 255.0),
-                    w: CGFloat(m[19] / 255.0)
-                ),
-                forKey: "inputBiasVector"
-            )
-            if let out = filter.outputImage {
-                ciImg = out
+        if params.hasColorChanges {
+            let m = params.buildColorMatrixValues()
+            if let filter = CIFilter(name: "CIColorMatrix") {
+                filter.setValue(ciImg, forKey: kCIInputImageKey)
+                filter.setValue(CIVector(x: CGFloat(m[0]), y: CGFloat(m[1]), z: CGFloat(m[2]), w: CGFloat(m[3])), forKey: "inputRVector")
+                filter.setValue(CIVector(x: CGFloat(m[5]), y: CGFloat(m[6]), z: CGFloat(m[7]), w: CGFloat(m[8])), forKey: "inputGVector")
+                filter.setValue(CIVector(x: CGFloat(m[10]), y: CGFloat(m[11]), z: CGFloat(m[12]), w: CGFloat(m[13])), forKey: "inputBVector")
+                filter.setValue(CIVector(x: CGFloat(m[15]), y: CGFloat(m[16]), z: CGFloat(m[17]), w: CGFloat(m[18])), forKey: "inputAVector")
+                filter.setValue(
+                    CIVector(
+                        x: CGFloat(m[4] / 255.0),
+                        y: CGFloat(m[9] / 255.0),
+                        z: CGFloat(m[14] / 255.0),
+                        w: CGFloat(m[19] / 255.0)
+                    ),
+                    forKey: "inputBiasVector"
+                )
+                if let out = filter.outputImage {
+                    ciImg = out
+                }
+            }
+        }
+
+        // 5. Vignette (smooth radial darkening)
+        if params.vignette > 0.5, let vig = CIFilter(name: "CIVignette") {
+            vig.setValue(ciImg, forKey: kCIInputImageKey)
+            vig.setValue(CGFloat(params.vignette / 100.0) * 1.9, forKey: kCIInputIntensityKey)
+            vig.setValue(CGFloat(1.6), forKey: kCIInputRadiusKey)
+            if let out = vig.outputImage {
+                ciImg = out.cropped(to: ciImg.extent)
+            }
+        }
+
+        // 6. Sharpen
+        if params.sharpen > 0.5, let sharp = CIFilter(name: "CISharpenLuminance") {
+            sharp.setValue(ciImg, forKey: kCIInputImageKey)
+            sharp.setValue(CGFloat(params.sharpen / 100.0) * 0.9, forKey: kCIInputSharpnessKey)
+            if let out = sharp.outputImage {
+                ciImg = out.cropped(to: ciImg.extent)
             }
         }
 

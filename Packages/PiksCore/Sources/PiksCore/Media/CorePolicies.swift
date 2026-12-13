@@ -275,7 +275,10 @@ public enum CropAspectPreset: String, CaseIterable, Identifiable, Sendable {
     case square = "1:1"
     case fourThree = "4:3"
     case threeFour = "3:4"
+    case threeTwo = "3:2"
+    case twoThree = "2:3"
     case sixteenNine = "16:9"
+    case nineSixteen = "9:16"
 
     public var id: String { rawValue }
     public var label: String { rawValue }
@@ -285,9 +288,28 @@ public enum CropAspectPreset: String, CaseIterable, Identifiable, Sendable {
         case .square: return 1.0
         case .fourThree: return 4.0 / 3.0
         case .threeFour: return 3.0 / 4.0
+        case .threeTwo: return 3.0 / 2.0
+        case .twoThree: return 2.0 / 3.0
         case .sixteenNine: return 16.0 / 9.0
+        case .nineSixteen: return 9.0 / 16.0
         }
     }
+}
+
+public enum PhotoFilterPreset: String, CaseIterable, Identifiable, Sendable {
+    case original = "Original"
+    case vivid = "Vivid"
+    case warm = "Warm"
+    case cool = "Cool"
+    case noir = "Noir"
+    case mono = "Mono"
+    case sepia = "Sepia"
+    case fade = "Fade"
+    case cinema = "Cinema"
+    case golden = "Golden"
+
+    public var id: String { rawValue }
+    public var label: String { rawValue }
 }
 
 public struct NormalizedCropRect: Equatable, Sendable {
@@ -329,38 +351,77 @@ public struct NormalizedCropRect: Equatable, Sendable {
 
 public struct PhotoEditParams: Equatable, Sendable {
     public var rotationDegrees: Int // 0, 90, 180, 270
+    public var straightenDegrees: Float // -45 .. +45
     public var flipHorizontal: Bool
+    public var flipVertical: Bool
+    public var exposure: Float   // -100 .. +100 (-1..+1 EV)
     public var brightness: Float // -50 .. +50
     public var contrast: Float   // 0.5 .. 1.5
     public var saturation: Float // 0 .. 2
     public var warmth: Float     // -50 .. +50
+    public var tint: Float       // -50 .. +50
+    public var fade: Float       // 0 .. 100
+    public var vignette: Float   // 0 .. 100
+    public var sharpen: Float    // 0 .. 100
+    public var filter: PhotoFilterPreset
+    public var filterIntensity: Float // 0 .. 1
     public var crop: NormalizedCropRect
 
     public init(
         rotationDegrees: Int = 0,
+        straightenDegrees: Float = 0,
         flipHorizontal: Bool = false,
+        flipVertical: Bool = false,
+        exposure: Float = 0,
         brightness: Float = 0,
         contrast: Float = 1,
         saturation: Float = 1,
         warmth: Float = 0,
+        tint: Float = 0,
+        fade: Float = 0,
+        vignette: Float = 0,
+        sharpen: Float = 0,
+        filter: PhotoFilterPreset = .original,
+        filterIntensity: Float = 1,
         crop: NormalizedCropRect = NormalizedCropRect()
     ) {
         self.rotationDegrees = rotationDegrees
+        self.straightenDegrees = straightenDegrees
         self.flipHorizontal = flipHorizontal
+        self.flipVertical = flipVertical
+        self.exposure = exposure
         self.brightness = brightness
         self.contrast = contrast
         self.saturation = saturation
         self.warmth = warmth
+        self.tint = tint
+        self.fade = fade
+        self.vignette = vignette
+        self.sharpen = sharpen
+        self.filter = filter
+        self.filterIntensity = filterIntensity
         self.crop = crop
     }
 
-    public var hasChanges: Bool {
-        (rotationDegrees % 360) != 0 ||
-            flipHorizontal ||
+    public var hasColorChanges: Bool {
+        exposure != 0 ||
             brightness != 0 ||
             contrast != 1 ||
             saturation != 1 ||
             warmth != 0 ||
+            tint != 0 ||
+            fade != 0 ||
+            (filter != .original && filterIntensity > 0.001)
+    }
+
+    public var hasChanges: Bool {
+        (rotationDegrees % 360) != 0 ||
+            abs(straightenDegrees) > 0.05 ||
+            flipHorizontal ||
+            flipVertical ||
+            hasColorChanges ||
+            vignette > 0.05 ||
+            sharpen > 0.05 ||
             !crop.isFullFrame
     }
 
@@ -390,29 +451,180 @@ public struct PhotoEditParams: Equatable, Sendable {
         return next
     }
 
+    public func toggledFlipVertical() -> PhotoEditParams {
+        var next = self
+        next.flipVertical = !flipVertical
+        next.crop = NormalizedCropRect(
+            left: crop.left,
+            top: 1 - crop.bottom,
+            right: crop.right,
+            bottom: 1 - crop.top
+        )
+        return next
+    }
+
+    public func autoEnhanced() -> PhotoEditParams {
+        var next = self
+        next.exposure = 12
+        next.brightness = 6
+        next.contrast = 1.12
+        next.saturation = 1.16
+        next.warmth = 5
+        next.sharpen = 20
+        return next
+    }
+
+    public static func straightenAutoScale(angleDegrees: Float, width: Float, height: Float) -> Float {
+        guard abs(angleDegrees) >= 0.05, width > 0, height > 0 else { return 1 }
+        let rad = Double(abs(angleDegrees)) * .pi / 180.0
+        let c = Float(abs(cos(rad)))
+        let s = Float(abs(sin(rad)))
+        let aspect = width / height
+        return max(1, max(c + s / aspect, c + s * aspect))
+    }
+
+    private static let identity4x5: [Float] = [
+        1, 0, 0, 0, 0,
+        0, 1, 0, 0, 0,
+        0, 0, 1, 0, 0,
+        0, 0, 0, 1, 0,
+    ]
+
+    public static func presetMatrixValues(_ preset: PhotoFilterPreset) -> [Float] {
+        switch preset {
+        case .original: return identity4x5
+        case .vivid:
+            return [
+                1.22, -0.06, -0.04, 0, -6,
+                -0.04, 1.20, -0.04, 0, -6,
+                -0.04, -0.06, 1.24, 0, -6,
+                0, 0, 0, 1, 0,
+            ]
+        case .warm:
+            return [
+                1.14, 0.04, 0, 0, 6,
+                0, 1.04, 0, 0, 2,
+                0, 0, 0.86, 0, -4,
+                0, 0, 0, 1, 0,
+            ]
+        case .cool:
+            return [
+                0.88, 0, 0.03, 0, -3,
+                0, 1.02, 0.04, 0, 2,
+                0.02, 0.05, 1.16, 0, 6,
+                0, 0, 0, 1, 0,
+            ]
+        case .noir:
+            return [
+                0.30, 0.88, 0.12, 0, -34,
+                0.30, 0.88, 0.12, 0, -34,
+                0.30, 0.88, 0.12, 0, -34,
+                0, 0, 0, 1, 0,
+            ]
+        case .mono:
+            return [
+                0.26, 0.72, 0.10, 0, -8,
+                0.26, 0.72, 0.10, 0, -8,
+                0.26, 0.72, 0.10, 0, -8,
+                0, 0, 0, 1, 0,
+            ]
+        case .sepia:
+            return [
+                0.393, 0.769, 0.189, 0, 0,
+                0.349, 0.686, 0.168, 0, 0,
+                0.272, 0.534, 0.131, 0, 0,
+                0, 0, 0, 1, 0,
+            ]
+        case .fade:
+            return [
+                0.90, 0.04, 0.02, 0, 22,
+                0.02, 0.90, 0.04, 0, 20,
+                0.04, 0.02, 0.88, 0, 24,
+                0, 0, 0, 1, 0,
+            ]
+        case .cinema:
+            return [
+                1.14, 0.03, -0.05, 0, -10,
+                -0.02, 1.06, 0.04, 0, -4,
+                -0.04, 0.08, 1.10, 0, 4,
+                0, 0, 0, 1, 0,
+            ]
+        case .golden:
+            return [
+                1.18, 0.08, -0.02, 0, 10,
+                0.03, 1.06, -0.02, 0, 4,
+                -0.04, -0.02, 0.82, 0, -6,
+                0, 0, 0, 1, 0,
+            ]
+        }
+    }
+
+    private static func multiply4x5(_ a: [Float], _ b: [Float]) -> [Float] {
+        var out = Array(repeating: Float(0), count: 20)
+        for row in 0..<4 {
+            let r = row * 5
+            for col in 0..<4 {
+                out[r + col] =
+                    a[r + 0] * b[0 * 5 + col] +
+                    a[r + 1] * b[1 * 5 + col] +
+                    a[r + 2] * b[2 * 5 + col] +
+                    a[r + 3] * b[3 * 5 + col]
+            }
+            out[r + 4] =
+                a[r + 0] * b[4] +
+                a[r + 1] * b[9] +
+                a[r + 2] * b[14] +
+                a[r + 3] * b[19] +
+                a[r + 4]
+        }
+        return out
+    }
+
     /// Builds a 4x5 RGBA color matrix (20 floats, bias normalized to 0..255 scale matching Android ColorMatrix).
     public func buildColorMatrixValues() -> [Float] {
         let c = min(1.5, max(0.5, contrast))
         let b = (min(50, max(-50, brightness)) / 50) * 70
         let s = min(2, max(0, saturation))
         let w = min(50, max(-50, warmth)) / 50
+        let t = min(50, max(-50, tint)) / 50
+        let expGain = Float(pow(2.0, Double(min(100, max(-100, exposure))) / 100.0))
+        let fadeNorm = min(100, max(0, fade)) / 100
 
         let invS = 1 - s
         let lr = 0.2126 * invS
         let lg = 0.7152 * invS
         let lb = 0.0722 * invS
-
-        let rGain = c * (1 + w * 0.14)
-        let gGain = c * (1 + w * 0.03)
-        let bGain = c * (1 - w * 0.14)
-        let t = (1 - c) * 128 + b
-
-        return [
-            (lr + s) * rGain, lg * rGain, lb * rGain, 0, t,
-            lr * gGain, (lg + s) * gGain, lb * gGain, 0, t,
-            lr * bGain, lg * bGain, (lb + s) * bGain, 0, t,
+        let satM: [Float] = [
+            lr + s, lg, lb, 0, 0,
+            lr, lg + s, lb, 0, 0,
+            lr, lg, lb + s, 0, 0,
             0, 0, 0, 1, 0,
         ]
+
+        let warmR = min(1.28, max(0.75, 1 + w * 0.14 + t * 0.08))
+        let tintG = min(1.20, max(0.80, 1 - t * 0.12))
+        let warmB = min(1.28, max(0.75, 1 - w * 0.14 + t * 0.08))
+        let fadeScale = 1 - fadeNorm * 0.22
+        let fadeLift = fadeNorm * 36
+        let gain = c * expGain * fadeScale
+        let offset = (128 * (1 - c) + b) * fadeScale + fadeLift
+        let toneM: [Float] = [
+            gain * warmR, 0, 0, 0, offset,
+            0, gain * tintG, 0, 0, offset,
+            0, 0, gain * warmB, 0, offset,
+            0, 0, 0, 1, 0,
+        ]
+
+        let adjusted = Self.multiply4x5(toneM, satM)
+        let intensity = min(1, max(0, filterIntensity))
+        if filter != .original && intensity > 0.001 {
+            let preset = Self.presetMatrixValues(filter)
+            let blended = (0..<20).map { i in
+                Self.identity4x5[i] + (preset[i] - Self.identity4x5[i]) * intensity
+            }
+            return Self.multiply4x5(blended, adjusted)
+        }
+        return adjusted
     }
 }
 

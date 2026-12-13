@@ -210,7 +210,7 @@ public final class PiksDatabase: @unchecked Sendable {
     }
 
     public static func defaultURL() -> URL {
-        if let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier) {
+        if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
             return groupURL.appendingPathComponent("piks_ios.sqlite")
         }
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first

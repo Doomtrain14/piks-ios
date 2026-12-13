@@ -29,7 +29,7 @@ public struct PiksAppShell: View {
     }
 
     private var hasActiveBackgroundTask: Bool {
-        vm.pendingUploadCount > 0 || vm.emptyTrashJob?.isRunning == true || vm.bulkTransferProgress != nil
+        vm.pendingUploadCount > 0 || vm.activeDownloadCount > 0 || vm.emptyTrashJob?.isRunning == true || vm.bulkTransferProgress != nil
     }
 
     private var activeTab: RootTab {
@@ -380,10 +380,33 @@ public struct PiksAppShell: View {
             .buttonStyle(.plain)
             .accessibilityLabel(vaultStatusLabel)
 
+            // Live Downloads shortcut pill whenever downloads are in progress
+            if vm.activeDownloadCount > 0 {
+                Button {
+                    PiksHaptics.tap()
+                    vm.openDownloadsSheet()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text("\(vm.activeDownloadCount)")
+                            .font(.piks(11.5, weight: .bold))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .foregroundStyle(c.success)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Active downloads")
+            }
+
             // Flat Upload button with non-wrapping live pending count
             Button {
                 PiksHaptics.tap()
-                vm.showUploadSheet = true
+                vm.openUploadsSheet()
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.circle.fill")
@@ -521,7 +544,7 @@ public struct PiksAppShell: View {
             if vm.pendingUploadCount > 0 {
                 Button {
                     showActivityPopover = false
-                    vm.showUploadSheet = true
+                    vm.openUploadsSheet()
                 } label: {
                     HStack {
                         Image(systemName: "arrow.up.circle.fill").foregroundStyle(c.accent)
@@ -530,6 +553,27 @@ public struct PiksAppShell: View {
                             .foregroundStyle(c.ink)
                         Spacer()
                         Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.muted)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+
+            if vm.activeDownloadCount > 0 {
+                Button {
+                    showActivityPopover = false
+                    vm.openDownloadsSheet()
+                } label: {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(c.success)
+                            Text("\(vm.activeDownloadCount) download\(vm.activeDownloadCount == 1 ? "" : "s") (\(vm.overallDownloadProgressPct)%)")
+                                .font(.piks(13, weight: .medium))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(c.muted)
+                        }
+                        ProgressView(value: Double(vm.overallDownloadProgressPct), total: 100)
+                            .tint(c.success)
                     }
                 }
                 .buttonStyle(.plain)

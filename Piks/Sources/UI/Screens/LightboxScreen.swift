@@ -284,16 +284,25 @@ public struct LightboxScreen: View {
     }
 
     private func downloadProgressPill(_ dl: DownloadProgressState) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().tint(.white).scaleEffect(0.8)
-            Text(dl.percent.map { "\(dl.stage) (\($0)%)" } ?? dl.stage)
-                .font(.piks(12.5, weight: .semibold))
-                .foregroundStyle(.white)
+        Button {
+            PiksHaptics.tap()
+            vm.openDownloadsSheet()
+        } label: {
+            HStack(spacing: 8) {
+                ProgressView().tint(.white).scaleEffect(0.8)
+                Text(dl.percent.map { "\(dl.stage) (\($0)%)" } ?? dl.stage)
+                    .font(.piks(12.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.78))
+            .clipShape(Capsule())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(.black.opacity(0.75))
-        .clipShape(Capsule())
+        .buttonStyle(.plain)
         .padding(.bottom, 8)
     }
 

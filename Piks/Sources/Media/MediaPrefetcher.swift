@@ -471,7 +471,7 @@ public final class MediaPrefetcher: @unchecked Sendable {
     }
 }
 
-private actor AsyncSemaphore {
+actor AsyncSemaphore {
     private var value: Int
     private var waiters: [CheckedContinuation<Void, Never>] = []
 

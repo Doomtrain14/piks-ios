@@ -27,7 +27,7 @@ final class ShareViewController: UIViewController {
     }
 
     private func openMainApp(completion: @escaping (Bool) -> Void) {
-        guard let url = URL(string: "\(PiksCoreInfo.urlScheme)://upload-queue") else {
+        guard let url = URL(string: "\(PiksCoreInfo.urlScheme)://share") else {
             completion(false)
             return
         }
@@ -196,11 +196,11 @@ private struct ShareExtensionRootView: View {
                         }
 
                         Button {
-                            enqueueIntoSharedContainer()
+                            stageIntoSharedInbox()
                         } label: {
                             HStack {
                                 Image(systemName: "arrow.up.circle.fill")
-                                Text(queued ? "Queued" : "Queue Upload to Piks")
+                                Text(queued ? "Ready in Piks" : "Send to Piks Queue")
                                     .fontWeight(.semibold)
                             }
                             .foregroundStyle(.white)
@@ -237,16 +237,12 @@ private struct ShareExtensionRootView: View {
         }
     }
 
-    private func appGroupRootDirectory() -> URL {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier)
-            ?? FileManager.default.temporaryDirectory
-    }
-
     private func sharedStagingDirectory() -> URL {
         if let existing = stagingSessionDir {
             return existing
         }
-        let dir = appGroupRootDirectory()
+        let base = PiksCoreInfo.resolveSharedContainerURL() ?? FileManager.default.temporaryDirectory
+        let dir = base
             .appendingPathComponent("SharedStaging", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -254,8 +250,11 @@ private struct ShareExtensionRootView: View {
         return dir
     }
 
-    private func sharedQueuedDirectory() -> URL {
-        let dir = appGroupRootDirectory().appendingPathComponent("SharedQueued", isDirectory: true)
+    private func sharedInboxDirectory() -> URL? {
+        guard let groupURL = PiksCoreInfo.resolveSharedContainerURL() else {
+            return nil
+        }
+        let dir = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -273,10 +272,13 @@ private struct ShareExtensionRootView: View {
         let stagingDir = sharedStagingDirectory()
         var loaded: [SharedPreviewItem] = []
 
+        let videoTypes = [UTType.movie.identifier, UTType.mpeg4Movie.identifier, UTType.quickTimeMovie.identifier, UTType.video.identifier]
+        let imageTypes = [UTType.image.identifier, UTType.heic.identifier, UTType.jpeg.identifier, UTType.png.identifier]
+
         for extItem in inputItems {
             for provider in extItem.attachments ?? [] {
-                if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
-                    if let url = await loadFileCopy(provider: provider, typeIdentifier: UTType.movie.identifier, stagingDir: stagingDir, fallbackExt: "mp4") {
+                if let matchedVideo = videoTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0) }) {
+                    if let url = await loadMediaFile(provider: provider, typeIdentifier: matchedVideo, isVideo: true, stagingDir: stagingDir, fallbackExt: "mp4") {
                         let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
                         let thumb = await generateVideoThumb(url: url)
                         let resolved = MediaMimeResolver.resolve(url: url, fallbackMediaType: "video")
@@ -289,8 +291,8 @@ private struct ShareExtensionRootView: View {
                             thumbnail: thumb
                         ))
                     }
-                } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    if let url = await loadFileCopy(provider: provider, typeIdentifier: UTType.image.identifier, stagingDir: stagingDir, fallbackExt: "jpg") {
+                } else if let matchedImage = imageTypes.first(where: { provider.hasItemConformingToTypeIdentifier($0) }) {
+                    if let url = await loadMediaFile(provider: provider, typeIdentifier: matchedImage, isVideo: false, stagingDir: stagingDir, fallbackExt: "jpg") {
                         let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
                         let thumb = Self.downsampleImage(at: url, maxPixelSize: 200)
                         let resolved = MediaMimeResolver.resolve(url: url, fallbackMediaType: "photo")
@@ -298,6 +300,19 @@ private struct ShareExtensionRootView: View {
                             fileURL: url,
                             filename: url.lastPathComponent,
                             mimeType: resolved.mimeType,
+                            mediaType: "photo",
+                            fileSize: max(1, sz),
+                            thumbnail: thumb
+                        ))
+                    }
+                } else if provider.canLoadObject(ofClass: UIImage.self) {
+                    if let url = await loadUIImageFallback(provider: provider, stagingDir: stagingDir) {
+                        let sz = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0
+                        let thumb = Self.downsampleImage(at: url, maxPixelSize: 200)
+                        loaded.append(SharedPreviewItem(
+                            fileURL: url,
+                            filename: url.lastPathComponent,
+                            mimeType: "image/jpeg",
                             mediaType: "photo",
                             fileSize: max(1, sz),
                             thumbnail: thumb
@@ -327,6 +342,25 @@ private struct ShareExtensionRootView: View {
         return UIImage(cgImage: cg)
     }
 
+    private func loadMediaFile(
+        provider: NSItemProvider,
+        typeIdentifier: String,
+        isVideo: Bool,
+        stagingDir: URL,
+        fallbackExt: String
+    ) async -> URL? {
+        if let copied = await loadFileCopy(provider: provider, typeIdentifier: typeIdentifier, stagingDir: stagingDir, fallbackExt: fallbackExt) {
+            return copied
+        }
+        if let fromData = await loadDataFallback(provider: provider, typeIdentifier: typeIdentifier, stagingDir: stagingDir, fallbackExt: fallbackExt) {
+            return fromData
+        }
+        if !isVideo && provider.canLoadObject(ofClass: UIImage.self) {
+            return await loadUIImageFallback(provider: provider, stagingDir: stagingDir)
+        }
+        return nil
+    }
+
     private func loadFileCopy(
         provider: NSItemProvider,
         typeIdentifier: String,
@@ -352,6 +386,48 @@ private struct ShareExtensionRootView: View {
         }
     }
 
+    private func loadDataFallback(
+        provider: NSItemProvider,
+        typeIdentifier: String,
+        stagingDir: URL,
+        fallbackExt: String
+    ) async -> URL? {
+        await withCheckedContinuation { cont in
+            provider.loadDataRepresentation(forTypeIdentifier: typeIdentifier) { data, _ in
+                guard let data, !data.isEmpty else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let ext = UTType(typeIdentifier)?.preferredFilenameExtension ?? fallbackExt
+                let dest = stagingDir.appendingPathComponent("shared_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6)).\(ext)")
+                do {
+                    try data.write(to: dest)
+                    cont.resume(returning: dest)
+                } catch {
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+    }
+
+    private func loadUIImageFallback(provider: NSItemProvider, stagingDir: URL) async -> URL? {
+        await withCheckedContinuation { cont in
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                guard let img = object as? UIImage, let data = img.jpegData(compressionQuality: 0.92) else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let dest = stagingDir.appendingPathComponent("shared_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6)).jpg")
+                do {
+                    try data.write(to: dest)
+                    cont.resume(returning: dest)
+                } catch {
+                    cont.resume(returning: nil)
+                }
+            }
+        }
+    }
+
     private func generateVideoThumb(url: URL) async -> UIImage? {
         let gen = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         gen.appliesPreferredTrackTransform = true
@@ -362,42 +438,44 @@ private struct ShareExtensionRootView: View {
         return nil
     }
 
-    private func enqueueIntoSharedContainer() {
+    /// Stages shared media into App Group `SharedInbox/` (along with chosen options)
+    /// so Piks opens the Queue sheet with an explicit confirmation button before uploading.
+    private func stageIntoSharedInbox() {
         guard !queued else { return }
-        let tempCfg = BackupSettings(uploadQuality: uploadQuality, storageSaverTarget: saverTarget)
-        let queuedDir = sharedQueuedDirectory()
+        guard let inboxDir = sharedInboxDirectory() else {
+            errorMessage = "App Group container unavailable. Ensure Piks and Share Extension share the same App Group entitlement."
+            return
+        }
         var movedURLs: [URL] = []
         do {
-            let db = try PiksDatabase(dbURL: PiksDatabase.defaultURL())
-            var tasks: [UploadTaskEntity] = []
             for item in items {
-                let destURL = queuedDir.appendingPathComponent(item.fileURL.lastPathComponent)
+                let destURL = inboxDir.appendingPathComponent(item.fileURL.lastPathComponent)
                 let finalURL: URL
                 if FileManager.default.fileExists(atPath: destURL.path) {
                     let ext = item.fileURL.pathExtension
                     let base = (item.fileURL.lastPathComponent as NSString).deletingPathExtension
-                    finalURL = queuedDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+                    finalURL = inboxDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
                 } else {
                     finalURL = destURL
                 }
                 try FileManager.default.moveItem(at: item.fileURL, to: finalURL)
                 movedURLs.append(finalURL)
-                tasks.append(UploadTaskEntity(
-                    uriString: finalURL.absoluteString,
-                    displayName: item.filename,
-                    mimeType: item.mimeType,
-                    mediaType: item.mediaType,
-                    fileSize: item.fileSize,
-                    encrypt: encrypt,
-                    compress: tempCfg.shouldCompress(mediaType: item.mediaType),
-                    albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId,
-                    origin: UploadOrigin.share,
-                    isLocalCacheCopy: true
-                ))
             }
-            db.insertTasks(tasks)
+
+            // Persist chosen share-sheet preferences so Piks pre-fills the confirmation card
+            let prefs: [String: Any] = [
+                "encrypt": encrypt,
+                "uploadQuality": uploadQuality.rawValue,
+                "storageSaverTarget": saverTarget.rawValue,
+                "albumId": selectedAlbumId,
+            ]
+            if let prefsData = try? JSONSerialization.data(withJSONObject: prefs) {
+                let prefsURL = inboxDir.appendingPathComponent("piks_share_prefs.json")
+                try? prefsData.write(to: prefsURL, options: .atomic)
+            }
+
             queued = true
-            statusNotice = "Queued for Piks upload!"
+            statusNotice = "Staged! Opening Piks to confirm upload…"
             if let staging = stagingSessionDir {
                 try? FileManager.default.removeItem(at: staging)
                 stagingSessionDir = nil
@@ -408,15 +486,15 @@ private struct ShareExtensionRootView: View {
                         onDismiss()
                     }
                 } else {
-                    statusNotice = "Queued! Open Piks to track upload progress."
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.1) {
+                    statusNotice = "Staged in queue! Open Piks and tap Confirm & Upload."
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                         onDismiss()
                     }
                 }
             }
         } catch {
             for moved in movedURLs { try? FileManager.default.removeItem(at: moved) }
-            errorMessage = "Could not queue upload: \(error.localizedDescription)"
+            errorMessage = "Could not stage files for Piks: \(error.localizedDescription)"
         }
     }
 }

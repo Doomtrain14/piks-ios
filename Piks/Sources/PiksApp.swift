@@ -8,6 +8,7 @@ struct PiksApp: App {
     @State private var viewModel: PiksViewModel
 
     init() {
+        PiksNotificationManager.shared.registerDelegate()
         let c = AppContainer()
         c.backupCoordinator.registerBackgroundTasks()
         let vm = PiksViewModel(container: c)

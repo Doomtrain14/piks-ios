@@ -213,59 +213,103 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
         return nil
     }
 
+    public static let maxConcurrentUploads = 4
+
     private func drainQueue(force: Bool) async {
-        var uploadedAny = false
+        PiksNotificationManager.shared.requestAuthorizationIfNeeded()
 
-        while !Task.isCancelled {
-            let cfg = settings.backupSettings
-            let tasks = db.getRunnableTasks()
-            guard !tasks.isEmpty else { break }
+        let cfg = settings.backupSettings
+        let (online, wifi) = lock.withLock { (isOnline, isWifi) }
+        if !force && !online { return }
 
-            let (online, wifi) = lock.withLock { (isOnline, isWifi) }
-            if !force && !online { break }
+        var autoBackupAllowed = force || !cfg.wifiOnly || wifi
+        if autoBackupAllowed && !force && (cfg.chargingOnly || cfg.batteryNotLow) {
+            let (charging, lowBattery) = await MainActor.run {
+                UIDevice.current.isBatteryMonitoringEnabled = true
+                let isCharging = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
+                let lvl = UIDevice.current.batteryLevel
+                let isLow = lvl >= 0 && lvl < 0.15
+                return (isCharging, isLow)
+            }
+            if cfg.chargingOnly && !charging { autoBackupAllowed = false }
+            if cfg.batteryNotLow && lowBattery { autoBackupAllowed = false }
+        }
 
-            var autoBackupAllowed = force || !cfg.wifiOnly || wifi
-            if autoBackupAllowed && !force && (cfg.chargingOnly || cfg.batteryNotLow) {
-                let (charging, lowBattery) = await MainActor.run {
-                    UIDevice.current.isBatteryMonitoringEnabled = true
-                    let isCharging = UIDevice.current.batteryState == .charging || UIDevice.current.batteryState == .full
-                    let lvl = UIDevice.current.batteryLevel
-                    let isLow = lvl >= 0 && lvl < 0.15
-                    return (isCharging, isLow)
+        let initialEligible = db.getRunnableTasks().filter { task in
+            let isManual = (task.origin == UploadOrigin.manual || task.origin == UploadOrigin.share)
+            return force || isManual || autoBackupAllowed
+        }
+        guard !initialEligible.isEmpty else { return }
+
+        let stateLock = NSLock()
+        var inFlightIds = Set<Int64>()
+        var uploadedCount = 0
+        var duplicateCount = 0
+        var failedCount = 0
+        var lastUploadedName: String? = nil
+
+        let workerCount = min(Self.maxConcurrentUploads, max(1, initialEligible.count))
+        let allowAuto = autoBackupAllowed
+
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<workerCount {
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    while !Task.isCancelled {
+                        let claimed: UploadTaskEntity? = stateLock.withLock {
+                            let runnable = self.db.getRunnableTasks().filter { task in
+                                let isManual = (task.origin == UploadOrigin.manual || task.origin == UploadOrigin.share)
+                                return (force || isManual || allowAuto) && !inFlightIds.contains(task.id)
+                            }
+                            guard let next = runnable.first else { return nil }
+                            inFlightIds.insert(next.id)
+                            return next
+                        }
+                        guard let nextTask = claimed else { break }
+
+                        let outcome = await self.pipeline.execute(task: nextTask)
+                        let shouldRefresh: Bool = stateLock.withLock {
+                            inFlightIds.remove(nextTask.id)
+                            switch outcome {
+                            case .uploaded:
+                                uploadedCount += 1
+                                lastUploadedName = nextTask.displayName
+                                return (uploadedCount % Self.maxConcurrentUploads == 0)
+                            case .duplicate:
+                                duplicateCount += 1
+                                return false
+                            case .vaultLocked:
+                                return false
+                            case .retryableError, .permanentError:
+                                failedCount += 1
+                                return false
+                            }
+                        }
+
+                        if shouldRefresh {
+                            self.onUploadedMedia()
+                        }
+                        if case .retryableError = outcome {
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                        }
+                    }
                 }
-                if cfg.chargingOnly && !charging { autoBackupAllowed = false }
-                if cfg.batteryNotLow && lowBattery { autoBackupAllowed = false }
-            }
-
-            // Pick the first runnable task whose origin is eligible under current network/power rules
-            // so manual/share uploads behind Wi-Fi-blocked auto-backup items never stall.
-            guard let nextTask = tasks.first(where: { task in
-                let isManual = (task.origin == UploadOrigin.manual || task.origin == UploadOrigin.share)
-                return force || isManual || autoBackupAllowed
-            }) else {
-                break
-            }
-
-            let outcome = await pipeline.execute(task: nextTask)
-            switch outcome {
-            case .uploaded:
-                uploadedAny = true
-            case .duplicate:
-                break
-            case .vaultLocked:
-                // Pause remaining encrypted tasks gracefully
-                continue
-            case .retryableError:
-                // Avoid tight retry loop
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                break
-            case .permanentError:
-                break
             }
         }
 
-        if uploadedAny {
+        let (finalUploaded, finalDup, finalFailed, finalSingleName) = stateLock.withLock {
+            (uploadedCount, duplicateCount, failedCount, lastUploadedName)
+        }
+        if finalUploaded > 0 {
             onUploadedMedia()
+        }
+        if finalUploaded > 0 || finalFailed > 0 {
+            PiksNotificationManager.shared.notifyUploadComplete(
+                uploaded: finalUploaded,
+                skippedDuplicates: finalDup,
+                failed: finalFailed,
+                singleFilename: finalUploaded == 1 ? finalSingleName : nil
+            )
         }
     }
 

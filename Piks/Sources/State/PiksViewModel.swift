@@ -17,6 +17,67 @@ public enum NavSection: String, CaseIterable, Sendable {
     case admin
 }
 
+public enum TransfersTab: String, CaseIterable, Sendable {
+    case uploads = "Uploads"
+    case downloads = "Downloads"
+}
+
+public enum DownloadTaskStatus: String, Sendable, Equatable {
+    case queued
+    case downloading
+    case decrypting
+    case saving
+    case completed
+    case failed
+    case cancelled
+
+    public var isActive: Bool {
+        self == .queued || self == .downloading || self == .decrypting || self == .saving
+    }
+
+    public var isFinished: Bool {
+        self == .completed || self == .failed || self == .cancelled
+    }
+}
+
+public struct DownloadTaskItem: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let item: MediaItem
+    public let displayName: String
+    public let fileSize: Int64
+    public var status: DownloadTaskStatus
+    public var stage: String
+    public var progress: Int
+    public var errorMessage: String?
+
+    public init(
+        id: String = UUID().uuidString,
+        item: MediaItem,
+        displayName: String,
+        fileSize: Int64,
+        status: DownloadTaskStatus = .queued,
+        stage: String = "Queued",
+        progress: Int = 0,
+        errorMessage: String? = nil
+    ) {
+        self.id = id
+        self.item = item
+        self.displayName = displayName
+        self.fileSize = fileSize
+        self.status = status
+        self.stage = stage
+        self.progress = progress
+        self.errorMessage = errorMessage
+    }
+}
+
+public struct StagedShareOptions: Equatable, Sendable {
+    public let encrypt: Bool
+    public let uploadQuality: UploadQuality
+    public let storageSaverTarget: StorageSaverTarget
+    public let albumId: String
+}
+
 public struct DownloadProgressState: Equatable, Sendable {
     public let mediaId: String
     public let stage: String
@@ -137,12 +198,42 @@ public final class PiksViewModel {
     public var lightboxIndex: Int? = nil
     public var customLightboxItems: [MediaItem]? = nil
     public var activeDownload: DownloadProgressState? = nil
+    public var downloadQueue: [DownloadTaskItem] = []
+    public var activeTransfersTab: TransfersTab = .uploads
     public var emptyTrashJob: EmptyTrashJobStatus? = nil
     public var bulkTransferProgress: BulkTransferProgress? = nil
     public var activeToast: ToastBannerState? = nil
     public var isOnline = true
     public var serverUnreachable = false
     public var pendingSharedFileURLs: [URL] = []
+    public var pendingSharedOptions: StagedShareOptions? = nil
+
+    @ObservationIgnored private var downloadTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private let downloadSemaphore = AsyncSemaphore(value: 3)
+    @ObservationIgnored private var downloadWaveSaved = 0
+    @ObservationIgnored private var downloadWaveFailed = 0
+    @ObservationIgnored private var downloadWaveLastSavedName: String? = nil
+
+    public var activeDownloadCount: Int {
+        downloadQueue.filter(\.status.isActive).count
+    }
+
+    public var overallDownloadProgressPct: Int {
+        let active = downloadQueue.filter(\.status.isActive)
+        guard !active.isEmpty else { return 0 }
+        let sum = active.reduce(0) { $0 + $1.progress }
+        return min(100, max(0, sum / active.count))
+    }
+
+    public func openDownloadsSheet() {
+        activeTransfersTab = .downloads
+        showUploadSheet = true
+    }
+
+    public func openUploadsSheet() {
+        activeTransfersTab = .uploads
+        showUploadSheet = true
+    }
 
     // Convenience bridges backed by activeSheet
     public var showUploadSheet: Bool {
@@ -451,6 +542,10 @@ public final class PiksViewModel {
             if user != nil && container.database.getPendingCount() > 0 {
                 container.backupCoordinator.triggerQueueProcessing(force: true)
             }
+            activeTransfersTab = .uploads
+            showUploadSheet = true
+        case "downloads":
+            activeTransfersTab = .downloads
             showUploadSheet = true
         case "vault-unlock":
             showVaultUnlock = true
@@ -460,25 +555,94 @@ public final class PiksViewModel {
     }
 
     public func checkIncomingSharedInbox() {
-        guard let groupURL = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: PiksCoreInfo.appGroupIdentifier) else {
+        guard let groupURL = PiksCoreInfo.resolveSharedContainerURL() else {
             pendingSharedFileURLs = []
+            pendingSharedOptions = nil
             return
         }
         let inbox = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
         guard let files = try? FileManager.default.contentsOfDirectory(at: inbox, includingPropertiesForKeys: nil), !files.isEmpty else {
             pendingSharedFileURLs = []
+            pendingSharedOptions = nil
             return
         }
-        // Exclude any file already tracked in upload_queue so Share Extension tasks are never double-enqueued or deleted.
+
+        // Parse optional pre-selected share sheet preferences
+        let prefsURL = inbox.appendingPathComponent("piks_share_prefs.json")
+        if let data = try? Data(contentsOf: prefsURL),
+           let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            pendingSharedOptions = StagedShareOptions(
+                encrypt: (dict["encrypt"] as? Bool) ?? false,
+                uploadQuality: UploadQuality(rawValue: (dict["uploadQuality"] as? String) ?? "") ?? settings.backupSettings.uploadQuality,
+                storageSaverTarget: StorageSaverTarget(rawValue: (dict["storageSaverTarget"] as? String) ?? "") ?? settings.backupSettings.storageSaverTarget,
+                albumId: (dict["albumId"] as? String) ?? ""
+            )
+        } else {
+            pendingSharedOptions = nil
+        }
+
+        // Exclude dotfiles, prefs manifest, and any file already tracked in upload_queue
         let trackedPaths = container.database.getTrackedLocalFilePaths()
         pendingSharedFileURLs = files.filter { url in
-            guard !url.lastPathComponent.hasPrefix(".") else { return false }
+            let name = url.lastPathComponent
+            guard !name.hasPrefix("."), name != "piks_share_prefs.json" else { return false }
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return false }
             let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
             return !trackedPaths.contains(canonical)
-        }
+        }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+
         if !pendingSharedFileURLs.isEmpty && user != nil && !showInitialSetupWizard {
+            activeTransfersTab = .uploads
             showUploadSheet = true
         }
+    }
+
+    public func confirmSharedInboxUpload(
+        encrypt: Bool,
+        uploadQuality: UploadQuality,
+        storageSaverTarget: StorageSaverTarget,
+        albumId: String?
+    ) {
+        let files = pendingSharedFileURLs
+        guard !files.isEmpty else { return }
+
+        // Move confirmed files out of SharedInbox into SharedQueued so they are never re-staged
+        var queuedURLs: [URL] = []
+        if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
+            let queuedDir = groupURL.appendingPathComponent("SharedQueued", isDirectory: true)
+            try? FileManager.default.createDirectory(at: queuedDir, withIntermediateDirectories: true)
+            for src in files {
+                var dest = queuedDir.appendingPathComponent(src.lastPathComponent)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    let ext = src.pathExtension
+                    let base = (src.lastPathComponent as NSString).deletingPathExtension
+                    dest = queuedDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+                }
+                if (try? FileManager.default.moveItem(at: src, to: dest)) != nil {
+                    queuedURLs.append(dest)
+                } else {
+                    queuedURLs.append(src)
+                }
+            }
+            let prefsURL = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
+                .appendingPathComponent("piks_share_prefs.json")
+            try? FileManager.default.removeItem(at: prefsURL)
+        } else {
+            queuedURLs = files
+        }
+
+        pendingSharedFileURLs = []
+        pendingSharedOptions = nil
+        PiksNotificationManager.shared.requestAuthorizationIfNeeded()
+        enqueueLocalFiles(
+            urls: queuedURLs,
+            encrypt: encrypt,
+            uploadQuality: uploadQuality,
+            storageSaverTarget: storageSaverTarget,
+            albumId: albumId,
+            origin: UploadOrigin.share
+        )
     }
 
     public func discardIncomingSharedFiles() {
@@ -489,7 +653,13 @@ public final class PiksViewModel {
                 try? FileManager.default.removeItem(at: url)
             }
         }
+        if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
+            let prefsURL = groupURL.appendingPathComponent("SharedInbox", isDirectory: true)
+                .appendingPathComponent("piks_share_prefs.json")
+            try? FileManager.default.removeItem(at: prefsURL)
+        }
         pendingSharedFileURLs = []
+        pendingSharedOptions = nil
     }
 
     // MARK: - Auth & Server Connection
@@ -1286,21 +1456,195 @@ public final class PiksViewModel {
         }
     }
 
-    // MARK: - Downloads & Multi-Share
+    // MARK: - Concurrent Downloads Queue & Multi-Share
 
     public func downloadSingle(_ item: MediaItem) async {
-        activeDownload = DownloadProgressState(mediaId: item.id, stage: "Downloading", percent: 0)
-        defer { activeDownload = nil }
-        do {
-            try await container.downloader.saveToPhotoLibrary(item: item) { [weak self] stage, pct in
-                Task { @MainActor [weak self] in
-                    self?.activeDownload = DownloadProgressState(mediaId: item.id, stage: stage, percent: pct)
+        enqueueDownloads([item])
+    }
+
+    public func enqueueDownloads(_ targetItems: [MediaItem]) {
+        guard !targetItems.isEmpty else { return }
+        let unlocked = vault.isUnlocked()
+        let downloadable = targetItems.filter { !$0.isEncrypted || unlocked || vault.unwrapItemFileKey($0) != nil }
+        let skippedLocked = targetItems.count - downloadable.count
+        guard !downloadable.isEmpty else {
+            showToast("Unlock your Vault to download encrypted items")
+            showVaultUnlock = true
+            return
+        }
+
+        PiksNotificationManager.shared.requestAuthorizationIfNeeded()
+
+        if activeDownloadCount == 0 {
+            downloadWaveSaved = 0
+            downloadWaveFailed = 0
+            downloadWaveLastSavedName = nil
+        }
+
+        var created: [DownloadTaskItem] = []
+        for item in downloadable {
+            let displayName = item.isEncrypted
+                ? (vault.getCachedMetadata(mediaId: item.id)?.filename ?? "Encrypted \(item.isVideo ? "video" : "photo")")
+                : (item.filename ?? "piks_\(item.id.prefix(8))")
+            let entry = DownloadTaskItem(
+                item: item,
+                displayName: displayName,
+                fileSize: item.sizeBytes
+            )
+            created.append(entry)
+        }
+        // Insert newest active downloads at the top so live progress is immediately visible
+        downloadQueue.insert(contentsOf: created, at: 0)
+
+        if created.count == 1 {
+            showToast("Downloading \(created[0].displayName)…")
+        } else {
+            let extra = skippedLocked > 0 ? " (\(skippedLocked) locked skipped)" : ""
+            showToast("Queued \(created.count) downloads\(extra)")
+        }
+
+        for entry in created {
+            launchDownloadWorker(taskId: entry.id, item: entry.item, displayName: entry.displayName)
+        }
+    }
+
+    private func launchDownloadWorker(taskId: String, item: MediaItem, displayName: String) {
+        downloadTasks[taskId]?.cancel()
+        downloadTasks[taskId] = Task { [weak self] in
+            guard let self else { return }
+            await self.downloadSemaphore.wait()
+            defer {
+                Task { await self.downloadSemaphore.signal() }
+            }
+            guard !Task.isCancelled else { return }
+
+            await MainActor.run {
+                self.updateDownloadTask(id: taskId, status: .downloading, stage: "Starting…", progress: 0)
+            }
+
+            do {
+                try await self.container.downloader.saveToPhotoLibrary(item: item) { [weak self] stage, pct in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        let lower = stage.lowercased()
+                        let nextStatus: DownloadTaskStatus = {
+                            if lower.contains("saving") { return .saving }
+                            if lower.contains("decrypt") { return .decrypting }
+                            return .downloading
+                        }()
+                        let clampedPct = pct.map { min(99, max(0, $0)) }
+                        self.updateDownloadTask(id: taskId, status: nextStatus, stage: stage, progress: clampedPct)
+                        self.activeDownload = DownloadProgressState(mediaId: item.id, stage: stage, percent: pct)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.updateDownloadTask(id: taskId, status: .completed, stage: "Saved to Photos", progress: 100)
+                    self.downloadWaveSaved += 1
+                    self.downloadWaveLastSavedName = displayName
+                    self.finishDownloadWorkerCleanup(taskId: taskId, mediaId: item.id)
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    self.updateDownloadTask(id: taskId, status: .cancelled, stage: "Cancelled", progress: nil)
+                    self.finishDownloadWorkerCleanup(taskId: taskId, mediaId: item.id)
+                }
+            } catch {
+                await MainActor.run {
+                    self.updateDownloadTask(
+                        id: taskId,
+                        status: .failed,
+                        stage: "Failed",
+                        progress: nil,
+                        errorMessage: error.localizedDescription
+                    )
+                    self.downloadWaveFailed += 1
+                    self.finishDownloadWorkerCleanup(taskId: taskId, mediaId: item.id)
                 }
             }
-            showToast("Saved to Photos")
-        } catch {
-            showToast("Save failed: \(error.localizedDescription)")
         }
+    }
+
+    private func updateDownloadTask(
+        id: String,
+        status: DownloadTaskStatus,
+        stage: String,
+        progress: Int?,
+        errorMessage: String? = nil
+    ) {
+        guard let idx = downloadQueue.firstIndex(where: { $0.id == id }) else { return }
+        if downloadQueue[idx].status == .cancelled && status != .queued { return }
+        let nextProg = progress ?? downloadQueue[idx].progress
+        if downloadQueue[idx].status == status &&
+            downloadQueue[idx].stage == stage &&
+            abs(downloadQueue[idx].progress - nextProg) < 2 &&
+            nextProg < 100 &&
+            errorMessage == nil {
+            return
+        }
+        downloadQueue[idx].status = status
+        downloadQueue[idx].stage = stage
+        downloadQueue[idx].progress = nextProg
+        downloadQueue[idx].errorMessage = errorMessage
+    }
+
+    private func finishDownloadWorkerCleanup(taskId: String, mediaId: String) {
+        downloadTasks.removeValue(forKey: taskId)
+        if activeDownload?.mediaId == mediaId {
+            activeDownload = nil
+        }
+        if activeDownloadCount == 0 {
+            let saved = downloadWaveSaved
+            let failed = downloadWaveFailed
+            let singleName = (saved == 1 && failed == 0) ? downloadWaveLastSavedName : nil
+            downloadWaveSaved = 0
+            downloadWaveFailed = 0
+            downloadWaveLastSavedName = nil
+
+            if saved > 0 || failed > 0 {
+                PiksNotificationManager.shared.notifyDownloadComplete(
+                    saved: saved,
+                    failed: failed,
+                    singleFilename: singleName
+                )
+                if saved > 0 && failed > 0 {
+                    showToast("Saved \(saved) to Photos (\(failed) failed)")
+                } else if saved == 1, let singleName {
+                    showToast("Saved \(singleName) to Photos")
+                } else if saved > 0 {
+                    showToast("Saved \(saved) items to Photos")
+                } else {
+                    showToast("\(failed) download\(failed == 1 ? "" : "s") failed")
+                }
+            }
+        }
+    }
+
+    public func cancelDownload(id: String) {
+        downloadTasks[id]?.cancel()
+        downloadTasks.removeValue(forKey: id)
+        updateDownloadTask(id: id, status: .cancelled, stage: "Cancelled", progress: nil)
+    }
+
+    public func retryDownload(id: String) {
+        guard let idx = downloadQueue.firstIndex(where: { $0.id == id }) else { return }
+        let entry = downloadQueue[idx]
+        downloadQueue[idx].status = .queued
+        downloadQueue[idx].stage = "Queued"
+        downloadQueue[idx].progress = 0
+        downloadQueue[idx].errorMessage = nil
+        launchDownloadWorker(taskId: entry.id, item: entry.item, displayName: entry.displayName)
+    }
+
+    public func retryFailedDownloads() {
+        let failedIds = downloadQueue.filter { $0.status == .failed || $0.status == .cancelled }.map(\.id)
+        for id in failedIds {
+            retryDownload(id: id)
+        }
+    }
+
+    public func clearCompletedDownloads() {
+        downloadQueue.removeAll { $0.status.isFinished }
     }
 
     public func shareItems(_ targetItems: [MediaItem]) async {
@@ -1338,24 +1682,7 @@ public final class PiksViewModel {
         let targets = items.filter { selectedIds.contains($0.id) }
         guard !targets.isEmpty else { return }
         selectedIds = []
-        var savedCount = 0
-        for (idx, item) in targets.enumerated() {
-            bulkTransferProgress = BulkTransferProgress(
-                label: "Saving to Photos",
-                processed: idx,
-                total: targets.count,
-                currentFileName: item.filename ?? "Media \(idx + 1)",
-                isShare: false
-            )
-            do {
-                try await container.downloader.saveToPhotoLibrary(item: item)
-                savedCount += 1
-            } catch {
-                // Continue with remaining items
-            }
-        }
-        bulkTransferProgress = nil
-        showToast("Saved \(savedCount) of \(targets.count) to Photos")
+        enqueueDownloads(targets)
     }
 
     // MARK: - Albums & E2EE Sharing

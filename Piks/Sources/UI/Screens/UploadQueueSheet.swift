@@ -32,113 +32,23 @@ public struct UploadQueueSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Incoming Share-to-Piks Confirmation Banner
-                    if !vm.pendingSharedFileURLs.isEmpty {
-                        incomingShareConfirmationCard
+                    // Segmented Transfers Switcher (Uploads | Downloads)
+                    Picker("Transfers", selection: $vm.activeTransfersTab) {
+                        Text("Uploads (\(vm.uploadQueue.count))").tag(TransfersTab.uploads)
+                        Text("Downloads (\(vm.downloadQueue.count))").tag(TransfersTab.downloads)
                     }
+                    .pickerStyle(.segmented)
 
-                    // Manual Upload Picker Card
-                    PiksCard {
-                        Text("Upload Photos & Videos")
-                            .font(.piks(15, weight: .bold))
-                            .foregroundStyle(c.ink)
-
-                        uploadOptionsForm
-
-                        if needsVaultActionForEncrypt {
-                            Button {
-                                PiksHaptics.tap()
-                                showVaultPromptAlert = true
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: vm.vault.status == .notSetup ? "key.fill" : "lock.open.fill")
-                                        .font(.system(size: 14, weight: .semibold))
-                                    Text(vm.vault.status == .notSetup ? "Set Up Vault to Upload Encrypted" : "Unlock Vault to Upload Encrypted")
-                                        .font(.piks(14, weight: .semibold))
-                                }
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 42)
-                                .background(c.warning)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            PhotosPicker(
-                                selection: $pickerItems,
-                                maxSelectionCount: 50,
-                                matching: .any(of: [.images, .videos]),
-                                photoLibrary: .shared()
-                            ) {
-                                HStack(spacing: 6) {
-                                    if importingPicker {
-                                        ProgressView().tint(.white).scaleEffect(0.8)
-                                    } else {
-                                        Image(systemName: "photo.badge.plus").font(.system(size: 14, weight: .semibold))
-                                    }
-                                    Text(importingPicker ? "Preparing selected media..." : "Choose from Photo Library")
-                                        .font(.piks(14, weight: .semibold))
-                                }
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity)
-                                .frame(height: 42)
-                                .background(c.accent)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            }
-                            .onChange(of: pickerItems) { _, items in
-                                guard !items.isEmpty else { return }
-                                Task { await importPickedItems(items) }
-                            }
-                        }
-                    }
-
-                    // Diagnostic Banner
-                    if let banner = vm.backupDiagnosticBanner {
-                        diagnosticBannerView(banner)
-                    }
-
-                    // Queue Controls & List
-                    HStack {
-                        Text("Queue (\(vm.uploadQueue.count))")
-                            .font(.piks(15, weight: .bold))
-                            .foregroundStyle(c.ink)
-                        Spacer()
-                        if vm.uploadQueue.contains(where: { $0.status == UploadTaskStatus.failed || $0.status == UploadTaskStatus.pausedVaultLocked }) {
-                            Button("Retry Failed") {
-                                _ = vm.container.database.requeueFailedAndPaused()
-                                vm.container.backupCoordinator.triggerQueueProcessing(force: true)
-                            }
-                            .font(.piks(12.5, weight: .semibold))
-                            .foregroundStyle(c.accent)
-                        }
-                        if vm.uploadQueue.contains(where: { UploadTaskStatus.isFinished($0.status) }) {
-                            Button("Clear Done") {
-                                vm.container.database.clearCompletedTasks()
-                            }
-                            .font(.piks(12.5, weight: .semibold))
-                            .foregroundStyle(c.muted)
-                        }
-                    }
-                    .padding(.top, 4)
-
-                    if vm.uploadQueue.isEmpty {
-                        Text("No uploads in queue.")
-                            .font(.piks(13))
-                            .foregroundStyle(c.muted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 28)
+                    if vm.activeTransfersTab == .downloads {
+                        downloadsTabContent
                     } else {
-                        LazyVStack(spacing: 8) {
-                            ForEach(vm.uploadQueue) { task in
-                                uploadTaskRow(task)
-                            }
-                        }
+                        uploadsTabContent
                     }
                 }
                 .padding(14)
             }
             .background(c.canvas)
-            .navigationTitle("Uploads")
+            .navigationTitle("Transfers")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -146,10 +56,17 @@ public struct UploadQueueSheet: View {
                 }
             }
             .onAppear {
-                encryptUploads = (vm.user?.encryptByDefault == true)
-                uploadQuality = vm.settings.backupSettings.uploadQuality
-                saverTarget = vm.settings.backupSettings.storageSaverTarget
-                selectedAlbumId = vm.selectedAlbumId ?? ""
+                if let opts = vm.pendingSharedOptions, !vm.pendingSharedFileURLs.isEmpty {
+                    encryptUploads = opts.encrypt
+                    uploadQuality = opts.uploadQuality
+                    saverTarget = opts.storageSaverTarget
+                    selectedAlbumId = opts.albumId
+                } else {
+                    encryptUploads = (vm.user?.encryptByDefault == true)
+                    uploadQuality = vm.settings.backupSettings.uploadQuality
+                    saverTarget = vm.settings.backupSettings.storageSaverTarget
+                    selectedAlbumId = vm.selectedAlbumId ?? ""
+                }
             }
             .alert(
                 vm.vault.status == .notSetup ? "Set Up Encryption Vault?" : "Unlock Encryption Vault?",
@@ -175,6 +92,246 @@ public struct UploadQueueSheet: View {
                 )
             }
         }
+    }
+
+    @ViewBuilder
+    private var uploadsTabContent: some View {
+        // Incoming Share-to-Piks Confirmation Banner
+        if !vm.pendingSharedFileURLs.isEmpty {
+            incomingShareConfirmationCard
+        }
+
+        // Manual Upload Picker Card
+        PiksCard {
+            Text(vm.pendingSharedFileURLs.isEmpty ? "Upload Photos & Videos" : "Upload Options")
+                .font(.piks(15, weight: .bold))
+                .foregroundStyle(c.ink)
+
+            uploadOptionsForm
+
+            if vm.pendingSharedFileURLs.isEmpty {
+                if needsVaultActionForEncrypt {
+                    Button {
+                        PiksHaptics.tap()
+                        showVaultPromptAlert = true
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: vm.vault.status == .notSetup ? "key.fill" : "lock.open.fill")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text(vm.vault.status == .notSetup ? "Set Up Vault to Upload Encrypted" : "Unlock Vault to Upload Encrypted")
+                                .font(.piks(14, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(c.warning)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    PhotosPicker(
+                        selection: $pickerItems,
+                        maxSelectionCount: 50,
+                        matching: .any(of: [.images, .videos]),
+                        photoLibrary: .shared()
+                    ) {
+                        HStack(spacing: 6) {
+                            if importingPicker {
+                                ProgressView().tint(.white).scaleEffect(0.8)
+                            } else {
+                                Image(systemName: "photo.badge.plus").font(.system(size: 14, weight: .semibold))
+                            }
+                            Text(importingPicker ? "Preparing selected media..." : "Choose from Photo Library")
+                                .font(.piks(14, weight: .semibold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 42)
+                        .background(c.accent)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                    .onChange(of: pickerItems) { _, items in
+                        guard !items.isEmpty else { return }
+                        Task { await importPickedItems(items) }
+                    }
+                }
+            }
+        }
+
+        // Diagnostic Banner
+        if let banner = vm.backupDiagnosticBanner {
+            diagnosticBannerView(banner)
+        }
+
+        // Queue Controls & List
+        HStack {
+            Text("Upload Queue (\(vm.uploadQueue.count))")
+                .font(.piks(15, weight: .bold))
+                .foregroundStyle(c.ink)
+            Spacer()
+            if vm.uploadQueue.contains(where: { $0.status == UploadTaskStatus.failed || $0.status == UploadTaskStatus.pausedVaultLocked }) {
+                Button("Retry Failed") {
+                    _ = vm.container.database.requeueFailedAndPaused()
+                    vm.container.backupCoordinator.triggerQueueProcessing(force: true)
+                }
+                .font(.piks(12.5, weight: .semibold))
+                .foregroundStyle(c.accent)
+            }
+            if vm.uploadQueue.contains(where: { UploadTaskStatus.isFinished($0.status) }) {
+                Button("Clear Done") {
+                    vm.container.database.clearCompletedTasks()
+                }
+                .font(.piks(12.5, weight: .semibold))
+                .foregroundStyle(c.muted)
+            }
+        }
+        .padding(.top, 4)
+
+        if vm.uploadQueue.isEmpty {
+            Text("No uploads in queue.")
+                .font(.piks(13))
+                .foregroundStyle(c.muted)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 28)
+        } else {
+            LazyVStack(spacing: 8) {
+                ForEach(vm.uploadQueue) { task in
+                    uploadTaskRow(task)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var downloadsTabContent: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Download Queue (\(vm.downloadQueue.count))")
+                    .font(.piks(15, weight: .bold))
+                    .foregroundStyle(c.ink)
+                if vm.activeDownloadCount > 0 {
+                    Text("\(vm.activeDownloadCount) active · up to 3 concurrent downloads")
+                        .font(.piks(11.5))
+                        .foregroundStyle(c.muted)
+                }
+            }
+            Spacer()
+            if vm.downloadQueue.contains(where: { $0.status == .failed || $0.status == .cancelled }) {
+                Button("Retry Failed") {
+                    PiksHaptics.tap()
+                    vm.retryFailedDownloads()
+                }
+                .font(.piks(12.5, weight: .semibold))
+                .foregroundStyle(c.accent)
+            }
+            if vm.downloadQueue.contains(where: \.status.isFinished) {
+                Button("Clear Done") {
+                    PiksHaptics.tap()
+                    vm.clearCompletedDownloads()
+                }
+                .font(.piks(12.5, weight: .semibold))
+                .foregroundStyle(c.muted)
+            }
+        }
+
+        if vm.downloadQueue.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "arrow.down.circle")
+                    .font(.system(size: 32))
+                    .foregroundStyle(c.subtle)
+                Text("No active or recent downloads.")
+                    .font(.piks(13.5, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                Text("Save any photo or video from Lightbox or multi-select to track real-time progress here.")
+                    .font(.piks(12))
+                    .foregroundStyle(c.muted)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 40)
+        } else {
+            LazyVStack(spacing: 8) {
+                ForEach(vm.downloadQueue) { task in
+                    downloadTaskRow(task)
+                }
+            }
+        }
+    }
+
+    private func downloadTaskRow(_ task: DownloadTaskItem) -> some View {
+        let statusTint: Color = {
+            switch task.status {
+            case .completed: return c.success
+            case .failed: return c.danger
+            case .cancelled: return c.subtle
+            default: return c.accent
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                PiksMediaThumbView(
+                    item: task.item,
+                    prefetcher: vm.container.prefetcher,
+                    vaultUnlocked: vm.vault.isUnlocked(),
+                    shareKeyVersion: vm.vault.shareKeyVersion,
+                    maxPixelSize: 120
+                )
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(task.displayName)
+                        .font(.piks(13, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                    let pctText = task.status.isActive ? " \(task.progress)%" : ""
+                    Text("\(task.stage)\(pctText)\(task.fileSize > 0 ? " · \(FormatUtils.formatBytes(task.fileSize))" : "")\(task.item.isEncrypted ? " · E2EE" : "")")
+                        .font(.piks(11.5))
+                        .foregroundStyle(statusTint)
+                        .lineLimit(1)
+                }
+                Spacer()
+                if task.status == .completed {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(c.success)
+                } else if task.status == .failed || task.status == .cancelled {
+                    Button {
+                        PiksHaptics.tap()
+                        vm.retryDownload(id: task.id)
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(c.accent)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        PiksHaptics.tap()
+                        vm.cancelDownload(id: task.id)
+                    } label: {
+                        Image(systemName: "xmark.circle")
+                            .foregroundStyle(c.muted)
+                            .frame(width: 28, height: 28)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if task.status.isActive {
+                ProgressView(value: Double(task.progress), total: 100)
+                    .tint(c.accent)
+            }
+            if let err = task.errorMessage, !err.isEmpty, task.status == .failed {
+                Text(err)
+                    .font(.piks(11))
+                    .foregroundStyle(c.danger)
+            }
+        }
+        .padding(12)
+        .background(c.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
     }
 
     private var uploadOptionsForm: some View {
@@ -259,18 +416,18 @@ public struct UploadQueueSheet: View {
             }
 
             PiksPrimaryButton(
-                title: "Upload \(vm.pendingSharedFileURLs.count) Shared Item\(vm.pendingSharedFileURLs.count == 1 ? "" : "s")",
+                title: "Confirm & Upload \(vm.pendingSharedFileURLs.count) Shared Item\(vm.pendingSharedFileURLs.count == 1 ? "" : "s")",
                 icon: "arrow.up.circle.fill"
             ) {
-                let files = vm.pendingSharedFileURLs
-                vm.pendingSharedFileURLs = []
-                vm.enqueueLocalFiles(
-                    urls: files,
+                if needsVaultActionForEncrypt {
+                    showVaultPromptAlert = true
+                    return
+                }
+                vm.confirmSharedInboxUpload(
                     encrypt: encryptUploads,
                     uploadQuality: uploadQuality,
                     storageSaverTarget: saverTarget,
-                    albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId,
-                    origin: UploadOrigin.share
+                    albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId
                 )
             }
         }

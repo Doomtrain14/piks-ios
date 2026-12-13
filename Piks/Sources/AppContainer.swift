@@ -95,6 +95,7 @@ public final class AppContainer: @unchecked Sendable {
         )
         self.appLockManager = AppLockManager(keychain: keychain)
         self.prefetcher = MediaPrefetcher(api: api, vault: vaultManager, cache: mediaCache)
+        self.prefetcher.onAvatarError = { msg in diagRef.log("Avatar", msg) }
         prefetcherBox = self.prefetcher
         self.downloader = MediaDownloader(api: api, vault: vaultManager)
         self.placeNameResolver = PlaceNameResolver(api: api)

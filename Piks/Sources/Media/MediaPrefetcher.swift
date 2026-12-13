@@ -359,14 +359,22 @@ public final class MediaPrefetcher: @unchecked Sendable {
         }
     }
 
+    /// Reports why a profile photo failed to load (wired to Diagnostics by the app container).
+    public var onAvatarError: (@Sendable (String) -> Void)?
+
     public func loadAvatar(userId: String, version: String?) async -> UIImage? {
         let cacheKey = "avatar_\(userId)_\(version ?? "0")"
         if let hit = thumbRamCache.object(forKey: cacheKey as NSString) { return hit }
         let url = api.userAvatarUrl(userId: userId, version: version)
-        if let data = try? await api.fetchBytes(url: url),
-           let img = Self.decodeImage(from: data, maxPixelSize: 256) {
-            thumbRamCache.setObject(img, forKey: cacheKey as NSString)
-            return img
+        do {
+            let data = try await api.fetchBytes(url: url)
+            if let img = Self.decodeImage(from: data, maxPixelSize: 256) {
+                thumbRamCache.setObject(img, forKey: cacheKey as NSString)
+                return img
+            }
+            onAvatarError?("Profile photo could not be decoded (\(data.count) bytes)")
+        } catch {
+            onAvatarError?("Profile photo failed: \(error)")
         }
         return nil
     }

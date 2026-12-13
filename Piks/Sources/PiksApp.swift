@@ -115,18 +115,24 @@ private struct PiksRootView: View {
                     .zIndex(60)
             }
 
-            // Global 5-second Undo Toast Banner
+            // Global 5-second Undo Toast Banner (iPad with sidebar: top right of the detail pane, below its header)
             if let toast = vm.activeToast {
+                let atTop = usesIPadSidebar && vm.lightboxIndex == nil
                 VStack {
-                    Spacer()
+                    if !atTop { Spacer() }
                     PiksToastBanner(toast: toast) {
                         if vm.activeToast?.id == toast.id {
                             vm.activeToast = nil
                         }
                     }
-                    .padding(.bottom, vm.selectedIds.isEmpty ? 68 : 138)
+                    .frame(maxWidth: atTop ? 420 : .infinity)
+                    .padding(.bottom, atTop ? 0 : (vm.selectedIds.isEmpty ? 68 : 138))
+                    .padding(.top, atTop ? 58 : 0)
+                    .padding(.trailing, atTop ? 8 : 0)
+                    if atTop { Spacer() }
                 }
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .frame(maxWidth: .infinity, alignment: atTop ? .trailing : .center)
+                .transition(.move(edge: atTop ? .top : .bottom).combined(with: .opacity))
                 .zIndex(80)
             }
 

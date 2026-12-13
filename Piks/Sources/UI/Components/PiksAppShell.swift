@@ -231,6 +231,13 @@ public struct PiksAppShell: View {
             }
         } detail: {
             sidebarDetail
+                .overlay(alignment: .bottomTrailing) {
+                    if showsFloatingUpload {
+                        floatingUploadButton
+                            .transition(.scale(scale: 0.8).combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(response: 0.3, dampingFraction: 0.85), value: showsFloatingUpload)
                 .overlay {
                     // The conversation covers the detail pane only; the sidebar stays usable
                     if let chat = vm.chatTarget {
@@ -578,7 +585,8 @@ public struct PiksAppShell: View {
                 .accessibilityLabel("Active downloads")
             }
 
-            // Flat Upload button with non-wrapping live pending count
+            // Flat Upload button with non-wrapping live pending count (iPad uses the lower-right floating button)
+            if !usesSidebar {
             Button {
                 PiksHaptics.tap()
                 vm.openUploadsSheet()
@@ -600,8 +608,37 @@ public struct PiksAppShell: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Upload")
+            }
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// iPad: Upload as a floating button in the lower right of the detail pane on library pages.
+    private var showsFloatingUpload: Bool {
+        vm.selectedIds.isEmpty && vm.chatTarget == nil &&
+            (vm.section == .photos || vm.section == .favorites || vm.section == .albums)
+    }
+
+    private var floatingUploadButton: some View {
+        Button {
+            PiksHaptics.tap()
+            vm.openUploadsSheet()
+        } label: {
+            Label(
+                vm.pendingUploadCount > 0 ? "Upload · \(vm.pendingUploadCount)" : "Upload",
+                systemImage: "arrow.up"
+            )
+            .font(.piks(15, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(Capsule().fill(c.accent))
+            .shadow(color: Color.black.opacity(0.22), radius: 10, y: 4)
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, 24)
+        .padding(.bottom, 24)
+        .accessibilityLabel("Upload")
     }
 
     @ToolbarContentBuilder

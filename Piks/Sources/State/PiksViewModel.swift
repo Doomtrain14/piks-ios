@@ -1180,6 +1180,10 @@ public final class PiksViewModel {
     }
 
     private func onAuthenticated(_ profile: UserProfile) async {
+        container.diagnostics.log(
+            "Avatar",
+            "Signed in as @\(profile.username) (\(profile.role)); profile photo on server: \(profile.hasAvatar ? "yes" : "no")"
+        )
         let accountKey = "\(settings.serverUrl)|\(profile.id)"
         let prevKey = settings.getLastAccountKey()
         if !prevKey.isEmpty && prevKey != accountKey {

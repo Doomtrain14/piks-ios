@@ -78,25 +78,28 @@ public struct AlbumsScreen: View {
                             }
 
                             if vm.sortedAlbums.count + vm.sortedSharedAlbums.count > 0 {
-                                Menu {
-                                    ForEach([1, 2, 3, 4], id: \.self) { baseCols in
-                                        let shown = PiksAdaptiveGrid.columns(base: baseCols, width: contentWidth)
-                                        Button {
-                                            PiksHaptics.tick()
-                                            vm.settings.setAlbumGridColumns(baseCols)
-                                            Task { await vm.syncProfilePreferences() }
-                                        } label: {
-                                            if vm.settings.albumGridColumns == baseCols {
-                                                Label("\(shown) \(shown == 1 ? "column" : "columns")", systemImage: "checkmark")
-                                            } else {
-                                                Text("\(shown) \(shown == 1 ? "column" : "columns")")
-                                            }
-                                        }
+                                let currentBase = min(4, max(1, vm.settings.albumGridColumns))
+                                let currentShown = PiksAdaptiveGrid.columns(base: currentBase, width: contentWidth)
+                                let colIconName: String = {
+                                    switch currentBase {
+                                    case 4: return "square.grid.3x3.fill"
+                                    case 3: return "square.grid.3x2.fill"
+                                    case 2: return "square.grid.2x2.fill"
+                                    default: return "rectangle.grid.1x2.fill"
                                     }
+                                }()
+                                Button {
+                                    let order = [4, 3, 2, 1]
+                                    let idx = order.firstIndex(of: currentBase) ?? 0
+                                    let next = order[(idx + 1) % order.count]
+                                    PiksHaptics.tick()
+                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
+                                        vm.settings.setAlbumGridColumns(next)
+                                    }
+                                    Task { await vm.syncProfilePreferences() }
                                 } label: {
-                                    let currentShown = PiksAdaptiveGrid.columns(base: vm.settings.albumGridColumns, width: contentWidth)
                                     HStack(spacing: 4) {
-                                        Image(systemName: "square.grid.2x2").font(.system(size: 12))
+                                        Image(systemName: colIconName).font(.system(size: 12))
                                         Text("\(currentShown)").font(.piks(12, weight: .semibold))
                                     }
                                     .foregroundStyle(c.ink)
@@ -105,7 +108,10 @@ public struct AlbumsScreen: View {
                                     .background(c.surfaceSubtle)
                                     .clipShape(RoundedRectangle(cornerRadius: 8))
                                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                                    .contentShape(RoundedRectangle(cornerRadius: 8))
                                 }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Cycle album grid columns (\(currentShown))")
                             }
 
                             Button {

@@ -43,8 +43,8 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         autoLockMinutes: Int = 30,
         themePreference: String = "system",
         accentColor: String = "#448AFF",
-        gridDensity: String = "comfortable",
-        albumGridColumns: Int = 2,
+        gridDensity: String = "condensed",
+        albumGridColumns: Int = 3,
         gridAspect: String = "square",
         gridSpacing: String = "normal",
         roundedGridCorners: Bool = true,
@@ -108,8 +108,8 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         autoLockMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 30
         themePreference = try c.decodeIfPresent(String.self, forKey: .themePreference) ?? "system"
         accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor) ?? "#448AFF"
-        gridDensity = try c.decodeIfPresent(String.self, forKey: .gridDensity) ?? "comfortable"
-        let rawAlbumCols = try c.decodeIfPresent(Int.self, forKey: .albumGridColumns) ?? 2
+        gridDensity = try c.decodeIfPresent(String.self, forKey: .gridDensity) ?? "condensed"
+        let rawAlbumCols = try c.decodeIfPresent(Int.self, forKey: .albumGridColumns) ?? 3
         albumGridColumns = min(4, max(1, rawAlbumCols))
         gridAspect = try c.decodeIfPresent(String.self, forKey: .gridAspect) ?? "square"
         gridSpacing = try c.decodeIfPresent(String.self, forKey: .gridSpacing) ?? "normal"

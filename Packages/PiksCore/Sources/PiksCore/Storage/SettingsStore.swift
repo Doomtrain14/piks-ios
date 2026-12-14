@@ -34,8 +34,8 @@ public enum GridDensity: String, CaseIterable, Codable, Sendable {
     }
 
     public static func fromKey(_ key: String?) -> GridDensity {
-        guard let key else { return .comfortable }
-        return GridDensity(rawValue: key) ?? .comfortable
+        guard let key else { return .condensed }
+        return GridDensity(rawValue: key) ?? .condensed
     }
 
     public static func fromColumns(_ cols: Int) -> GridDensity {
@@ -226,7 +226,7 @@ public final class SettingsStore: @unchecked Sendable {
         self.themeMode = ThemeMode.fromKey(defaults.string(forKey: Keys.themeMode))
         self.mapTheme = ThemeMode.fromKey(defaults.string(forKey: Keys.mapTheme))
         self.gridDensity = GridDensity.fromKey(defaults.string(forKey: Keys.gridDensity))
-        let savedAlbumCols = defaults.object(forKey: Keys.albumGridColumns) as? Int ?? 2
+        let savedAlbumCols = defaults.object(forKey: Keys.albumGridColumns) as? Int ?? 3
         self.albumGridColumns = min(4, max(1, savedAlbumCols))
         self.roundedGridCorners = defaults.object(forKey: Keys.roundedGridCorners) as? Bool ?? true
         self.gridAspect = GridAspect.fromKey(defaults.string(forKey: Keys.gridAspect))

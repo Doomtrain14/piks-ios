@@ -13,6 +13,9 @@ public enum ThemeMode: String, CaseIterable, Codable, Sendable {
 }
 
 public enum GridDensity: String, CaseIterable, Codable, Sendable {
+    case micro = "micro"
+    case ultra = "ultra"
+    case dense = "dense"
     case condensed = "condensed"
     case compact = "compact"
     case comfortable = "comfortable"
@@ -20,6 +23,9 @@ public enum GridDensity: String, CaseIterable, Codable, Sendable {
 
     public var columns: Int {
         switch self {
+        case .micro: return 8
+        case .ultra: return 7
+        case .dense: return 6
         case .condensed: return 5
         case .compact: return 4
         case .comfortable: return 3
@@ -37,7 +43,10 @@ public enum GridDensity: String, CaseIterable, Codable, Sendable {
         case ...2: return .large
         case 3: return .comfortable
         case 4: return .compact
-        default: return .condensed
+        case 5: return .condensed
+        case 6: return .dense
+        case 7: return .ultra
+        default: return .micro
         }
     }
 }

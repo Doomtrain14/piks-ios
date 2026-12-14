@@ -668,6 +668,11 @@ public enum FormatUtils {
         f.dateFormat = "MMM yyyy"
         return f
     }()
+    private static let monthBreakFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "MMMM yyyy"
+        return f
+    }()
 
     public static func formatBytes(_ bytes: Int64) -> String {
         if bytes <= 0 { return "0 B" }
@@ -713,6 +718,10 @@ public enum FormatUtils {
 
     public static func formatMonthYear(_ date: Date) -> String {
         formatterLock.withLock { monthYearFormatter.string(from: date) }
+    }
+
+    public static func formatMonthBreakHeader(_ date: Date) -> String {
+        formatterLock.withLock { monthBreakFormatter.string(from: date) }
     }
 
     public static func formatDayHeader(_ date: Date, calendar: Calendar = .current) -> String {

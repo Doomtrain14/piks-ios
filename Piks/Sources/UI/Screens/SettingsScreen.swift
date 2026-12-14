@@ -420,7 +420,8 @@ public struct SettingsScreen: View {
                 }
 
                 Section {
-                    LabeledContent("Columns") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Columns")
                         Picker("Columns", selection: Binding(
                             get: { vm.settings.gridDensity },
                             set: { d in
@@ -432,10 +433,13 @@ public struct SettingsScreen: View {
                             Text("\(shownColumns(GridDensity.comfortable.columns))").tag(GridDensity.comfortable)
                             Text("\(shownColumns(GridDensity.compact.columns))").tag(GridDensity.compact)
                             Text("\(shownColumns(GridDensity.condensed.columns))").tag(GridDensity.condensed)
+                            Text("\(shownColumns(GridDensity.dense.columns))").tag(GridDensity.dense)
+                            Text("\(shownColumns(GridDensity.ultra.columns))").tag(GridDensity.ultra)
+                            Text("\(shownColumns(GridDensity.micro.columns))").tag(GridDensity.micro)
                         }
                         .pickerStyle(.segmented)
-                        .frame(maxWidth: 200)
                     }
+                    .padding(.vertical, 2)
 
                     LabeledContent("Tile Shape") {
                         Picker("Tile Shape", selection: Binding(

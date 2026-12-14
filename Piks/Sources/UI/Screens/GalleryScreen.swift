@@ -3,8 +3,11 @@ import UIKit
 import Observation
 import PiksCore
 
-private let GALLERY_DAY_HEADER_HEIGHT: CGFloat = 38
-private let GALLERY_SECTION_BOTTOM_PADDING: CGFloat = 10
+private let GALLERY_DAY_HEADER_BASE_HEIGHT: CGFloat = 44
+private let GALLERY_DAY_GAP_ABOVE: CGFloat = 24
+private let GALLERY_MONTH_BREAK_FIRST_HEIGHT: CGFloat = 44
+private let GALLERY_MONTH_BREAK_NEXT_HEIGHT: CGFloat = 66
+private let GALLERY_SECTION_BOTTOM_PADDING: CGFloat = 8
 
 private struct DayGroup: Identifiable {
     let id: String
@@ -12,17 +15,11 @@ private struct DayGroup: Identifiable {
     let ym: String
     let title: String
     let monthLabel: String
+    let monthBreakTitle: String?
+    let monthItemCount: Int
+    let isFirstGroup: Bool
     let items: [MediaItem]
     let startFlatIndex: Int
-}
-
-private struct TimelineMonthAnchor: Identifiable, Equatable {
-    let ym: String
-    let shortLabel: String
-    let fullLabel: String
-    let dayGroupId: String
-    let groupIndex: Int
-    var id: String { ym }
 }
 
 private struct GalleryGridLayoutConfig: Equatable {
@@ -31,15 +28,14 @@ private struct GalleryGridLayoutConfig: Equatable {
     let aspectRatio: CGFloat
 }
 
-/// Non-observable cache so `dayGroups` and `monthAnchors` are computed ONLY when items change —
+/// Non-observable cache so `dayGroups` are computed ONLY when items change —
 /// never on scroll frames, selection toggles, or modal presentation.
 private final class GalleryTimelineCache {
     private var cachedSignature: [String] = []
     private(set) var dayGroups: [DayGroup] = []
-    private(set) var monthAnchors: [TimelineMonthAnchor] = []
     private(set) var flatIds: [String] = []
 
-    func resolve(for items: [MediaItem]) -> ([DayGroup], [TimelineMonthAnchor], [String]) {
+    func resolve(for items: [MediaItem]) -> ([DayGroup], [String]) {
         let sig = items.map { "\($0.id)|\($0.takenAt)" }
         if sig == cachedSignature && dayGroups.reduce(0, { $0 + $1.items.count }) == items.count {
             // Refresh item snapshots inside existing groups (e.g. favorite/tag updates) without re-parsing dates
@@ -56,6 +52,9 @@ private final class GalleryTimelineCache {
                         ym: g.ym,
                         title: g.title,
                         monthLabel: g.monthLabel,
+                        monthBreakTitle: g.monthBreakTitle,
+                        monthItemCount: g.monthItemCount,
+                        isFirstGroup: g.isFirstGroup,
                         items: slice,
                         startFlatIndex: g.startFlatIndex
                     ))
@@ -63,17 +62,21 @@ private final class GalleryTimelineCache {
                 }
                 dayGroups = updated
             }
-            return (dayGroups, monthAnchors, flatIds)
+            return (dayGroups, flatIds)
         }
 
         cachedSignature = sig
         var order: [String] = []
         var grouped: [String: (Date, [MediaItem])] = [:]
+        var monthTotals: [String: Int] = [:]
         let cal = Calendar.current
 
         for item in items {
             let day = FormatUtils.dayKey(fromIso: item.takenAt, calendar: cal)
             let key = FormatUtils.formatDayKeyString(day)
+            let comps = cal.dateComponents([.year, .month], from: day)
+            let ym = String(format: "%04d-%02d", comps.year ?? 0, comps.month ?? 0)
+            monthTotals[ym, default: 0] += 1
             if grouped[key] == nil {
                 order.append(key)
                 grouped[key] = (day, [])
@@ -85,11 +88,14 @@ private final class GalleryTimelineCache {
         groups.reserveCapacity(order.count)
         var flat: [String] = []
         flat.reserveCapacity(items.count)
+        var lastYm: String? = nil
 
-        for k in order {
+        for (idx, k) in order.enumerated() {
             guard let (date, list) = grouped[k] else { continue }
             let comps = cal.dateComponents([.year, .month], from: date)
             let ym = String(format: "%04d-%02d", comps.year ?? 0, comps.month ?? 0)
+            let isMonthStart = ym != lastYm
+            lastYm = ym
             let startIdx = flat.count
             flat.append(contentsOf: list.map(\.id))
             groups.append(DayGroup(
@@ -98,52 +104,33 @@ private final class GalleryTimelineCache {
                 ym: ym,
                 title: FormatUtils.formatDayHeader(date, calendar: cal),
                 monthLabel: FormatUtils.formatMonthYear(date),
+                monthBreakTitle: isMonthStart ? FormatUtils.formatMonthBreakHeader(date) : nil,
+                monthItemCount: monthTotals[ym] ?? list.count,
+                isFirstGroup: idx == 0,
                 items: list,
                 startFlatIndex: startIdx
             ))
         }
 
-        let shortMonths = cal.shortMonthSymbols
-        var seen = Set<String>()
-        var anchors: [TimelineMonthAnchor] = []
-        for (gIdx, group) in groups.enumerated() {
-            guard !seen.contains(group.ym) else { continue }
-            seen.insert(group.ym)
-            let comps = cal.dateComponents([.year, .month], from: group.date)
-            let year = comps.year ?? 2026
-            let month = max(1, min(12, comps.month ?? 1))
-            let monText = shortMonths[month - 1]
-            let shortLabel = (month == 1 || anchors.isEmpty) ? "\(year)" : monText
-            let fullLabel = "\(monText) \(year)"
-            anchors.append(TimelineMonthAnchor(
-                ym: group.ym,
-                shortLabel: shortLabel,
-                fullLabel: fullLabel,
-                dayGroupId: group.id,
-                groupIndex: gIdx
-            ))
-        }
-
         dayGroups = groups
-        monthAnchors = anchors
         flatIds = flat
-        return (groups, anchors, flat)
+        return (groups, flat)
     }
 }
 
-/// Isolated observable model read ONLY by `TimelineMonthScrubberView`, so scroll-offset updates
+/// Isolated observable model read ONLY by `SimpleTimelineScrollerView`, so scroll-offset updates
 /// never trigger `GalleryScreen.body` or `LazyVGrid` re-evaluation (120fps scrolling).
 @Observable
 @MainActor
 private final class GalleryScrubberModel {
-    var activeMonthYm: String? = nil
+    var scrollFraction: CGFloat = 0
+    var canScroll: Bool = false
+    var currentMonthLabel: String = ""
     var isVisible: Bool = false
     var isScrubbing: Bool = false
-    var scrubLabel: String? = nil
-    var scrubFingerFraction: CGFloat = 0.5
 
     @ObservationIgnored var suppressTapUntil: Date = .distantPast
-    @ObservationIgnored var onJumpToMonth: ((TimelineMonthAnchor, Bool) -> Void)? = nil
+    @ObservationIgnored var onScrubToFraction: ((CGFloat) -> Void)? = nil
     @ObservationIgnored private var hideTask: Task<Void, Never>? = nil
 
     func revealBriefly() {
@@ -152,7 +139,7 @@ private final class GalleryScrubberModel {
             isVisible = true
         }
         hideTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_300_000_000)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, !self.isScrubbing else { return }
@@ -204,7 +191,7 @@ public struct GalleryScreen: View {
     }
 
     public var body: some View {
-        let (dayGroups, monthAnchors, flatIds) = timelineCache.resolve(for: visibleItems)
+        let (dayGroups, flatIds) = timelineCache.resolve(for: visibleItems)
         let layoutConfig = GalleryGridLayoutConfig(
             columns: effectiveColumnCount,
             spacing: vm.settings.gridSpacing.points,
@@ -250,6 +237,16 @@ public struct GalleryScreen: View {
                         } else {
                             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                                 ForEach(dayGroups) { group in
+                                    if let monthTitle = group.monthBreakTitle {
+                                        monthBreakView(
+                                            title: monthTitle,
+                                            count: group.monthItemCount,
+                                            isFirst: group.isFirstGroup
+                                        )
+                                    } else {
+                                        Color.clear
+                                            .frame(height: GALLERY_DAY_GAP_ABOVE)
+                                    }
                                     Section {
                                         LazyVGrid(columns: columns, spacing: vm.settings.gridSpacing.points) {
                                             ForEach(Array(group.items.enumerated()), id: \.element.id) { localIdx, item in
@@ -293,7 +290,6 @@ public struct GalleryScreen: View {
                                 // and its origin (.zero) is the exact content Y where DayGroup sections start.
                                 GalleryScrollBridge(
                                     dayGroups: dayGroups,
-                                    monthAnchors: monthAnchors,
                                     flatIds: flatIds,
                                     layoutConfig: layoutConfig,
                                     scrubberModel: scrubberModel,
@@ -301,7 +297,7 @@ public struct GalleryScreen: View {
                                     setSelectedIds: { next in vm.selectedIds = next },
                                     onStepDensity: { deltaCols in
                                         let cur = vm.settings.gridDensity.columns
-                                        let next = min(5, max(2, cur + deltaCols))
+                                        let next = min(8, max(2, cur + deltaCols))
                                         guard next != cur else { return }
                                         PiksHaptics.tap()
                                         withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
@@ -317,17 +313,15 @@ public struct GalleryScreen: View {
                         Spacer(minLength: vm.selectedIds.isEmpty ? 28 : 148)
                     }
                 }
+                .scrollIndicators(.hidden)
                 .refreshable {
                     vm.refreshing = true
                     await vm.loadMedia(reset: true)
                 }
 
-                // Sleek Auto-Hiding Right-Edge Timeline Month Scrubber (isolated observation -> zero grid re-renders)
-                if monthAnchors.count >= 2 && vm.selectedIds.isEmpty {
-                    TimelineMonthScrubberView(
-                        anchors: monthAnchors,
-                        model: scrubberModel
-                    )
+                // Simple smooth right-edge scroller (isolated observation -> zero grid re-renders)
+                if vm.selectedIds.isEmpty {
+                    SimpleTimelineScrollerView(model: scrubberModel)
                 }
             }
 
@@ -401,6 +395,31 @@ public struct GalleryScreen: View {
         }
     }
 
+    // MARK: - Month Break Header
+
+    private func monthBreakView(title: String, count: Int, isFirst: Bool) -> some View {
+        HStack(spacing: 10) {
+            Text(title)
+                .font(.piks(17, weight: .bold))
+                .foregroundStyle(c.ink)
+                .lineLimit(1)
+
+            Rectangle()
+                .fill(c.border)
+                .frame(height: 1)
+
+            Text("\(count) \(count == 1 ? "item" : "items")")
+                .font(.piks(11, weight: .medium))
+                .foregroundStyle(c.subtle)
+                .monospacedDigit()
+                .fixedSize()
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, isFirst ? 12 : 34)
+        .padding(.bottom, 4)
+        .frame(height: isFirst ? GALLERY_MONTH_BREAK_FIRST_HEIGHT : GALLERY_MONTH_BREAK_NEXT_HEIGHT, alignment: .bottom)
+    }
+
     // MARK: - Sticky Day Header with One-Tap Select Day Checkbox & Count Pill
 
     private func dayHeader(_ group: DayGroup) -> some View {
@@ -432,7 +451,9 @@ public struct GalleryScreen: View {
             Spacer()
         }
         .padding(.horizontal, 12)
-        .frame(height: GALLERY_DAY_HEADER_HEIGHT)
+        .padding(.top, 4)
+        .padding(.bottom, 10)
+        .frame(height: GALLERY_DAY_HEADER_BASE_HEIGHT)
         .background(c.canvas.opacity(0.96))
     }
 
@@ -995,7 +1016,7 @@ public struct GalleryScreen: View {
 
     private var densityIconName: String {
         switch vm.settings.gridDensity {
-        case .condensed: return "square.grid.4x3.fill"
+        case .micro, .ultra, .dense, .condensed: return "square.grid.4x3.fill"
         case .compact: return "square.grid.3x3.fill"
         case .comfortable: return "square.grid.3x2.fill"
         case .large: return "square.grid.2x2.fill"
@@ -1388,7 +1409,6 @@ private struct GalleryFilterSheet: View {
 
 private struct GalleryScrollBridge: UIViewRepresentable {
     let dayGroups: [DayGroup]
-    let monthAnchors: [TimelineMonthAnchor]
     let flatIds: [String]
     let layoutConfig: GalleryGridLayoutConfig
     let scrubberModel: GalleryScrubberModel
@@ -1411,7 +1431,6 @@ private struct GalleryScrollBridge: UIViewRepresentable {
         let coord = context.coordinator
         coord.anchorView = uiView
         coord.dayGroups = dayGroups
-        coord.monthAnchors = monthAnchors
         coord.flatIds = flatIds
         coord.layoutConfig = layoutConfig
         coord.scrubberModel = scrubberModel
@@ -1438,7 +1457,6 @@ private struct GalleryScrollBridge: UIViewRepresentable {
         weak var scrollView: UIScrollView?
 
         var dayGroups: [DayGroup] = []
-        var monthAnchors: [TimelineMonthAnchor] = []
         var flatIds: [String] = []
         var layoutConfig = GalleryGridLayoutConfig(columns: 3, spacing: 2, aspectRatio: 1.0)
         var scrubberModel: GalleryScrubberModel?
@@ -1505,13 +1523,14 @@ private struct GalleryScrollBridge: UIViewRepresentable {
         }
 
         private func wireScrubberJump() {
-            scrubberModel?.onJumpToMonth = { [weak self] anchor, animated in
+            scrubberModel?.onScrubToFraction = { [weak self] frac in
                 guard let self, let sv = self.scrollView else { return }
-                let targetY = self.contentOffsetY(forGroupIndex: anchor.groupIndex, in: sv)
-                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: animated)
-                if self.scrubberModel?.activeMonthYm != anchor.ym {
-                    self.scrubberModel?.activeMonthYm = anchor.ym
-                }
+                let minY = -sv.adjustedContentInset.top
+                let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                guard maxY > minY else { return }
+                let targetY = minY + min(1, max(0, frac)) * (maxY - minY)
+                sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: targetY), animated: false)
+                self.updateActiveMonth(in: sv)
             }
         }
 
@@ -1548,39 +1567,52 @@ private struct GalleryScrollBridge: UIViewRepresentable {
         // MARK: - Scroll Tracking (KVO)
 
         private func onScrollOffsetChanged(_ sv: UIScrollView) {
-            guard monthAnchors.count >= 2 else { return }
+            guard !dayGroups.isEmpty, let model = scrubberModel else { return }
+            let minY = -sv.adjustedContentInset.top
+            let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+            let range = maxY - minY
+            let scrollable = range > 60
+            if model.canScroll != scrollable {
+                model.canScroll = scrollable
+            }
+            if scrollable && !model.isScrubbing {
+                let frac = min(1, max(0, (sv.contentOffset.y - minY) / range))
+                if abs(model.scrollFraction - frac) > 0.001 {
+                    model.scrollFraction = frac
+                }
+            }
             updateActiveMonth(in: sv)
-            if sv.isDragging || sv.isDecelerating {
-                scrubberModel?.revealBriefly()
+            if scrollable && (sv.isDragging || sv.isDecelerating) {
+                model.revealBriefly()
             }
         }
 
         private func updateActiveMonth(in sv: UIScrollView) {
             guard !dayGroups.isEmpty, let anchorView else { return }
             let sectionsTopY = anchorView.convert(.zero, to: sv).y
-            let probeY = sv.contentOffset.y + sv.adjustedContentInset.top + 48
+            let probeY = sv.contentOffset.y + sv.adjustedContentInset.top + 60
             let relY = probeY - sectionsTopY
             if relY <= 0 {
-                let firstYm = dayGroups[0].ym
-                if scrubberModel?.activeMonthYm != firstYm {
-                    scrubberModel?.activeMonthYm = firstYm
+                let firstLabel = dayGroups[0].monthLabel
+                if scrubberModel?.currentMonthLabel != firstLabel {
+                    scrubberModel?.currentMonthLabel = firstLabel
                 }
                 return
             }
 
             let metrics = gridMetrics(for: sv)
             var cursorY: CGFloat = 0
-            var matchedYm = dayGroups.last?.ym
+            var matchedLabel = dayGroups.last?.monthLabel ?? ""
             for group in dayGroups {
-                let h = sectionHeight(itemCount: group.items.count, metrics: metrics)
+                let h = sectionHeight(for: group, metrics: metrics)
                 if relY < cursorY + h {
-                    matchedYm = group.ym
+                    matchedLabel = group.monthLabel
                     break
                 }
                 cursorY += h
             }
-            if scrubberModel?.activeMonthYm != matchedYm {
-                scrubberModel?.activeMonthYm = matchedYm
+            if scrubberModel?.currentMonthLabel != matchedLabel {
+                scrubberModel?.currentMonthLabel = matchedLabel
             }
         }
 
@@ -1744,23 +1776,17 @@ private struct GalleryScrollBridge: UIViewRepresentable {
             return GridMetrics(cols: cols, spacing: spacing, hPad: hPad, tileW: tileW, tileH: tileH)
         }
 
-        private func sectionHeight(itemCount: Int, metrics: GridMetrics) -> CGFloat {
-            let rows = max(1, (itemCount + metrics.cols - 1) / metrics.cols)
-            let gridH = CGFloat(rows) * metrics.tileH + CGFloat(max(0, rows - 1)) * metrics.spacing
-            return GALLERY_DAY_HEADER_HEIGHT + gridH + GALLERY_SECTION_BOTTOM_PADDING
+        private func leadingHeight(for group: DayGroup) -> CGFloat {
+            if group.monthBreakTitle != nil {
+                return group.isFirstGroup ? GALLERY_MONTH_BREAK_FIRST_HEIGHT : GALLERY_MONTH_BREAK_NEXT_HEIGHT
+            }
+            return GALLERY_DAY_GAP_ABOVE
         }
 
-        private func contentOffsetY(forGroupIndex targetGroupIdx: Int, in sv: UIScrollView) -> CGFloat {
-            let sectionsTopY = anchorView?.convert(.zero, to: sv).y ?? 0
-            let metrics = gridMetrics(for: sv)
-            var y = sectionsTopY
-            let limit = min(targetGroupIdx, dayGroups.count)
-            for i in 0..<limit {
-                y += sectionHeight(itemCount: dayGroups[i].items.count, metrics: metrics)
-            }
-            let minY = -sv.adjustedContentInset.top
-            let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
-            return min(maxY, max(minY, y - sv.adjustedContentInset.top))
+        private func sectionHeight(for group: DayGroup, metrics: GridMetrics) -> CGFloat {
+            let rows = max(1, (group.items.count + metrics.cols - 1) / metrics.cols)
+            let gridH = CGFloat(rows) * metrics.tileH + CGFloat(max(0, rows - 1)) * metrics.spacing
+            return leadingHeight(for: group) + GALLERY_DAY_HEADER_BASE_HEIGHT + gridH + GALLERY_SECTION_BOTTOM_PADDING
         }
 
         private func hitTestItemIndex(contentPoint: CGPoint, in sv: UIScrollView, allowHeaderClamp: Bool) -> Int? {
@@ -1775,9 +1801,10 @@ private struct GalleryScrollBridge: UIViewRepresentable {
             var cursorY: CGFloat = 0
             for group in dayGroups {
                 let rows = max(1, (group.items.count + metrics.cols - 1) / metrics.cols)
-                let h = sectionHeight(itemCount: group.items.count, metrics: metrics)
+                let leadH = leadingHeight(for: group)
+                let h = sectionHeight(for: group, metrics: metrics)
                 if relY < cursorY + h {
-                    let inGridY = relY - (cursorY + GALLERY_DAY_HEADER_HEIGHT)
+                    let inGridY = relY - (cursorY + leadH + GALLERY_DAY_HEADER_BASE_HEIGHT)
                     if inGridY < 0 && !allowHeaderClamp {
                         return nil
                     }
@@ -1794,112 +1821,94 @@ private struct GalleryScrollBridge: UIViewRepresentable {
     }
 }
 
-// MARK: - Sleek Auto-Hiding Timeline Month Scrubber (isolated observation -> zero grid re-renders)
+// MARK: - Simple Smooth Right-Edge Scroller (shows Month & Year beside thumb ONLY while dragging)
 
-private struct TimelineMonthScrubberView: View {
+private struct SimpleTimelineScrollerView: View {
     @Environment(\.piksColors) private var c
-    let anchors: [TimelineMonthAnchor]
     var model: GalleryScrubberModel
 
-    @State private var lastScrubbedAnchorId: String? = nil
-    @State private var railHeight: CGFloat = 160
-
-    private var displayedAnchors: [TimelineMonthAnchor] {
-        guard anchors.count > 12 else { return anchors }
-        let step = Double(anchors.count - 1) / 11.0
-        return (0..<12).map { i in anchors[min(anchors.count - 1, Int((Double(i) * step).rounded()))] }
-    }
+    @State private var lastHapticMonth: String = ""
+    private let thumbHeight: CGFloat = 52
 
     var body: some View {
-        let shown = model.isVisible || model.isScrubbing
-        let activeYm = model.activeMonthYm ?? anchors.first?.ym
+        let shown = model.canScroll && (model.isVisible || model.isScrubbing)
+        GeometryReader { geo in
+            let usable = max(1, geo.size.height - thumbHeight)
+            let thumbY = min(1, max(0, model.scrollFraction)) * usable
 
-        HStack(alignment: .center, spacing: 10) {
-            // Finger-tracking floating date pill while scrubbing
-            if model.isScrubbing, let label = model.scrubLabel {
-                let yOffset = (model.scrubFingerFraction - 0.5) * max(40, railHeight - 28)
-                Text(label)
-                    .font(.piks(12.5, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(c.accent)
-                    .clipShape(Capsule())
-                    .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
-                    .offset(y: yOffset)
-                    .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
-            }
+            ZStack(alignment: .topTrailing) {
+                Color.clear
+                    .frame(width: 34, height: geo.size.height)
+                    .contentShape(Rectangle())
 
-            // Compact, content-hugging frosted capsule rail
-            VStack(spacing: 3) {
-                ForEach(displayedAnchors) { anchor in
-                    let isCurrent = anchor.ym == activeYm
-                    Button {
-                        PiksHaptics.tick()
-                        model.revealBriefly()
-                        model.onJumpToMonth?(anchor, true)
-                    } label: {
-                        Text(anchor.shortLabel)
-                            .font(.piks(isCurrent ? 9.5 : 9, weight: isCurrent ? .bold : .medium))
-                            .foregroundStyle(isCurrent ? c.accent : c.muted)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2.5)
-                            .background(
+                ZStack {
+                    Capsule()
+                        .fill(model.isScrubbing ? c.accent : c.subtle.opacity(0.72))
+                        .frame(width: model.isScrubbing ? 12 : 5, height: thumbHeight)
+                        .shadow(color: model.isScrubbing ? c.accent.opacity(0.35) : .clear, radius: 6, y: 2)
+
+                    if model.isScrubbing {
+                        VStack(spacing: 3) {
+                            ForEach(0..<3, id: \.self) { _ in
                                 Capsule()
-                                    .fill(isCurrent ? c.accentSoft : Color.clear)
-                            )
+                                    .fill(Color.white.opacity(0.85))
+                                    .frame(width: 6, height: 1.5)
+                            }
+                        }
                     }
-                    .buttonStyle(.plain)
+                }
+                .padding(.trailing, 4)
+                .offset(y: thumbY)
+                .opacity(shown ? 1 : 0)
+                .animation(.easeOut(duration: shown ? 0.14 : 0.24), value: shown)
+                .animation(.spring(response: 0.22, dampingFraction: 0.8), value: model.isScrubbing)
+            }
+            .overlay(alignment: .topTrailing) {
+                // Floating Month & Year pill beside the thumb — shown ONLY while actively dragging
+                if model.isScrubbing && !model.currentMonthLabel.isEmpty {
+                    Text(model.currentMonthLabel)
+                        .font(.piks(12.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .fixedSize()
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(c.accent))
+                        .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
+                        .padding(.trailing, 24)
+                        .offset(y: thumbY + (thumbHeight - 30) / 2)
+                        .allowsHitTesting(false)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
                 }
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 7)
-            .background(
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(c.surface.opacity(0.68)))
-            )
-            .overlay(Capsule().stroke(c.borderStrong.opacity(0.65), lineWidth: 0.75))
-            .shadow(color: .black.opacity(c.isDark ? 0.32 : 0.12), radius: 8, y: 2)
-            .background(
-                GeometryReader { g in
-                    Color.clear
-                        .onAppear { railHeight = max(40, g.size.height) }
-                        .onChange(of: g.size.height) { _, h in railHeight = max(40, h) }
-                }
-            )
-            .contentShape(Rectangle().inset(by: -12))
             .gesture(
-                DragGesture(minimumDistance: 4)
+                DragGesture(minimumDistance: 0)
                     .onChanged { val in
-                        guard !anchors.isEmpty else { return }
+                        guard model.canScroll else { return }
+                        if !model.isScrubbing {
+                            PiksHaptics.tick()
+                            lastHapticMonth = model.currentMonthLabel
+                        }
                         model.cancelTimers()
                         model.isVisible = true
                         model.isScrubbing = true
-                        let frac = min(1, max(0, val.location.y / max(1, railHeight)))
-                        model.scrubFingerFraction = frac
-                        let idx = min(anchors.count - 1, max(0, Int(frac * CGFloat(anchors.count))))
-                        let target = anchors[idx]
-                        model.scrubLabel = target.fullLabel
-                        if lastScrubbedAnchorId != target.id {
-                            lastScrubbedAnchorId = target.id
+                        let frac = min(1, max(0, (val.location.y - thumbHeight / 2) / usable))
+                        model.scrollFraction = frac
+                        model.onScrubToFraction?(frac)
+                        if !model.currentMonthLabel.isEmpty && model.currentMonthLabel != lastHapticMonth {
+                            lastHapticMonth = model.currentMonthLabel
                             PiksHaptics.tick()
-                            model.onJumpToMonth?(target, false)
                         }
                     }
                     .onEnded { _ in
-                        lastScrubbedAnchorId = nil
                         model.isScrubbing = false
-                        model.scrubLabel = nil
+                        lastHapticMonth = ""
                         model.revealBriefly()
                     }
             )
         }
-        .padding(.trailing, 6)
-        .opacity(shown ? 1 : 0)
-        .scaleEffect(shown ? 1 : 0.94, anchor: .trailing)
+        .frame(width: 34)
+        .padding(.top, 52)
+        .padding(.bottom, 22)
         .allowsHitTesting(shown)
-        .animation(.easeOut(duration: shown ? 0.14 : 0.24), value: shown)
-        .animation(.easeOut(duration: 0.12), value: model.isScrubbing)
     }
 }

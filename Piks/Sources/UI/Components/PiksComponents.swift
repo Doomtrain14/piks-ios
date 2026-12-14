@@ -519,7 +519,7 @@ public struct PiksPinField: View {
 public enum PiksAdaptiveGrid {
     /// Widest iPhone in portrait.
     private static let phoneReferenceWidth: CGFloat = 440
-    private static let maxColumns = 12
+    private static let maxColumns = 16
 
     public static func columns(base: Int, width: CGFloat) -> Int {
         guard width > 0 else { return base }

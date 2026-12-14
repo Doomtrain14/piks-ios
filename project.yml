@@ -10,13 +10,16 @@ options:
 packages:
   PiksCore:
     path: Packages/PiksCore
+  MapLibre:
+    url: https://github.com/maplibre/maplibre-gl-native-distribution
+    from: 7.1.0
 
 settings:
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "17.0"
-    MARKETING_VERSION: "0.1.23"
-    CURRENT_PROJECT_VERSION: "1023"
+    MARKETING_VERSION: "0.1.24"
+    CURRENT_PROJECT_VERSION: "1024"
     ENABLE_USER_SCRIPT_SANDBOXING: NO
     DEVELOPMENT_TEAM: ""
     CODE_SIGN_STYLE: Manual
@@ -45,6 +48,8 @@ targets:
     dependencies:
       - package: PiksCore
         product: PiksCore
+      - package: MapLibre
+        product: MapLibre
       - target: PiksShareExtension
         embed: true
 

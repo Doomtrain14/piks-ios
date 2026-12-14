@@ -1,7 +1,13 @@
 import SwiftUI
-import MapKit
-import CoreImage
+import UIKit
+import CoreLocation
+import MapLibre
 import PiksCore
+
+private let openFreeMapLightStyleURL = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
+private let openFreeMapDarkStyleURL = URL(string: "https://tiles.openfreemap.org/styles/dark")!
+private let placesMinZoom: Double = 1.5
+private let placesMaxZoom: Double = 19.0
 
 private enum PlacesMapCommand: Equatable {
     case zoomIn(UUID)
@@ -10,17 +16,16 @@ private enum PlacesMapCommand: Equatable {
     case zoomToCluster(id: UUID, lat: Double, lng: Double, nextZoom: Double)
 }
 
-/// Interactive Places map matching Android's PlacesScreen 1:1:
-/// - Minimalist Esri World Gray Canvas (Base + Reference city/country labels, Light & Dark) + detailed OpenStreetMap with Dark Mode color filter
+/// Interactive Places map powered by MapLibre Native + OpenFreeMap vector tiles:
+/// - `liberty` style for light mode and `dark` style for dark mode (backed by OpenStreetMap, zero API key)
 /// - Top floating photo/place summary pill + Refresh button
-/// - Bottom-right style (Dark/Light, Simple/Detailed) and zoom (+, -, Fit All) controls
+/// - Bottom-right Light/Dark theme and zoom (+, -, Fit All) controls
 /// - Bottom-left attribution pill & centered Unlock Vault CTA when encrypted items are locked
 /// - Cluster sheet with reverse-geocoded place name, coordinates subtitle, Zoom In button, and video duration pills
 public struct PlacesScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
 
-    @State private var detailedOsm = false
     @State private var zoomLevel: Double = 3.5
     @State private var selectedCluster: PlaceCluster? = nil
     @State private var clusterPlaceName: String? = nil
@@ -54,11 +59,10 @@ public struct PlacesScreen: View {
 
     public var body: some View {
         ZStack {
-            PiksTileMapView(
+            PiksMapLibreView(
                 clusters: clusters,
                 geotaggedPoints: geotagged,
                 useDarkTiles: useDarkTiles,
-                detailedOsm: detailedOsm,
                 vaultUnlocked: vaultUnlocked,
                 prefetcher: vm.container.prefetcher,
                 accentColor: UIColor(c.accent),
@@ -84,14 +88,6 @@ public struct PlacesScreen: View {
                 }
             )
             .ignoresSafeArea(edges: .bottom)
-            .task(id: "\(geotagged.count)_\(useDarkTiles)_\(detailedOsm)") {
-                guard !geotagged.isEmpty else { return }
-                await CachedPiksTileOverlay.prefetchPhotoAreas(
-                    points: geotagged,
-                    useDarkTiles: useDarkTiles,
-                    detailedOsm: detailedOsm
-                )
-            }
 
             // Top-center floating summary pill + Refresh button
             VStack {
@@ -134,11 +130,11 @@ public struct PlacesScreen: View {
                 Spacer()
             }
 
-            // Bottom-left attribution pill + Bottom-right style & zoom controls
+            // Bottom-left attribution pill + Bottom-right Light/Dark & zoom controls
             VStack {
                 Spacer()
                 HStack(alignment: .bottom) {
-                    Text(detailedOsm ? "© OpenStreetMap · Detailed" : "© Esri · Clean")
+                    Text("© OpenFreeMap · © OpenStreetMap")
                         .font(.piks(10.5, weight: .medium))
                         .foregroundStyle(c.subtle)
                         .padding(.horizontal, 7)
@@ -151,38 +147,21 @@ public struct PlacesScreen: View {
                     Spacer()
 
                     VStack(spacing: 8) {
-                        // Style card: Light/Dark + Minimal/Detailed
-                        VStack(spacing: 0) {
-                            Button {
-                                PiksHaptics.tap()
-                                let next: ThemeMode = useDarkTiles ? .light : .dark
-                                vm.settings.setMapTheme(next)
-                                Task { await vm.syncProfilePreferences() }
-                            } label: {
-                                Image(systemName: useDarkTiles ? "sun.max" : "moon")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(c.accent)
-                                    .frame(width: 40, height: 40)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(useDarkTiles ? "Switch map to light style" : "Switch map to dark style")
-
-                            Rectangle().fill(c.border).frame(width: 24, height: 1)
-
-                            Button {
-                                PiksHaptics.tap()
-                                detailedOsm.toggle()
-                            } label: {
-                                Image(systemName: detailedOsm ? "map" : "square.3.layers.3d")
-                                    .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(detailedOsm ? c.ink : c.accent)
-                                    .frame(width: 40, height: 40)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(detailedOsm ? "Switch to clean minimalist map" : "Switch to detailed OpenStreetMap")
+                        // Theme card: Light (liberty) / Dark (dark)
+                        Button {
+                            PiksHaptics.tap()
+                            let next: ThemeMode = useDarkTiles ? .light : .dark
+                            vm.settings.setMapTheme(next)
+                            Task { await vm.syncProfilePreferences() }
+                        } label: {
+                            Image(systemName: useDarkTiles ? "sun.max" : "moon")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                                .frame(width: 40, height: 40)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(useDarkTiles ? "Switch map to light style" : "Switch map to dark style")
                         .background(c.surface.opacity(0.93))
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
@@ -297,11 +276,11 @@ public struct PlacesScreen: View {
                                     .foregroundStyle(c.muted)
                             }
                             Spacer()
-                            if cluster.count > 1 && zoomLevel < 16.0 {
+                            if cluster.count > 1 && zoomLevel < placesMaxZoom - 1.0 {
                                 Button {
                                     PiksHaptics.tap()
                                     let target = cluster
-                                    let nextZ = min(detailedOsm ? 17.0 : 16.0, zoomLevel + 2.5)
+                                    let nextZ = min(placesMaxZoom, zoomLevel + 2.5)
                                     selectedCluster = nil
                                     mapCommand = .zoomToCluster(id: UUID(), lat: target.latitude, lng: target.longitude, nextZoom: nextZ)
                                 } label: {
@@ -388,197 +367,52 @@ public struct PlacesScreen: View {
     }
 }
 
-private final class ClusterAnnotation: NSObject, MKAnnotation {
+private final class ClusterAnnotation: MLNPointAnnotation {
     let cluster: PlaceCluster
-    var coordinate: CLLocationCoordinate2D {
-        CLLocationCoordinate2D(latitude: cluster.latitude, longitude: cluster.longitude)
-    }
-    var title: String? { "\(cluster.count) item\(cluster.count == 1 ? "" : "s")" }
 
     init(cluster: PlaceCluster) {
         self.cluster = cluster
+        super.init()
+        self.coordinate = CLLocationCoordinate2D(latitude: cluster.latitude, longitude: cluster.longitude)
+        self.title = "\(cluster.count) item\(cluster.count == 1 ? "" : "s")"
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 }
 
-/// High-speed RAM + Disk cached MKTileOverlay for both Esri Canvas and OpenStreetMap (with optional dark color matrix).
-/// Eliminates redundant network fetches & dark-mode re-filtering during panning/zooming for flicker-free rendering.
-private final class CachedPiksTileOverlay: MKTileOverlay {
-    private static let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    private static let ramCache: NSCache<NSString, NSData> = {
-        let c = NSCache<NSString, NSData>()
-        c.countLimit = 220
-        c.totalCostLimit = 28 * 1024 * 1024
-        return c
-    }()
-    private static let tileSession: URLSession = {
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let diskUrl = cachesDir.appendingPathComponent("piks_map_tiles", isDirectory: true)
-        let cache = URLCache(memoryCapacity: 24 * 1024 * 1024, diskCapacity: 80 * 1024 * 1024, directory: diskUrl)
-        let cfg = URLSessionConfiguration.default
-        cfg.urlCache = cache
-        cfg.requestCachePolicy = .returnCacheDataElseLoad
-        cfg.httpMaximumConnectionsPerHost = 8
-        cfg.httpAdditionalHeaders = ["User-Agent": "PiksIOS/1.0 (Self-Hosted Photo Library)"]
-        return URLSession(configuration: cfg)
-    }()
+private final class ClusterPinAnnotationView: MLNAnnotationView {
+    private let imageView = UIImageView()
 
-    private let cacheNamespace: String
-    private let applyDarkOsmFilter: Bool
-
-    init(urlTemplate: String, cacheNamespace: String, applyDarkOsmFilter: Bool = false) {
-        self.cacheNamespace = cacheNamespace
-        self.applyDarkOsmFilter = applyDarkOsmFilter
-        super.init(urlTemplate: urlTemplate)
-        self.tileSize = CGSize(width: 256, height: 256)
+    override init(annotation: (any MLNAnnotation)?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        isOpaque = false
+        backgroundColor = .clear
+        imageView.contentMode = .scaleAspectFit
+        addSubview(imageView)
     }
 
-    override func loadTile(at path: MKTileOverlayPath, result: @escaping (Data?, Error?) -> Void) {
-        let memKey = "\(cacheNamespace)_\(path.z)_\(path.x)_\(path.y)" as NSString
-        if let hit = Self.ramCache.object(forKey: memKey) {
-            result(hit as Data, nil)
-            return
-        }
-
-        let url = self.url(forTilePath: path)
-        var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 15)
-        req.setValue("PiksIOS/1.0 (Self-Hosted Photo Library)", forHTTPHeaderField: "User-Agent")
-
-        Self.tileSession.dataTask(with: req) { [applyDarkOsmFilter] data, _, error in
-            guard let data, error == nil else {
-                result(data, error)
-                return
-            }
-
-            let finalData: Data
-            if applyDarkOsmFilter, let ciImg = CIImage(data: data) {
-                let bias: CGFloat = 240.0 / 255.0
-                let filter = CIFilter(name: "CIColorMatrix")
-                filter?.setValue(ciImg, forKey: kCIInputImageKey)
-                filter?.setValue(CIVector(x: 0.5166, y: -1.2870, z: -0.1296, w: 0), forKey: "inputRVector")
-                filter?.setValue(CIVector(x: -0.3834, y: -0.3870, z: -0.1296, w: 0), forKey: "inputGVector")
-                filter?.setValue(CIVector(x: -0.3834, y: -1.2870, z: 0.7704, w: 0), forKey: "inputBVector")
-                filter?.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputAVector")
-                filter?.setValue(CIVector(x: bias, y: bias, z: bias, w: 0), forKey: "inputBiasVector")
-                if let out = filter?.outputImage,
-                   let cg = Self.ciContext.createCGImage(out, from: ciImg.extent),
-                   let png = UIImage(cgImage: cg).pngData() {
-                    finalData = png
-                } else {
-                    finalData = data
-                }
-            } else {
-                finalData = data
-            }
-
-            Self.ramCache.setObject(finalData as NSData, forKey: memKey, cost: finalData.count)
-            result(finalData, nil)
-        }.resume()
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 
-    private static func latLngToTileXY(latDeg: Double, lngDeg: Double, zoom: Int) -> (Int, Int) {
-        let n = Double(1 << zoom)
-        let clampedLat = min(85.0511, max(-85.0511, latDeg))
-        let latRad = clampedLat * .pi / 180.0
-        let maxCoord = (1 << zoom) - 1
-        let x = min(maxCoord, max(0, Int(floor((lngDeg + 180.0) / 360.0 * n))))
-        let y = min(maxCoord, max(0, Int(floor((1.0 - log(tan(latRad) + 1.0 / cos(latRad)) / .pi) / 2.0 * n))))
-        return (x, y)
-    }
-
-    /// Background-prefetches map tiles covering all user photo clusters into the persistent
-    /// URLCache + RAM cache so opening Places and zooming into photo areas is near-instant.
-    static func prefetchPhotoAreas(
-        points: [GeotaggedMedia],
-        useDarkTiles: Bool,
-        detailedOsm: Bool
-    ) async {
-        guard !points.isEmpty else { return }
-        let maxZ = detailedOsm ? 18 : 16
-        let zoomSpecs: [(Int, Int)] = [(4, 0), (7, 0), (10, 1), (12, 1), (14, 1)].filter { $0.0 <= maxZ }
-
-        var seenKeys = Set<String>()
-        var coords: [(Int, Int, Int)] = []
-        let cap = 96
-        outer: for (z, radius) in zoomSpecs {
-            let maxCoord = (1 << z) - 1
-            var seenCenters = Set<String>()
-            for pt in points {
-                let (cx, cy) = latLngToTileXY(latDeg: pt.latitude, lngDeg: pt.longitude, zoom: z)
-                let cKey = "\(cx)_\(cy)"
-                guard seenCenters.insert(cKey).inserted else { continue }
-                for dx in -radius...radius {
-                    for dy in -radius...radius {
-                        let tx = min(maxCoord, max(0, cx + dx))
-                        let ty = min(maxCoord, max(0, cy + dy))
-                        let k = "\(z)_\(tx)_\(ty)"
-                        if seenKeys.insert(k).inserted {
-                            coords.append((z, tx, ty))
-                            if coords.count >= cap { break outer }
-                        }
-                    }
-                }
-            }
-        }
-        guard !coords.isEmpty else { return }
-
-        let overlays: [CachedPiksTileOverlay]
-        if detailedOsm {
-            overlays = [
-                CachedPiksTileOverlay(
-                    urlTemplate: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-                    cacheNamespace: useDarkTiles ? "osm_dark" : "osm_light",
-                    applyDarkOsmFilter: useDarkTiles
-                )
-            ]
-        } else {
-            let baseSvc = useDarkTiles ? "World_Dark_Gray_Base" : "World_Light_Gray_Base"
-            let refSvc = useDarkTiles ? "World_Dark_Gray_Reference" : "World_Light_Gray_Reference"
-            overlays = [
-                CachedPiksTileOverlay(
-                    urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(baseSvc)/MapServer/tile/{z}/{y}/{x}",
-                    cacheNamespace: useDarkTiles ? "esri_dark_base" : "esri_light_base"
-                ),
-                CachedPiksTileOverlay(
-                    urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(refSvc)/MapServer/tile/{z}/{y}/{x}",
-                    cacheNamespace: useDarkTiles ? "esri_dark_ref" : "esri_light_ref"
-                ),
-            ]
-        }
-
-        let sem = AsyncSemaphore(value: 4)
-        await withTaskGroup(of: Void.self) { group in
-            for overlay in overlays {
-                for (z, x, y) in coords {
-                    let path = MKTileOverlayPath(x: x, y: y, z: z, contentScaleFactor: 1.0)
-                    let memKey = "\(overlay.cacheNamespace)_\(z)_\(x)_\(y)" as NSString
-                    if Self.ramCache.object(forKey: memKey) != nil { continue }
-                    let url = overlay.url(forTilePath: path)
-                    let req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
-                    if Self.tileSession.configuration.urlCache?.cachedResponse(for: req) != nil && !overlay.applyDarkOsmFilter {
-                        continue
-                    }
-                    group.addTask {
-                        await sem.wait()
-                        defer { Task { await sem.signal() } }
-                        guard !Task.isCancelled else { return }
-                        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                            overlay.loadTile(at: path) { _, _ in
-                                cont.resume()
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    func setPinImage(_ image: UIImage, bottomAnchored: Bool) {
+        bounds = CGRect(origin: .zero, size: image.size)
+        imageView.frame = bounds
+        imageView.image = image
+        centerOffset = bottomAnchored
+            ? CGVector(dx: 0, dy: -(image.size.height / 2.0 - 2.0))
+            : .zero
     }
 }
 
-private struct PiksTileMapView: UIViewRepresentable {
+private struct PiksMapLibreView: UIViewRepresentable {
     let clusters: [PlaceCluster]
     let geotaggedPoints: [GeotaggedMedia]
     let useDarkTiles: Bool
-    let detailedOsm: Bool
     let vaultUnlocked: Bool
     let prefetcher: MediaPrefetcher
     let accentColor: UIColor
@@ -591,33 +425,27 @@ private struct PiksTileMapView: UIViewRepresentable {
         Coordinator(parent: self)
     }
 
-    func makeUIView(context: Context) -> MKMapView {
-        let map = MKMapView()
+    func makeUIView(context: Context) -> MLNMapView {
+        let initialURL = useDarkTiles ? openFreeMapDarkStyleURL : openFreeMapLightStyleURL
+        let map = MLNMapView(frame: .zero, styleURL: initialURL)
         map.delegate = context.coordinator
-        map.mapType = .mutedStandard
-        map.overrideUserInterfaceStyle = useDarkTiles ? .dark : .light
-        map.backgroundColor = useDarkTiles
-            ? UIColor(red: 34/255, green: 38/255, blue: 44/255, alpha: 1)
-            : UIColor(red: 238/255, green: 240/255, blue: 244/255, alpha: 1)
-        map.showsCompass = true
-        map.showsUserLocation = false
+        map.minimumZoomLevel = placesMinZoom
+        map.maximumZoomLevel = placesMaxZoom
         map.isRotateEnabled = false
-        let initialStyleKey = "\(detailedOsm)_\(useDarkTiles)"
-        context.coordinator.lastStyleKey = initialStyleKey
-        applyOverlay(to: map, coordinator: context.coordinator)
+        map.isPitchEnabled = false
+        map.showsUserLocation = false
+        map.logoView.isHidden = true
+        map.attributionButton.isHidden = true
+        map.setCenter(CLLocationCoordinate2D(latitude: 20.0, longitude: 0.0), zoomLevel: 3.5, animated: false)
+        context.coordinator.lastDark = useDarkTiles
         return map
     }
 
-    func updateUIView(_ map: MKMapView, context: Context) {
+    func updateUIView(_ map: MLNMapView, context: Context) {
         context.coordinator.parent = self
-        let styleKey = "\(detailedOsm)_\(useDarkTiles)"
-        if context.coordinator.lastStyleKey != styleKey {
-            context.coordinator.lastStyleKey = styleKey
-            map.overrideUserInterfaceStyle = useDarkTiles ? .dark : .light
-            map.backgroundColor = useDarkTiles
-                ? UIColor(red: 34/255, green: 38/255, blue: 44/255, alpha: 1)
-                : UIColor(red: 238/255, green: 240/255, blue: 244/255, alpha: 1)
-            applyOverlay(to: map, coordinator: context.coordinator)
+        if context.coordinator.lastDark != useDarkTiles {
+            context.coordinator.lastDark = useDarkTiles
+            map.styleURL = useDarkTiles ? openFreeMapDarkStyleURL : openFreeMapLightStyleURL
         }
 
         // Diff annotations incrementally (never wipes unchanged pins -> zero marker flicker!)
@@ -639,8 +467,9 @@ private struct PiksTileMapView: UIViewRepresentable {
                 if desiredById[id] == nil {
                     toRemove.append(ann)
                     context.coordinator.activeAnnotations.removeValue(forKey: id)
-                } else if (accentChanged || vaultChanged), let view = map.view(for: ann) {
-                    context.coordinator.configurePinView(view, for: ann, in: map)
+                } else if (accentChanged || vaultChanged),
+                          let pinView = map.view(for: ann) as? ClusterPinAnnotationView {
+                    context.coordinator.configurePinView(pinView, for: ann, in: map)
                 }
             }
             if !toRemove.isEmpty {
@@ -668,42 +497,30 @@ private struct PiksTileMapView: UIViewRepresentable {
             context.coordinator.lastCommand = cmd
             switch cmd {
             case .zoomIn:
-                let span = map.region.span
-                let nextSpan = MKCoordinateSpan(
-                    latitudeDelta: max(0.002, span.latitudeDelta * 0.5),
-                    longitudeDelta: max(0.002, span.longitudeDelta * 0.5)
-                )
-                map.setRegion(MKCoordinateRegion(center: map.region.center, span: nextSpan), animated: true)
+                map.setZoomLevel(min(placesMaxZoom, map.zoomLevel + 1.0), animated: true)
             case .zoomOut:
-                let span = map.region.span
-                let nextSpan = MKCoordinateSpan(
-                    latitudeDelta: min(140.0, span.latitudeDelta * 2.0),
-                    longitudeDelta: min(170.0, span.longitudeDelta * 2.0)
-                )
-                map.setRegion(MKCoordinateRegion(center: map.region.center, span: nextSpan), animated: true)
+                map.setZoomLevel(max(placesMinZoom, map.zoomLevel - 1.0), animated: true)
             case .fitAll:
                 fitAllPoints(on: map, animated: true)
             case .zoomToCluster(_, let lat, let lng, let nextZoom):
-                let lngDelta = max(0.002, 360.0 / pow(2.0, nextZoom))
-                let latDelta = min(140.0, lngDelta * 0.8)
-                let region = MKCoordinateRegion(
-                    center: CLLocationCoordinate2D(latitude: lat, longitude: lng),
-                    span: MKCoordinateSpan(latitudeDelta: latDelta, longitudeDelta: lngDelta)
+                map.setCenter(
+                    CLLocationCoordinate2D(latitude: lat, longitude: lng),
+                    zoomLevel: min(placesMaxZoom, nextZoom),
+                    animated: true
                 )
-                map.setRegion(region, animated: true)
             }
         }
     }
 
-    private func fitAllPoints(on map: MKMapView, animated: Bool) {
+    private func fitAllPoints(on map: MLNMapView, animated: Bool) {
         guard !geotaggedPoints.isEmpty else { return }
         if geotaggedPoints.count == 1 {
             let pt = geotaggedPoints[0]
-            let r = MKCoordinateRegion(
-                center: CLLocationCoordinate2D(latitude: pt.latitude, longitude: pt.longitude),
-                span: MKCoordinateSpan(latitudeDelta: 0.08, longitudeDelta: 0.08)
+            map.setCenter(
+                CLLocationCoordinate2D(latitude: pt.latitude, longitude: pt.longitude),
+                zoomLevel: 13.0,
+                animated: animated
             )
-            map.setRegion(r, animated: animated)
             return
         }
         var minLat = Double.greatestFiniteMagnitude
@@ -716,53 +533,17 @@ private struct PiksTileMapView: UIViewRepresentable {
             minLng = min(minLng, p.longitude)
             maxLng = max(maxLng, p.longitude)
         }
-        let latSpan = min(150.0, max(0.04, (maxLat - minLat) * 1.36))
-        let lngSpan = min(175.0, max(0.04, (maxLng - minLng) * 1.36))
-        let center = CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2.0, longitude: (minLng + maxLng) / 2.0)
-        map.setRegion(MKCoordinateRegion(center: center, span: MKCoordinateSpan(latitudeDelta: latSpan, longitudeDelta: lngSpan)), animated: animated)
+        let bounds = MLNCoordinateBounds(
+            sw: CLLocationCoordinate2D(latitude: minLat, longitude: minLng),
+            ne: CLLocationCoordinate2D(latitude: maxLat, longitude: maxLng)
+        )
+        let padding = UIEdgeInsets(top: 90, left: 48, bottom: 72, right: 64)
+        map.setVisibleCoordinateBounds(bounds, edgePadding: padding, animated: animated, completionHandler: nil)
     }
 
-    private func applyOverlay(to map: MKMapView, coordinator: Coordinator) {
-        map.removeOverlays(map.overlays)
-        if detailedOsm {
-            let osmTemplate = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-            let overlay = CachedPiksTileOverlay(
-                urlTemplate: osmTemplate,
-                cacheNamespace: useDarkTiles ? "osm_dark" : "osm_light",
-                applyDarkOsmFilter: useDarkTiles
-            )
-            overlay.canReplaceMapContent = true
-            overlay.minimumZ = 0
-            overlay.maximumZ = 19
-            map.addOverlay(overlay, level: .aboveLabels)
-        } else {
-            let baseService = useDarkTiles ? "World_Dark_Gray_Base" : "World_Light_Gray_Base"
-            let refService = useDarkTiles ? "World_Dark_Gray_Reference" : "World_Light_Gray_Reference"
-
-            let baseOverlay = CachedPiksTileOverlay(
-                urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(baseService)/MapServer/tile/{z}/{y}/{x}",
-                cacheNamespace: useDarkTiles ? "esri_dark_base" : "esri_light_base"
-            )
-            baseOverlay.canReplaceMapContent = true
-            baseOverlay.minimumZ = 0
-            baseOverlay.maximumZ = 16
-            map.addOverlay(baseOverlay, level: .aboveLabels)
-
-            // Esri World Gray Reference overlay provides crisp city/country labels cleanly on top of base tiles
-            let refOverlay = CachedPiksTileOverlay(
-                urlTemplate: "https://services.arcgisonline.com/arcgis/rest/services/Canvas/\(refService)/MapServer/tile/{z}/{y}/{x}",
-                cacheNamespace: useDarkTiles ? "esri_dark_ref" : "esri_light_ref"
-            )
-            refOverlay.canReplaceMapContent = false
-            refOverlay.minimumZ = 0
-            refOverlay.maximumZ = 16
-            map.addOverlay(refOverlay, level: .aboveLabels)
-        }
-    }
-
-    final class Coordinator: NSObject, MKMapViewDelegate {
-        var parent: PiksTileMapView
-        var lastStyleKey = ""
+    final class Coordinator: NSObject, MLNMapViewDelegate {
+        var parent: PiksMapLibreView
+        var lastDark = false
         var lastAccentKey = ""
         var lastVaultUnlocked = false
         var lastClusterIds: [String] = []
@@ -774,57 +555,48 @@ private struct PiksTileMapView: UIViewRepresentable {
         /// Photos whose pin already popped in; regrouping on zoom or panning back reuses them without animating
         var poppedPinKeys = Set<String>()
 
-        init(parent: PiksTileMapView) {
+        init(parent: PiksMapLibreView) {
             self.parent = parent
             self.lastVaultUnlocked = parent.vaultUnlocked
         }
 
-        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
-            if let tile = overlay as? MKTileOverlay {
-                return MKTileOverlayRenderer(tileOverlay: tile)
-            }
-            return MKOverlayRenderer(overlay: overlay)
-        }
-
-        func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
-            let lngDelta = max(0.0001, mapView.region.span.longitudeDelta)
-            let zoom = log2(360.0 / lngDelta)
+        func mapView(_ mapView: MLNMapView, regionDidChangeAnimated animated: Bool) {
+            let zoom = mapView.zoomLevel
             if abs(zoom - lastEmittedZoom) >= 0.6 {
                 lastEmittedZoom = zoom
                 parent.onZoomChanged(zoom)
             }
         }
 
-        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+        func mapView(_ mapView: MLNMapView, viewFor annotation: MLNAnnotation) -> MLNAnnotationView? {
             guard let clusterAnn = annotation as? ClusterAnnotation else { return nil }
             let reuseId = "PiksClusterPin"
-            let view = mapView.dequeueReusableAnnotationView(withIdentifier: reuseId)
-                ?? MKAnnotationView(annotation: clusterAnn, reuseIdentifier: reuseId)
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: reuseId) as? ClusterPinAnnotationView)
+                ?? ClusterPinAnnotationView(annotation: clusterAnn, reuseIdentifier: reuseId)
             view.annotation = clusterAnn
-            view.canShowCallout = false
             configurePinView(view, for: clusterAnn, in: mapView)
             return view
         }
 
-        func configurePinView(_ view: MKAnnotationView, for clusterAnn: ClusterAnnotation, in mapView: MKMapView) {
+        func configurePinView(_ view: ClusterPinAnnotationView, for clusterAnn: ClusterAnnotation, in mapView: MLNMapView) {
             let cluster = clusterAnn.cluster
             let coverItem = cluster.items.first?.item
             let canShowThumb = coverItem != nil && (!coverItem!.isEncrypted || parent.vaultUnlocked)
 
             if canShowThumb, let item = coverItem,
                let cachedThumb = parent.prefetcher.cachedThumbnail(mediaId: item.id, isEncrypted: item.isEncrypted) {
-                view.image = photoClusterPinImage(
+                let img = photoClusterPinImage(
                     mediaId: item.id,
                     thumb: cachedThumb,
                     count: cluster.count,
                     accentColor: parent.accentColor
                 )
-                view.centerOffset = CGPoint(x: 0, y: -30)
+                view.setPinImage(img, bottomAnchored: true)
                 return
             }
 
-            view.image = clusterPinImage(count: cluster.count, accentColor: parent.accentColor)
-            view.centerOffset = .zero
+            let fallback = clusterPinImage(count: cluster.count, accentColor: parent.accentColor)
+            view.setPinImage(fallback, bottomAnchored: false)
 
             if canShowThumb, let item = coverItem {
                 let targetClusterId = cluster.id
@@ -836,31 +608,31 @@ private struct PiksTileMapView: UIViewRepresentable {
                     await MainActor.run {
                         guard let self, let mapView, let clusterAnn else { return }
                         guard self.activeAnnotations[targetClusterId] === clusterAnn else { return }
-                        if let currentView = mapView.view(for: clusterAnn) {
-                            currentView.image = self.photoClusterPinImage(
+                        if let currentView = mapView.view(for: clusterAnn) as? ClusterPinAnnotationView {
+                            let img = self.photoClusterPinImage(
                                 mediaId: item.id,
                                 thumb: loaded,
                                 count: count,
                                 accentColor: accent
                             )
-                            currentView.centerOffset = CGPoint(x: 0, y: -30)
+                            currentView.setPinImage(img, bottomAnchored: true)
                         }
                     }
                 }
             }
         }
 
-        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-            if let ann = view.annotation as? ClusterAnnotation {
+        func mapView(_ mapView: MLNMapView, didSelect annotation: MLNAnnotation) {
+            if let ann = annotation as? ClusterAnnotation {
                 parent.onSelectCluster(ann.cluster)
                 mapView.deselectAnnotation(ann, animated: false)
             }
         }
 
         /// Pins grow out of their location point with a springy pop the first time their photo appears.
-        func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
+        func mapView(_ mapView: MLNMapView, didAdd annotationViews: [MLNAnnotationView]) {
             var index = 0
-            for view in views {
+            for view in annotationViews {
                 guard let ann = view.annotation as? ClusterAnnotation else { continue }
                 let popKey = ann.cluster.items.first?.item.id ?? ann.cluster.id
                 guard poppedPinKeys.insert(popKey).inserted else { continue }

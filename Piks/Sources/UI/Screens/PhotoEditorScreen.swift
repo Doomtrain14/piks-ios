@@ -27,10 +27,11 @@ public struct PhotoEditorScreen: View {
     @State private var activeTab: EditorTab = .crop
     @State private var activeAdjust: AdjustChannel = .exposure
     @State private var exporting = false
+    @State private var showDiscardConfirm = false
     @State private var previewRenderTask: Task<Void, Never>? = nil
-    @State private var spinOffset: Double = 0
-    @State private var flipXScale: CGFloat = 1
-    @State private var flipYScale: CGFloat = 1
+    @State private var needsAnotherPreviewRender = false
+    /// Continuous cumulative 90° angle so 270° -> 0° rotates smoothly +90° forward instead of whipping -270°.
+    @State private var cumulativeRot90: Double = 0
     @Namespace private var tabNamespace
 
     private enum EditorTab {
@@ -54,45 +55,60 @@ public struct PhotoEditorScreen: View {
     private static let studioBg = Color(hex: 0x0A0A0D)
     private static let deckBg = Color(hex: 0x141418)
 
-    private func commitEdit(_ next: PhotoEditParams) {
+    private func requestClose() {
+        guard !exporting else { return }
+        if params.hasChanges {
+            showDiscardConfirm = true
+        } else {
+            vm.editingMedia = nil
+        }
+    }
+
+    private func syncCumulativeRotation(_ targetDegrees: Int) {
+        let currentMod = ((Int(cumulativeRot90.rounded()) % 360) + 360) % 360
+        let targetMod = ((targetDegrees % 360) + 360) % 360
+        var delta = targetMod - currentMod
+        if delta > 180 { delta -= 360 }
+        if delta < -180 { delta += 360 }
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+            cumulativeRot90 += Double(delta)
+        }
+    }
+
+    private func commitEdit(_ next: PhotoEditParams, rotationStepDelta: Double? = nil) {
         guard next != params else { return }
         undoStack = Array((undoStack + [params]).suffix(30))
         redoStack = []
-        params = next
+        if let step = rotationStepDelta {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
+                cumulativeRot90 += step
+                params = next
+            }
+        } else {
+            syncCumulativeRotation(next.rotationDegrees)
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+                params = next
+            }
+        }
     }
 
     private func undo() {
         guard let prev = undoStack.popLast() else { return }
         PiksHaptics.tick()
         redoStack = Array((redoStack + [params]).suffix(30))
-        params = prev
+        syncCumulativeRotation(prev.rotationDegrees)
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            params = prev
+        }
     }
 
     private func redo() {
         guard let next = redoStack.popLast() else { return }
         PiksHaptics.tick()
         undoStack = Array((undoStack + [params]).suffix(30))
-        params = next
-    }
-
-    private func triggerSpin(from degrees: Double) {
-        spinOffset = degrees
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.72)) {
-            spinOffset = 0
-        }
-    }
-
-    private func triggerFlipX() {
-        flipXScale = -0.35
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) {
-            flipXScale = 1
-        }
-    }
-
-    private func triggerFlipY() {
-        flipYScale = -0.35
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.68)) {
-            flipYScale = 1
+        syncCumulativeRotation(next.rotationDegrees)
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.84)) {
+            params = next
         }
     }
 
@@ -102,7 +118,7 @@ public struct PhotoEditorScreen: View {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
                     Button {
-                        vm.editingMedia = nil
+                        requestClose()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 16, weight: .semibold))
@@ -225,7 +241,7 @@ public struct PhotoEditorScreen: View {
             .padding(.vertical, 10)
             .background(Self.studioBg)
 
-            // Main live preview stage + interactive draggable crop frame + straighten grid + compare badge
+            // Main live preview stage — all geometry transforms (rotate, flip, straighten) run purely on GPU at 120fps
             GeometryReader { geo in
                 ZStack {
                     Self.studioBg
@@ -237,18 +253,61 @@ public struct PhotoEditorScreen: View {
                             width: max(1, geo.size.width - 32),
                             height: max(1, geo.size.height - 16)
                         )
-                        let fitted = fittedImageRect(stageSize: stageSize, imageSize: img.size)
+                        let isQuarterTurn = !comparingOriginal && (((params.rotationDegrees % 180) + 180) % 180 != 0)
+                        let rotSize = isQuarterTurn
+                            ? CGSize(width: img.size.height, height: img.size.width)
+                            : img.size
+                        let baseFitted = fittedImageRect(stageSize: stageSize, imageSize: img.size)
+                        let fitted = fittedImageRect(stageSize: stageSize, imageSize: rotSize)
+                        let fitRatio: CGFloat = (isQuarterTurn && baseFitted.height > 0.5)
+                            ? (fitted.width / baseFitted.height)
+                            : 1.0
+                        let straightenDeg: Double = comparingOriginal ? 0 : Double(params.straightenDegrees)
+                        let straightenZoom: CGFloat = comparingOriginal ? 1.0 : CGFloat(
+                            PhotoEditParams.straightenAutoScale(
+                                angleDegrees: params.straightenDegrees,
+                                width: Float(rotSize.width),
+                                height: Float(rotSize.height)
+                            )
+                        )
+                        let vigAlpha: Double = comparingOriginal ? 0 : Double(min(100, max(0, params.vignette)) / 100.0)
 
                         ZStack {
-                            Image(uiImage: img)
-                                .resizable()
-                                .scaledToFit()
-                                .frame(width: stageSize.width, height: stageSize.height)
-                                .rotationEffect(.degrees(comparingOriginal ? 0 : spinOffset))
-                                .scaleEffect(
-                                    x: comparingOriginal ? 1 : flipXScale,
-                                    y: comparingOriginal ? 1 : flipYScale
-                                )
+                            // Clipped photo frame matches exact rotated photo bounds so straightening
+                            // rotates cleanly inside the frame with zero corner bleed
+                            ZStack {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .frame(width: max(1, baseFitted.width), height: max(1, baseFitted.height))
+                                    // Inner GPU layer: continuous 90° rotation + fit scale
+                                    .rotationEffect(.degrees(comparingOriginal ? 0 : cumulativeRot90))
+                                    .scaleEffect(fitRatio)
+                                    // Middle GPU layer: H/V flip in post-rotation screen axes
+                                    .scaleEffect(
+                                        x: (!comparingOriginal && params.flipHorizontal) ? -1 : 1,
+                                        y: (!comparingOriginal && params.flipVertical) ? -1 : 1
+                                    )
+                                    // Outer GPU layer: direct 120fps straighten + auto-zoom
+                                    .rotationEffect(.degrees(straightenDeg))
+                                    .scaleEffect(straightenZoom)
+
+                                // Live 120fps GPU radial vignette overlay
+                                if vigAlpha > 0.01 {
+                                    RadialGradient(
+                                        stops: [
+                                            .init(color: .clear, location: 0.40),
+                                            .init(color: .black.opacity(vigAlpha * 0.28), location: 0.78),
+                                            .init(color: .black.opacity(vigAlpha * 0.84), location: 1.0),
+                                        ],
+                                        center: .center,
+                                        startRadius: 0,
+                                        endRadius: max(fitted.width, fitted.height) * 0.68
+                                    )
+                                    .allowsHitTesting(false)
+                                }
+                            }
+                            .frame(width: max(1, fitted.width), height: max(1, fitted.height))
+                            .clipped()
 
                             // Live alignment grid while dragging the Straighten slider
                             if straighteningActive && !comparingOriginal && fitted.width > 1 && fitted.height > 1 {
@@ -394,6 +453,14 @@ public struct PhotoEditorScreen: View {
         .onDisappear {
             previewRenderTask?.cancel()
         }
+        .alert("Discard edits?", isPresented: $showDiscardConfirm) {
+            Button("Keep editing", role: .cancel) {}
+            Button("Discard", role: .destructive) {
+                vm.editingMedia = nil
+            }
+        } message: {
+            Text("You have unsaved changes to this photo. Discard them and exit?")
+        }
     }
 
     // MARK: - Studio Tab Panels
@@ -450,7 +517,11 @@ public struct PhotoEditorScreen: View {
                         get: { params.straightenDegrees },
                         set: { v in
                             if dragStartParams == nil { dragStartParams = params }
-                            params.straightenDegrees = abs(v) < 0.8 ? 0 : v
+                            let snapped = abs(v) < 0.35 ? 0 : v
+                            if snapped == 0 && params.straightenDegrees != 0 {
+                                PiksHaptics.tick()
+                            }
+                            params.straightenDegrees = snapped
                         }
                     ),
                     in: -45...45,
@@ -473,14 +544,12 @@ public struct PhotoEditorScreen: View {
                 editorQuickAction(icon: "rotate.left", label: "Rotate L") {
                     PiksHaptics.tap()
                     selectedAspect = .free
-                    triggerSpin(from: 90)
-                    commitEdit(params.rotatedLeft())
+                    commitEdit(params.rotatedLeft(), rotationStepDelta: -90)
                 }
                 editorQuickAction(icon: "rotate.right", label: "Rotate R") {
                     PiksHaptics.tap()
                     selectedAspect = .free
-                    triggerSpin(from: -90)
-                    commitEdit(params.rotatedRight())
+                    commitEdit(params.rotatedRight(), rotationStepDelta: 90)
                 }
                 editorQuickAction(
                     icon: "arrow.left.and.right.righttriangle.left.righttriangle.right",
@@ -488,7 +557,6 @@ public struct PhotoEditorScreen: View {
                     active: params.flipHorizontal
                 ) {
                     PiksHaptics.tap()
-                    triggerFlipX()
                     commitEdit(params.toggledFlip())
                 }
                 editorQuickAction(
@@ -497,7 +565,6 @@ public struct PhotoEditorScreen: View {
                     active: params.flipVertical
                 ) {
                     PiksHaptics.tap()
-                    triggerFlipY()
                     commitEdit(params.toggledFlipVertical())
                 }
             }
@@ -684,8 +751,10 @@ public struct PhotoEditorScreen: View {
         }
     }
 
+    /// Only color/filter/sharpen require CoreImage preview re-rendering; geometry (rotate, flip, straighten)
+    /// and vignette run directly on GPU at 120fps.
     private var previewRenderSignature: String {
-        "\(params.rotationDegrees)_\(params.straightenDegrees)_\(params.flipHorizontal)_\(params.flipVertical)_\(params.exposure)_\(params.brightness)_\(params.contrast)_\(params.saturation)_\(params.warmth)_\(params.tint)_\(params.fade)_\(params.vignette)_\(params.sharpen)_\(params.filter.rawValue)_\(params.filterIntensity)"
+        "\(params.exposure)_\(params.brightness)_\(params.contrast)_\(params.saturation)_\(params.warmth)_\(params.tint)_\(params.fade)_\(params.sharpen)_\(params.filter.rawValue)_\(params.filterIntensity)"
     }
 
     private func fittedImageRect(stageSize: CGSize, imageSize: CGSize) -> CGRect {
@@ -904,18 +973,33 @@ public struct PhotoEditorScreen: View {
     }
 
     private func schedulePreviewRender() {
-        previewRenderTask?.cancel()
-        guard let base = previewBaseImage ?? sourceImage else { return }
-        let currentParams = params
+        // Latest-wins coalescing loop: never cancels an in-flight GPU render mid-slide (zero starvation/stutter)
+        if previewRenderTask != nil {
+            needsAnotherPreviewRender = true
+            return
+        }
         previewRenderTask = Task {
-            try? await Task.sleep(nanoseconds: 16_000_000)
-            guard !Task.isCancelled else { return }
-            let rendered = await Task.detached(priority: .userInitiated) {
-                // Keep preview uncropped so the interactive CropOverlay sits directly over the full rotated/color-adjusted frame
-                PhotoEditEngine.render(image: base, params: currentParams, applyCrop: false)
-            }.value
-            guard !Task.isCancelled, let rendered else { return }
-            previewImage = rendered
+            repeat {
+                needsAnotherPreviewRender = false
+                guard let base = previewBaseImage ?? sourceImage else { break }
+                var colorOnly = params
+                colorOnly.rotationDegrees = 0
+                colorOnly.straightenDegrees = 0
+                colorOnly.flipHorizontal = false
+                colorOnly.flipVertical = false
+                colorOnly.vignette = 0
+                if !colorOnly.hasColorChanges && colorOnly.sharpen <= 0.05 {
+                    previewImage = base
+                } else {
+                    let snapshot = colorOnly
+                    let rendered = await Task.detached(priority: .userInitiated) {
+                        PhotoEditEngine.render(image: base, params: snapshot, applyCrop: false)
+                    }.value
+                    guard !Task.isCancelled else { break }
+                    if let rendered { previewImage = rendered }
+                }
+            } while needsAnotherPreviewRender && !Task.isCancelled
+            previewRenderTask = nil
         }
     }
 

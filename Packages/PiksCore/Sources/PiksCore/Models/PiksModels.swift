@@ -1005,6 +1005,7 @@ public struct PlacesResponse: Codable, Sendable {
 
 public struct PlaceNameResponse: Codable, Equatable, Sendable {
     public let label: String?
+    public let establishment: String?
     public let city: String?
     public let region: String?
     public let country: String?

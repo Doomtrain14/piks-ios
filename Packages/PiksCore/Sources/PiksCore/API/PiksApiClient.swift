@@ -324,13 +324,14 @@ public final class PiksApiClient: @unchecked Sendable {
         return resp.items
     }
 
-    public func getPlaceName(lat: Double, lng: Double) async throws -> PlaceNameResponse {
+    public func getPlaceName(lat: Double, lng: Double, detail: String = "poi") async throws -> PlaceNameResponse {
         try await requestJSON(
             method: "GET",
             path: "/api/media/place-name",
             queryItems: [
-                URLQueryItem(name: "lat", value: String(format: "%.4f", lat)),
-                URLQueryItem(name: "lng", value: String(format: "%.4f", lng)),
+                URLQueryItem(name: "lat", value: String(format: "%.5f", lat)),
+                URLQueryItem(name: "lng", value: String(format: "%.5f", lng)),
+                URLQueryItem(name: "detail", value: detail),
             ]
         )
     }

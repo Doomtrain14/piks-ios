@@ -185,22 +185,122 @@ public struct GeotaggedMedia: Equatable, Sendable {
     }
 }
 
+public struct PlaceCameraTarget: Equatable, Sendable {
+    public let latitude: Double
+    public let longitude: Double
+    public let zoom: Double
+
+    public init(latitude: Double, longitude: Double, zoom: Double) {
+        self.latitude = latitude
+        self.longitude = longitude
+        self.zoom = zoom
+    }
+}
+
 public struct PlaceCluster: Equatable, Identifiable, Sendable {
     public let id: String
     public let latitude: Double
     public let longitude: Double
     public let items: [GeotaggedMedia]
 
+    public init(id: String, latitude: Double, longitude: Double, items: [GeotaggedMedia]) {
+        self.id = id
+        self.latitude = latitude
+        self.longitude = longitude
+        self.items = items
+    }
+
     public var coverItem: MediaItem { items[0].item }
     public var count: Int { items.count }
 }
 
 public enum PlaceClusterer {
+    public static let initialMinZoom: Double = 5.5
+    public static let initialMaxZoom: Double = 11.0
+    public static let fitAllMinZoom: Double = 2.0
+
     public static func isValidCoordinate(lat: Double?, lng: Double?) -> Bool {
         guard let lat, let lng, lat.isFinite, lng.isFinite else { return false }
         guard lat >= -90.0 && lat <= 90.0 && lng >= -180.0 && lng <= 180.0 else { return false }
         if lat == 0.0 && lng == 0.0 { return false }
         return true
+    }
+
+    public static func isColocated(_ cluster: PlaceCluster) -> Bool {
+        guard cluster.items.count > 1 else { return true }
+        var minLat = Double.greatestFiniteMagnitude
+        var maxLat = -Double.greatestFiniteMagnitude
+        var minLng = Double.greatestFiniteMagnitude
+        var maxLng = -Double.greatestFiniteMagnitude
+        for p in cluster.items {
+            if p.latitude < minLat { minLat = p.latitude }
+            if p.latitude > maxLat { maxLat = p.latitude }
+            if p.longitude < minLng { minLng = p.longitude }
+            if p.longitude > maxLng { maxLng = p.longitude }
+        }
+        return (maxLat - minLat) <= 0.0018 && (maxLng - minLng) <= 0.0018
+    }
+
+    private static func mercatorLatRad(_ lat: Double) -> Double {
+        let clamped = min(85.0, max(-85.0, lat))
+        return log(tan(.pi / 4.0 + clamped * .pi / 360.0))
+    }
+
+    private static func fitZoomForPoints(
+        _ points: [GeotaggedMedia],
+        viewWidthPt: Double,
+        viewHeightPt: Double,
+        minZoom: Double,
+        maxZoom: Double
+    ) -> PlaceCameraTarget {
+        var minLat = Double.greatestFiniteMagnitude
+        var maxLat = -Double.greatestFiniteMagnitude
+        var minLng = Double.greatestFiniteMagnitude
+        var maxLng = -Double.greatestFiniteMagnitude
+        for p in points {
+            if p.latitude < minLat { minLat = p.latitude }
+            if p.latitude > maxLat { maxLat = p.latitude }
+            if p.longitude < minLng { minLng = p.longitude }
+            if p.longitude > maxLng { maxLng = p.longitude }
+        }
+        let centerLat = (minLat + maxLat) / 2.0
+        let centerLng = (minLng + maxLng) / 2.0
+        if points.count <= 1 || ((maxLat - minLat) < 1e-5 && (maxLng - minLng) < 1e-5) {
+            return PlaceCameraTarget(latitude: centerLat, longitude: centerLng, zoom: maxZoom)
+        }
+        let availW = max(120.0, viewWidthPt - 112.0)
+        let availH = max(120.0, viewHeightPt - 162.0)
+        let latFrac = abs(mercatorLatRad(maxLat) - mercatorLatRad(minLat)) / .pi
+        let lngFrac = abs(maxLng - minLng) / 360.0
+        let latZoom = latFrac > 1e-7 ? log2(availH / (512.0 * latFrac)) : maxZoom
+        let lngZoom = lngFrac > 1e-7 ? log2(availW / (512.0 * lngFrac)) : maxZoom
+        let zoom = min(maxZoom, max(minZoom, min(latZoom, lngZoom)))
+        return PlaceCameraTarget(latitude: centerLat, longitude: centerLng, zoom: zoom)
+    }
+
+    public static func computeCameraTarget(
+        points: [GeotaggedMedia],
+        viewWidthPt: Double = 390.0,
+        viewHeightPt: Double = 640.0,
+        initial: Bool = true
+    ) -> PlaceCameraTarget? {
+        guard !points.isEmpty else { return nil }
+        let minZ = initial ? initialMinZoom : fitAllMinZoom
+        let maxZ = initialMaxZoom
+        let full = fitZoomForPoints(points, viewWidthPt: viewWidthPt, viewHeightPt: viewHeightPt, minZoom: fitAllMinZoom, maxZoom: maxZ)
+        if !initial || full.zoom >= minZ {
+            return PlaceCameraTarget(latitude: full.latitude, longitude: full.longitude, zoom: min(maxZ, max(minZ, full.zoom)))
+        }
+        var bestGroup: [GeotaggedMedia] = [points[0]]
+        for anchor in points {
+            let nearby = points.filter {
+                abs($0.latitude - anchor.latitude) <= 3.0 && abs($0.longitude - anchor.longitude) <= 3.0
+            }
+            if nearby.count > bestGroup.count {
+                bestGroup = nearby
+            }
+        }
+        return fitZoomForPoints(bestGroup, viewWidthPt: viewWidthPt, viewHeightPt: viewHeightPt, minZoom: minZ, maxZoom: maxZ)
     }
 
     public static func cluster(points: [GeotaggedMedia], zoomLevel: Double) -> [PlaceCluster] {

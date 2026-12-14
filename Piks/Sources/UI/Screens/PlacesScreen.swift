@@ -5,7 +5,7 @@ import MapLibre
 import PiksCore
 
 private let openFreeMapLightStyleURL = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
-private let openFreeMapDarkStyleURL = URL(string: "https://tiles.openfreemap.org/styles/dark")!
+private let openFreeMapDarkStyleURL = URL(string: "https://tiles.openfreemap.org/styles/fiord")!
 private let placesMinZoom: Double = 1.5
 private let placesMaxZoom: Double = 19.0
 
@@ -17,7 +17,7 @@ private enum PlacesMapCommand: Equatable {
 }
 
 /// Interactive Places map powered by MapLibre Native + OpenFreeMap vector tiles:
-/// - `liberty` style for light mode and `dark` style for dark mode (backed by OpenStreetMap, zero API key)
+/// - `liberty` style for light mode and `fiord` style for dark mode (backed by OpenStreetMap, zero API key)
 /// - Top floating photo/place summary pill + Refresh button
 /// - Bottom-right Light/Dark theme and zoom (+, -, Fit All) controls
 /// - Bottom-left attribution pill & centered Unlock Vault CTA when encrypted items are locked
@@ -72,17 +72,23 @@ public struct PlacesScreen: View {
                 onSelectCluster: { cluster in
                     PiksHaptics.tap()
                     selectedCluster = cluster
-                    clusterPlaceName = cluster.items.compactMap(\.item.placeName).first
-                        ?? vm.container.placeNameResolver.cachedLabel(
-                            lat: cluster.latitude,
-                            lng: cluster.longitude
-                        )
-                    Task {
-                        if clusterPlaceName == nil || clusterPlaceName?.isEmpty == true {
-                            clusterPlaceName = await vm.container.placeNameResolver.resolve(
+                    let detail = PlaceClusterer.isColocated(cluster) ? "poi" : "area"
+                    let cached = vm.container.placeNameResolver.cachedLabel(
+                        lat: cluster.latitude,
+                        lng: cluster.longitude,
+                        detail: detail
+                    )
+                    clusterPlaceName = cached ?? cluster.items.compactMap(\.item.placeName).first
+                    if cached == nil {
+                        let targetId = cluster.id
+                        Task {
+                            if let fresh = await vm.container.placeNameResolver.resolve(
                                 lat: cluster.latitude,
-                                lng: cluster.longitude
-                            )
+                                lng: cluster.longitude,
+                                detail: detail
+                            ), !fresh.isEmpty, selectedCluster?.id == targetId {
+                                clusterPlaceName = fresh
+                            }
                         }
                     }
                 }
@@ -488,7 +494,7 @@ private struct PiksMapLibreView: UIViewRepresentable {
 
             if !context.coordinator.didFitInitialRegion && !geotaggedPoints.isEmpty {
                 context.coordinator.didFitInitialRegion = true
-                fitAllPoints(on: map, animated: false)
+                framePoints(on: map, coordinator: context.coordinator, initial: true, animated: false)
             }
         }
 
@@ -501,7 +507,7 @@ private struct PiksMapLibreView: UIViewRepresentable {
             case .zoomOut:
                 map.setZoomLevel(max(placesMinZoom, map.zoomLevel - 1.0), animated: true)
             case .fitAll:
-                fitAllPoints(on: map, animated: true)
+                framePoints(on: map, coordinator: context.coordinator, initial: false, animated: true)
             case .zoomToCluster(_, let lat, let lng, let nextZoom):
                 map.setCenter(
                     CLLocationCoordinate2D(latitude: lat, longitude: lng),
@@ -512,33 +518,26 @@ private struct PiksMapLibreView: UIViewRepresentable {
         }
     }
 
-    private func fitAllPoints(on map: MLNMapView, animated: Bool) {
+    private func framePoints(on map: MLNMapView, coordinator: Coordinator, initial: Bool, animated: Bool) {
         guard !geotaggedPoints.isEmpty else { return }
-        if geotaggedPoints.count == 1 {
-            let pt = geotaggedPoints[0]
-            map.setCenter(
-                CLLocationCoordinate2D(latitude: pt.latitude, longitude: pt.longitude),
-                zoomLevel: 13.0,
-                animated: animated
-            )
-            return
-        }
-        var minLat = Double.greatestFiniteMagnitude
-        var maxLat = -Double.greatestFiniteMagnitude
-        var minLng = Double.greatestFiniteMagnitude
-        var maxLng = -Double.greatestFiniteMagnitude
-        for p in geotaggedPoints {
-            minLat = min(minLat, p.latitude)
-            maxLat = max(maxLat, p.latitude)
-            minLng = min(minLng, p.longitude)
-            maxLng = max(maxLng, p.longitude)
-        }
-        let bounds = MLNCoordinateBounds(
-            sw: CLLocationCoordinate2D(latitude: minLat, longitude: minLng),
-            ne: CLLocationCoordinate2D(latitude: maxLat, longitude: maxLng)
+        let widthPt = map.bounds.width > 0 ? Double(map.bounds.width) : 390.0
+        let heightPt = map.bounds.height > 0 ? Double(map.bounds.height) : 640.0
+        guard let target = PlaceClusterer.computeCameraTarget(
+            points: geotaggedPoints,
+            viewWidthPt: widthPt,
+            viewHeightPt: heightPt,
+            initial: initial
+        ) else { return }
+        coordinator.lastEmittedZoom = target.zoom
+        map.setCenter(
+            CLLocationCoordinate2D(latitude: target.latitude, longitude: target.longitude),
+            zoomLevel: target.zoom,
+            animated: animated
         )
-        let padding = UIEdgeInsets(top: 90, left: 48, bottom: 72, right: 64)
-        map.setVisibleCoordinateBounds(bounds, edgePadding: padding, animated: animated, completionHandler: nil)
+        let emit = onZoomChanged
+        DispatchQueue.main.async {
+            emit(target.zoom)
+        }
     }
 
     final class Coordinator: NSObject, MLNMapViewDelegate {

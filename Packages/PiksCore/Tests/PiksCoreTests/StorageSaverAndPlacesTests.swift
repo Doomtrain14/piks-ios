@@ -51,6 +51,36 @@ final class StorageSaverAndPlacesTests: XCTestCase {
         XCTAssertEqual(clusters.map(\.count).sorted(), [1, 2])
     }
 
+    func testPlaceClustererComputesBoundedInitialCameraAndColocation() {
+        let spotA = GeotaggedMedia(item: MediaItem(id: "a"), latitude: 14.5528, longitude: 121.0214)
+        let spotB = GeotaggedMedia(item: MediaItem(id: "b"), latitude: 14.5535, longitude: 121.0220)
+        let regional = GeotaggedMedia(item: MediaItem(id: "c"), latitude: 15.1450, longitude: 120.5887)
+        let tokyo = GeotaggedMedia(item: MediaItem(id: "d"), latitude: 35.6762, longitude: 139.6503)
+
+        let fewTarget = PlaceClusterer.computeCameraTarget(points: [spotA, spotB], initial: true)
+        XCTAssertNotNil(fewTarget)
+        XCTAssertEqual(fewTarget!.zoom, PlaceClusterer.initialMaxZoom, accuracy: 0.001)
+
+        let regionalTarget = PlaceClusterer.computeCameraTarget(points: [spotA, regional], initial: true)
+        XCTAssertNotNil(regionalTarget)
+        XCTAssertGreaterThanOrEqual(regionalTarget!.zoom, PlaceClusterer.initialMinZoom)
+        XCTAssertLessThan(regionalTarget!.zoom, PlaceClusterer.initialMaxZoom)
+
+        let globalTarget = PlaceClusterer.computeCameraTarget(points: [spotA, spotB, tokyo], initial: true)
+        XCTAssertNotNil(globalTarget)
+        XCTAssertGreaterThanOrEqual(globalTarget!.zoom, PlaceClusterer.initialMinZoom)
+        XCTAssertEqual(globalTarget!.latitude, 14.553, accuracy: 0.05)
+
+        let fitAllTarget = PlaceClusterer.computeCameraTarget(points: [spotA, spotB, tokyo], initial: false)
+        XCTAssertNotNil(fitAllTarget)
+        XCTAssertLessThan(fitAllTarget!.zoom, PlaceClusterer.initialMinZoom)
+
+        let tight = PlaceCluster(id: "tight", latitude: 14.553, longitude: 121.0217, items: [spotA, spotB])
+        let wide = PlaceCluster(id: "wide", latitude: 14.85, longitude: 120.80, items: [spotA, regional])
+        XCTAssertTrue(PlaceClusterer.isColocated(tight))
+        XCTAssertFalse(PlaceClusterer.isColocated(wide))
+    }
+
     func testMemoriesHelperGroupsPreviousYearsOnSameMonthDay() {
         var cal = Calendar(identifier: .gregorian)
         cal.timeZone = TimeZone(secondsFromGMT: 0)!

@@ -139,7 +139,7 @@ private final class GalleryScrubberModel {
             isVisible = true
         }
         hideTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
                 guard let self, !self.isScrubbing else { return }
@@ -464,27 +464,39 @@ public struct GalleryScreen: View {
         let isLocked = item.isEncrypted && !vaultUnlocked
         let selectionMode = !vm.selectedIds.isEmpty
         let selected = vm.selectedIds.contains(item.id)
-        let showShield = !isLocked && item.isEncrypted && vaultUnlocked
-        let inAlbum = !isLocked && vm.selectedAlbumId == nil && !(item.albumIds?.isEmpty ?? true)
         let aspectRatio: CGFloat = (vm.settings.gridAspect == .portrait) ? 0.75 : 1.0
-        let cornerRadius: CGFloat = (selected || vm.settings.roundedGridCorners) ? 10 : 0
-        let gridColumns = vm.settings.gridDensity.columns
-        let compactDuration = gridColumns >= 4
-        let ultraCompact = gridColumns >= 5
+        let cornerRadius: CGFloat = (selected || vm.settings.roundedGridCorners) ? (effectiveColumnCount >= 7 ? 6 : 10) : 0
+        let hPad: CGFloat = vm.settings.gridSpacing == .none ? 0 : 8
+        let spacing = vm.settings.gridSpacing.points
+        let cols = max(1, effectiveColumnCount)
+        let availW = gridWidth > 0 ? gridWidth : 390
+        let tileW = max(1, (availW - 2 * hPad - CGFloat(cols - 1) * spacing) / CGFloat(cols))
+
+        // Progressively drop non-essential badges on small tiles so thumbnails stay crisp and clean
+        let showAlbum = !isLocked && tileW >= 78 && vm.selectedAlbumId == nil && !(item.albumIds?.isEmpty ?? true)
+        let showShield = !isLocked && tileW >= 64 && item.isEncrypted && vaultUnlocked
+        let showHeart = !isLocked && tileW >= 54 && item.isFavorite && !selectionMode
+        let showDurationText = tileW >= 54
+        let showTrashBadge = vm.section == .trash && tileW >= 54
+        let compactDuration = tileW < 92
+        let ultraCompact = tileW < 74
 
         return Color.clear
             .aspectRatio(aspectRatio, contentMode: .fit)
             .overlay {
-                ZStack {
-                    PiksMediaThumbView(
-                        item: item,
-                        prefetcher: vm.container.prefetcher,
-                        vaultUnlocked: vaultUnlocked,
-                        shareKeyVersion: vm.vault.shareKeyVersion
-                    )
-
-                    if !isLocked {
-                        // Subtle bottom scrim + duration pill for videos
+                // Keep thumbnail in its own overlay sized strictly to Color.clear so badges can NEVER push width
+                PiksMediaThumbView(
+                    item: item,
+                    prefetcher: vm.container.prefetcher,
+                    vaultUnlocked: vaultUnlocked,
+                    shareKeyVersion: vm.vault.shareKeyVersion
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .overlay {
+                if !isLocked {
+                    ZStack {
+                        // Subtle bottom scrim for videos
                         if item.isVideo {
                             VStack(spacing: 0) {
                                 Spacer()
@@ -493,122 +505,133 @@ public struct GalleryScreen: View {
                                     startPoint: .top,
                                     endPoint: .bottom
                                 )
-                                .frame(height: compactDuration ? 22 : 28)
-                            }
-                            .allowsHitTesting(false)
-                        }
-
-                        VStack {
-                            // Top row: translucent encrypted shield + album membership (top-left), pink favorite heart (top-right)
-                            HStack(alignment: .top) {
-                                if showShield || inAlbum {
-                                    HStack(spacing: 4) {
-                                        if showShield {
-                                            Image(systemName: "shield")
-                                                .font(.system(size: 11, weight: .semibold))
-                                                .foregroundStyle(.white.opacity(0.72))
-                                                .frame(width: 18, height: 18)
-                                                .background(.black.opacity(0.22))
-                                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                                        }
-                                        if inAlbum {
-                                            PiksIconAlbumBadge(size: 12, color: .white.opacity(0.72))
-                                                .frame(width: 18, height: 18)
-                                                .background(.black.opacity(0.22))
-                                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                                        }
-                                    }
-                                    .padding(5)
-                                }
-                                Spacer()
-                                if item.isFavorite && !selectionMode {
-                                    Image(systemName: "heart.fill")
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(Color(hex: 0xFF4D6D))
-                                        .shadow(color: .black.opacity(0.35), radius: 2)
-                                        .padding(5)
-                                }
-                            }
-                            Spacer()
-                            // Bottom row: trash retention countdown (bottom-left) & video duration pill (bottom-right / bottom-center on dense grids)
-                            HStack(alignment: .bottom, spacing: 0) {
-                                if vm.section == .trash {
-                                    let daysLeft = FormatUtils.daysRemainingInTrash(
-                                        deletedAtIso: item.deletedAt,
-                                        retentionDays: vm.user?.trashRetentionDays ?? 30
-                                    )
-                                    Text(daysLeft <= 0 ? "<1d left" : "\(daysLeft)d left")
-                                        .font(.piks(9.5, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 5)
-                                        .padding(.vertical, 2)
-                                        .background(daysLeft <= 3 ? c.danger.opacity(0.88) : .black.opacity(0.6))
-                                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                                        .padding(.leading, 5)
-                                        .padding(.bottom, 5)
-                                }
-                                if !compactDuration || vm.section == .trash {
-                                    Spacer(minLength: 2)
-                                } else {
-                                    Spacer(minLength: 0)
-                                }
-                                if item.isVideo {
-                                    HStack(spacing: compactDuration ? 1.5 : 2) {
-                                        Image(systemName: "play.fill")
-                                            .font(.system(size: ultraCompact ? 7 : (compactDuration ? 8 : 9)))
-                                        Text(FormatUtils.formatDuration(item.durationSec))
-                                            .font(.piks(ultraCompact ? 8.5 : (compactDuration ? 9 : 10.5), weight: .semibold))
-                                            .lineLimit(1)
-                                    }
-                                    .foregroundStyle(.white)
-                                    .padding(.horizontal, ultraCompact ? 4 : (compactDuration ? 4.5 : 5))
-                                    .padding(.vertical, compactDuration ? 1.5 : 2)
-                                    .background(.black.opacity(0.58))
-                                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                                    .padding(.horizontal, ultraCompact ? 2 : (compactDuration ? 3 : 5))
-                                    .padding(.bottom, ultraCompact ? 3 : (compactDuration ? 4 : 5))
-                                }
-                                if compactDuration && vm.section != .trash {
-                                    Spacer(minLength: 0)
-                                }
+                                .frame(height: compactDuration ? 20 : 28)
                             }
                         }
-                        .allowsHitTesting(false)
-                    }
 
-                    // Selection indicator (shown in multi-select mode, matching Android)
-                    if selectionMode {
-                        VStack {
-                            HStack {
-                                Spacer()
-                                ZStack {
-                                    Circle()
-                                        .fill(selected ? Color.white : Color.black.opacity(0.35))
-                                        .overlay(
-                                            Circle().stroke(selected ? c.accent : Color.white, lineWidth: 1.5)
+                        VStack(spacing: 0) {
+                            // Top row: translucent encrypted shield + album membership (top-left), favorite heart (top-right)
+                            if showShield || showAlbum || showHeart {
+                                HStack(alignment: .top, spacing: 2) {
+                                    if showShield || showAlbum {
+                                        HStack(spacing: 3) {
+                                            if showShield {
+                                                Image(systemName: "shield")
+                                                    .font(.system(size: ultraCompact ? 9.5 : 11, weight: .semibold))
+                                                    .foregroundStyle(.white.opacity(0.75))
+                                                    .frame(width: ultraCompact ? 15 : 18, height: ultraCompact ? 15 : 18)
+                                                    .background(.black.opacity(0.24))
+                                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            }
+                                            if showAlbum {
+                                                PiksIconAlbumBadge(size: 12, color: .white.opacity(0.75))
+                                                    .frame(width: 18, height: 18)
+                                                    .background(.black.opacity(0.24))
+                                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            }
+                                        }
+                                        .padding(ultraCompact ? 3 : 5)
+                                    }
+                                    Spacer(minLength: 0)
+                                    if showHeart {
+                                        Image(systemName: "heart.fill")
+                                            .font(.system(size: ultraCompact ? 12 : 15))
+                                            .foregroundStyle(Color(hex: 0xFF4D6D))
+                                            .shadow(color: .black.opacity(0.35), radius: 2)
+                                            .padding(ultraCompact ? 3 : 5)
+                                    }
+                                }
+                            }
+                            Spacer(minLength: 0)
+                            // Bottom row: trash retention countdown & video duration/play badge
+                            if showTrashBadge || item.isVideo {
+                                HStack(alignment: .bottom, spacing: 0) {
+                                    if showTrashBadge {
+                                        let daysLeft = FormatUtils.daysRemainingInTrash(
+                                            deletedAtIso: item.deletedAt,
+                                            retentionDays: vm.user?.trashRetentionDays ?? 30
                                         )
-                                    if selected {
-                                        Image(systemName: "checkmark.circle.fill")
-                                            .font(.system(size: 22))
-                                            .foregroundStyle(c.accent)
+                                        Text(daysLeft <= 0 ? "<1d" : "\(daysLeft)d")
+                                            .font(.piks(ultraCompact ? 8 : 9.5, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .lineLimit(1)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 2)
+                                            .background(daysLeft <= 3 ? c.danger.opacity(0.88) : .black.opacity(0.6))
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            .padding(.leading, 4)
+                                            .padding(.bottom, 4)
+                                    }
+                                    if !compactDuration || showTrashBadge || !showDurationText {
+                                        Spacer(minLength: 0)
+                                    } else {
+                                        Spacer(minLength: 0)
+                                    }
+                                    if item.isVideo {
+                                        if showDurationText {
+                                            HStack(spacing: compactDuration ? 1.5 : 2) {
+                                                Image(systemName: "play.fill")
+                                                    .font(.system(size: ultraCompact ? 7 : (compactDuration ? 8 : 9)))
+                                                Text(FormatUtils.formatDuration(item.durationSec))
+                                                    .font(.piks(ultraCompact ? 8 : (compactDuration ? 9 : 10.5), weight: .semibold))
+                                                    .lineLimit(1)
+                                            }
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, ultraCompact ? 3.5 : (compactDuration ? 4.5 : 5))
+                                            .padding(.vertical, compactDuration ? 1.5 : 2)
+                                            .background(.black.opacity(0.58))
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            .padding(.horizontal, ultraCompact ? 2 : (compactDuration ? 3 : 5))
+                                            .padding(.bottom, ultraCompact ? 3 : (compactDuration ? 4 : 5))
+                                        } else {
+                                            Image(systemName: "play.fill")
+                                                .font(.system(size: 8.5, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .padding(3)
+                                                .background(.black.opacity(0.6))
+                                                .clipShape(Circle())
+                                                .padding(3)
+                                        }
+                                    }
+                                    if compactDuration && !showTrashBadge && showDurationText {
+                                        Spacer(minLength: 0)
                                     }
                                 }
-                                .frame(width: 22, height: 22)
-                                .padding(6)
                             }
-                            Spacer()
                         }
-                        .allowsHitTesting(false)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius)
-                        .stroke(selected ? c.accent : Color.clear, lineWidth: 2.5)
-                )
-                .scaleEffect(selected ? 0.92 : 1.0)
-                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: selected)
             }
+            .overlay(alignment: .topTrailing) {
+                // Selection indicator (scaled down cleanly on tiny tiles)
+                if selectionMode {
+                    let checkSize: CGFloat = tileW < 58 ? 17 : 22
+                    ZStack {
+                        Circle()
+                            .fill(selected ? Color.white : Color.black.opacity(0.35))
+                            .overlay(
+                                Circle().stroke(selected ? c.accent : Color.white, lineWidth: 1.5)
+                            )
+                        if selected {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: checkSize))
+                                .foregroundStyle(c.accent)
+                        }
+                    }
+                    .frame(width: checkSize, height: checkSize)
+                    .padding(tileW < 58 ? 3 : 6)
+                    .allowsHitTesting(false)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(selected ? c.accent : Color.clear, lineWidth: 2.5)
+            )
+            .scaleEffect(selected ? 0.92 : 1.0)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: selected)
             .contentShape(Rectangle())
             .onTapGesture {
                 guard Date() >= scrubberModel.suppressTapUntil else { return }
@@ -1802,11 +1825,27 @@ private struct GalleryScrollBridge: UIViewRepresentable {
             for group in dayGroups {
                 let rows = max(1, (group.items.count + metrics.cols - 1) / metrics.cols)
                 let leadH = leadingHeight(for: group)
-                let h = sectionHeight(for: group, metrics: metrics)
+                let gridH = CGFloat(rows) * metrics.tileH + CGFloat(max(0, rows - 1)) * metrics.spacing
+                let h = leadH + GALLERY_DAY_HEADER_BASE_HEIGHT + gridH + GALLERY_SECTION_BOTTOM_PADDING
                 if relY < cursorY + h {
                     let inGridY = relY - (cursorY + leadH + GALLERY_DAY_HEADER_BASE_HEIGHT)
-                    if inGridY < 0 && !allowHeaderClamp {
-                        return nil
+                    if !allowHeaderClamp {
+                        // Strict hit-test on long-press start: ignore headers, padding, gaps, and empty trailing cells
+                        guard inGridY >= 0 && inGridY < gridH else { return nil }
+                        let xInGrid = contentPoint.x - metrics.hPad
+                        let totalGridW = CGFloat(metrics.cols) * metrics.tileW + CGFloat(max(0, metrics.cols - 1)) * metrics.spacing
+                        guard xInGrid >= 0 && xInGrid < totalGridW else { return nil }
+                        let rowStep = max(1, metrics.tileH + metrics.spacing)
+                        let colStep = max(1, metrics.tileW + metrics.spacing)
+                        let row = Int(inGridY / rowStep)
+                        let col = Int(xInGrid / colStep)
+                        let yInCell = inGridY - CGFloat(row) * rowStep
+                        let xInCell = xInGrid - CGFloat(col) * colStep
+                        guard yInCell <= metrics.tileH && xInCell <= metrics.tileW else { return nil }
+                        guard row >= 0 && row < rows && col >= 0 && col < metrics.cols else { return nil }
+                        let localIdx = row * metrics.cols + col
+                        guard localIdx < group.items.count else { return nil }
+                        return group.startFlatIndex + localIdx
                     }
                     let clampedGridY = max(0, inGridY)
                     let row = min(rows - 1, max(0, Int(clampedGridY / max(1, metrics.tileH + metrics.spacing))))
@@ -1821,7 +1860,7 @@ private struct GalleryScrollBridge: UIViewRepresentable {
     }
 }
 
-// MARK: - Simple Smooth Right-Edge Scroller (shows Month & Year beside thumb ONLY while dragging)
+// MARK: - Simple Smooth Right-Edge Scroller (tactile handle, shows Month & Year beside thumb ONLY while dragging)
 
 private struct SimpleTimelineScrollerView: View {
     @Environment(\.piksColors) private var c
@@ -1838,24 +1877,25 @@ private struct SimpleTimelineScrollerView: View {
 
             ZStack(alignment: .topTrailing) {
                 Color.clear
-                    .frame(width: 34, height: geo.size.height)
+                    .frame(width: 48, height: geo.size.height)
                     .contentShape(Rectangle())
 
+                // Easy-to-grab tactile pill handle with up/down chevrons
                 ZStack {
                     Capsule()
-                        .fill(model.isScrubbing ? c.accent : c.subtle.opacity(0.72))
-                        .frame(width: model.isScrubbing ? 12 : 5, height: thumbHeight)
-                        .shadow(color: model.isScrubbing ? c.accent.opacity(0.35) : .clear, radius: 6, y: 2)
+                        .fill(model.isScrubbing ? c.accent : c.surfaceRaised.opacity(0.94))
+                        .overlay(
+                            Capsule().stroke(
+                                model.isScrubbing ? c.accent : c.borderStrong,
+                                lineWidth: 1
+                            )
+                        )
+                        .frame(width: model.isScrubbing ? 24 : 20, height: thumbHeight)
+                        .shadow(color: Color.black.opacity(c.isDark ? 0.42 : 0.16), radius: 6, y: 2)
 
-                    if model.isScrubbing {
-                        VStack(spacing: 3) {
-                            ForEach(0..<3, id: \.self) { _ in
-                                Capsule()
-                                    .fill(Color.white.opacity(0.85))
-                                    .frame(width: 6, height: 1.5)
-                            }
-                        }
-                    }
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(model.isScrubbing ? .white : c.muted)
                 }
                 .padding(.trailing, 4)
                 .offset(y: thumbY)
@@ -1874,7 +1914,7 @@ private struct SimpleTimelineScrollerView: View {
                         .padding(.vertical, 6)
                         .background(Capsule().fill(c.accent))
                         .shadow(color: .black.opacity(0.24), radius: 8, y: 3)
-                        .padding(.trailing, 24)
+                        .padding(.trailing, 36)
                         .offset(y: thumbY + (thumbHeight - 30) / 2)
                         .allowsHitTesting(false)
                         .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
@@ -1906,7 +1946,7 @@ private struct SimpleTimelineScrollerView: View {
                     }
             )
         }
-        .frame(width: 34)
+        .frame(width: 48)
         .padding(.top, 52)
         .padding(.bottom, 22)
         .allowsHitTesting(shown)

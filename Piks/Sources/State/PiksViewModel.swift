@@ -1206,6 +1206,7 @@ public final class PiksViewModel {
         settings.setThemeMode(ThemeMode.fromKey(profile.themePreference))
         settings.setAccentColorHex(profile.accentColor)
         settings.setGridDensity(GridDensity.fromKey(profile.gridDensity))
+        settings.setAlbumGridColumns(profile.albumGridColumns)
         settings.setGridAspect(GridAspect.fromKey(profile.gridAspect))
         settings.setGridSpacing(GridSpacing.fromKey(profile.gridSpacing))
         settings.setRoundedGridCorners(profile.roundedGridCorners)
@@ -2379,6 +2380,7 @@ public final class PiksViewModel {
             themePreference: settings.themeMode.rawValue,
             accentColor: settings.accentColorHex,
             gridDensity: settings.gridDensity.rawValue,
+            albumGridColumns: settings.albumGridColumns,
             gridAspect: settings.gridAspect.rawValue,
             gridSpacing: settings.gridSpacing.rawValue,
             roundedGridCorners: settings.roundedGridCorners,

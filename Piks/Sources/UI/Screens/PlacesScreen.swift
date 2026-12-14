@@ -28,7 +28,7 @@ public struct PlacesScreen: View {
 
     @State private var zoomLevel: Double = 3.5
     @State private var selectedCluster: PlaceCluster? = nil
-    @State private var clusterPlaceName: String? = nil
+    @State private var clusterPlaceInfo: ResolvedPlaceInfo? = nil
     @State private var mapCommand: PlacesMapCommand? = nil
 
     private var useDarkTiles: Bool {
@@ -73,21 +73,25 @@ public struct PlacesScreen: View {
                     PiksHaptics.tap()
                     selectedCluster = cluster
                     let detail = PlaceClusterer.isColocated(cluster) ? "poi" : "area"
-                    let cached = vm.container.placeNameResolver.cachedLabel(
-                        lat: cluster.latitude,
-                        lng: cluster.longitude,
+                    let anchor = PlaceClusterer.representativeCoordinate(cluster)
+                    let cached = vm.container.placeNameResolver.cachedDetails(
+                        lat: anchor.latitude,
+                        lng: anchor.longitude,
                         detail: detail
                     )
-                    clusterPlaceName = cached ?? cluster.items.compactMap(\.item.placeName).first
+                    let fallback = cluster.items.compactMap(\.item.placeName).first
+                    clusterPlaceInfo = cached ?? fallback.map {
+                        ResolvedPlaceInfo(label: $0, establishment: nil, addressLine: $0)
+                    }
                     if cached == nil {
                         let targetId = cluster.id
                         Task {
-                            if let fresh = await vm.container.placeNameResolver.resolve(
-                                lat: cluster.latitude,
-                                lng: cluster.longitude,
+                            if let fresh = await vm.container.placeNameResolver.resolveDetails(
+                                lat: anchor.latitude,
+                                lng: anchor.longitude,
                                 detail: detail
-                            ), !fresh.isEmpty, selectedCluster?.id == targetId {
-                                clusterPlaceName = fresh
+                            ), selectedCluster?.id == targetId {
+                                clusterPlaceInfo = fresh
                             }
                         }
                     }
@@ -271,15 +275,30 @@ public struct PlacesScreen: View {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .center, spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(clusterPlaceName ?? "\(cluster.count) \(cluster.count == 1 ? "Memory" : "Memories") Here")
-                                    .font(.piks(18, weight: .bold))
-                                    .foregroundStyle(c.ink)
-                                    .lineLimit(2)
+                                Text(
+                                    clusterPlaceInfo?.establishment
+                                        ?? clusterPlaceInfo?.addressLine
+                                        ?? clusterPlaceInfo?.label
+                                        ?? "\(cluster.count) \(cluster.count == 1 ? "Memory" : "Memories") Here"
+                                )
+                                .font(.piks(18, weight: .bold))
+                                .foregroundStyle(c.ink)
+                                .lineLimit(2)
+
+                                if clusterPlaceInfo?.establishment != nil,
+                                   let genericLocation = clusterPlaceInfo?.addressLine,
+                                   !genericLocation.isEmpty {
+                                    Text(genericLocation)
+                                        .font(.piks(13, weight: .medium))
+                                        .foregroundStyle(c.muted)
+                                        .lineLimit(2)
+                                }
+
                                 Text(clusterCoordsSubtitle(cluster))
-                                    .font(.piks(12))
-                                    .foregroundStyle(c.muted)
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.subtle)
                             }
                             Spacer()
                             if cluster.count > 1 && zoomLevel < placesMaxZoom - 1.0 {
@@ -366,10 +385,7 @@ public struct PlacesScreen: View {
 
     private func clusterCoordsSubtitle(_ cluster: PlaceCluster) -> String {
         let itemWord = cluster.count == 1 ? "item" : "items"
-        if clusterPlaceName != nil {
-            return "\(cluster.count) \(itemWord) · " + String(format: "%.3f°, %.3f°", cluster.latitude, cluster.longitude)
-        }
-        return String(format: "%.4f°, %.4f°", cluster.latitude, cluster.longitude)
+        return "\(cluster.count) \(itemWord) · " + String(format: "%.4f°, %.4f°", cluster.latitude, cluster.longitude)
     }
 }
 

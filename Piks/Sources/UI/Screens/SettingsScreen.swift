@@ -441,6 +441,24 @@ public struct SettingsScreen: View {
                     }
                     .padding(.vertical, 2)
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Album Columns")
+                        Picker("Album Columns", selection: Binding(
+                            get: { vm.settings.albumGridColumns },
+                            set: { cols in
+                                vm.settings.setAlbumGridColumns(cols)
+                                Task { await vm.syncProfilePreferences() }
+                            }
+                        )) {
+                            Text("\(shownColumns(1))").tag(1)
+                            Text("\(shownColumns(2))").tag(2)
+                            Text("\(shownColumns(3))").tag(3)
+                            Text("\(shownColumns(4))").tag(4)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    .padding(.vertical, 2)
+
                     LabeledContent("Tile Shape") {
                         Picker("Tile Shape", selection: Binding(
                             get: { vm.settings.gridAspect },

@@ -238,7 +238,27 @@ public enum PlaceClusterer {
             if p.longitude < minLng { minLng = p.longitude }
             if p.longitude > maxLng { maxLng = p.longitude }
         }
-        return (maxLat - minLat) <= 0.0018 && (maxLng - minLng) <= 0.0018
+        return (maxLat - minLat) <= 0.015 && (maxLng - minLng) <= 0.015
+    }
+
+    public static func representativeCoordinate(_ cluster: PlaceCluster) -> (latitude: Double, longitude: Double) {
+        guard cluster.items.count > 1 else { return (cluster.latitude, cluster.longitude) }
+        var best = cluster.items[0]
+        var bestCount = -1
+        for candidate in cluster.items {
+            var nearby = 0
+            for other in cluster.items {
+                if abs(other.latitude - candidate.latitude) <= 0.0015 &&
+                    abs(other.longitude - candidate.longitude) <= 0.0015 {
+                    nearby += 1
+                }
+            }
+            if nearby > bestCount {
+                bestCount = nearby
+                best = candidate
+            }
+        }
+        return (best.latitude, best.longitude)
     }
 
     private static func mercatorLatRad(_ lat: Double) -> Double {

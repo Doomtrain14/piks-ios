@@ -75,10 +75,17 @@ final class StorageSaverAndPlacesTests: XCTestCase {
         XCTAssertNotNil(fitAllTarget)
         XCTAssertLessThan(fitAllTarget!.zoom, PlaceClusterer.initialMinZoom)
 
-        let tight = PlaceCluster(id: "tight", latitude: 14.553, longitude: 121.0217, items: [spotA, spotB])
+        let nearby = GeotaggedMedia(item: MediaItem(id: "n"), latitude: 14.5580, longitude: 121.0260)
+        let tight = PlaceCluster(id: "tight", latitude: 14.554, longitude: 121.023, items: [spotA, spotB, nearby])
         let wide = PlaceCluster(id: "wide", latitude: 14.85, longitude: 120.80, items: [spotA, regional])
         XCTAssertTrue(PlaceClusterer.isColocated(tight))
         XCTAssertFalse(PlaceClusterer.isColocated(wide))
+
+        let rep = PlaceClusterer.representativeCoordinate(
+            PlaceCluster(id: "rep", latitude: 14.554, longitude: 121.023, items: [nearby, spotA, spotB])
+        )
+        XCTAssertEqual(rep.latitude, spotA.latitude, accuracy: 0.001)
+        XCTAssertEqual(rep.longitude, spotA.longitude, accuracy: 0.001)
     }
 
     func testMemoriesHelperGroupsPreviousYearsOnSameMonthDay() {

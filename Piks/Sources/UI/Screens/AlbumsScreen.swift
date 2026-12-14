@@ -22,14 +22,18 @@ public struct AlbumsScreen: View {
     @State private var revealEpoch: Int = 0
     @State private var contentWidth: CGFloat = 0
 
-    /// Two cards per row on iPhone; iPad and landscape fit more cards of the same size.
+    /// Configurable base columns on iPhone; iPad and landscape fit proportionally more cards.
+    private var albumGridGap: CGFloat {
+        vm.settings.albumGridColumns >= 3 ? 8 : 12
+    }
+
     private var albumColumns: [GridItem] {
-        let count = PiksAdaptiveGrid.columns(base: 2, width: contentWidth)
-        return Array(repeating: GridItem(.flexible(), spacing: 12), count: count)
+        let count = PiksAdaptiveGrid.columns(base: vm.settings.albumGridColumns, width: contentWidth)
+        return Array(repeating: GridItem(.flexible(), spacing: albumGridGap), count: count)
     }
 
     private var albumsRevealKey: String {
-        "\(vm.settings.albumSortMode.rawValue)_\(revealEpoch)"
+        "\(vm.settings.albumSortMode.rawValue)_\(vm.settings.albumGridColumns)_\(revealEpoch)"
     }
 
     public var body: some View {
@@ -73,6 +77,37 @@ public struct AlbumsScreen: View {
                                 }
                             }
 
+                            if vm.sortedAlbums.count + vm.sortedSharedAlbums.count > 0 {
+                                Menu {
+                                    ForEach([1, 2, 3, 4], id: \.self) { baseCols in
+                                        let shown = PiksAdaptiveGrid.columns(base: baseCols, width: contentWidth)
+                                        Button {
+                                            PiksHaptics.tick()
+                                            vm.settings.setAlbumGridColumns(baseCols)
+                                            Task { await vm.syncProfilePreferences() }
+                                        } label: {
+                                            if vm.settings.albumGridColumns == baseCols {
+                                                Label("\(shown) \(shown == 1 ? "column" : "columns")", systemImage: "checkmark")
+                                            } else {
+                                                Text("\(shown) \(shown == 1 ? "column" : "columns")")
+                                            }
+                                        }
+                                    }
+                                } label: {
+                                    let currentShown = PiksAdaptiveGrid.columns(base: vm.settings.albumGridColumns, width: contentWidth)
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "square.grid.2x2").font(.system(size: 12))
+                                        Text("\(currentShown)").font(.piks(12, weight: .semibold))
+                                    }
+                                    .foregroundStyle(c.ink)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 8)
+                                    .background(c.surfaceSubtle)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                                }
+                            }
+
                             Button {
                                 PiksHaptics.tap()
                                 showCreateAlbum = true
@@ -107,7 +142,7 @@ public struct AlbumsScreen: View {
                             .padding(.vertical, 64)
                         } else {
                             if !vm.sortedAlbums.isEmpty {
-                                LazyVGrid(columns: albumColumns, spacing: 12) {
+                                LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
                                     ForEach(Array(vm.sortedAlbums.enumerated()), id: \.element.id) { idx, album in
                                         albumCard(album)
                                             .piksBubbleReveal(
@@ -130,7 +165,7 @@ public struct AlbumsScreen: View {
                                 }
                                 .padding(.top, 10)
 
-                                LazyVGrid(columns: albumColumns, spacing: 12) {
+                                LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
                                     ForEach(Array(vm.sortedSharedAlbums.enumerated()), id: \.element.id) { idx, album in
                                         albumCard(album)
                                             .piksBubbleReveal(

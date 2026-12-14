@@ -14,6 +14,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
     public let themePreference: String
     public let accentColor: String
     public let gridDensity: String
+    public let albumGridColumns: Int
     public let gridAspect: String
     public let gridSpacing: String
     public let roundedGridCorners: Bool
@@ -43,6 +44,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         themePreference: String = "system",
         accentColor: String = "#448AFF",
         gridDensity: String = "comfortable",
+        albumGridColumns: Int = 2,
         gridAspect: String = "square",
         gridSpacing: String = "normal",
         roundedGridCorners: Bool = true,
@@ -69,6 +71,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         self.themePreference = themePreference
         self.accentColor = accentColor
         self.gridDensity = gridDensity
+        self.albumGridColumns = albumGridColumns
         self.gridAspect = gridAspect
         self.gridSpacing = gridSpacing
         self.roundedGridCorners = roundedGridCorners
@@ -87,7 +90,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, username, displayName, role, quotaBytes, usedBytes, encryptByDefault
-        case autoLockMinutes, themePreference, accentColor, gridDensity, gridAspect
+        case autoLockMinutes, themePreference, accentColor, gridDensity, albumGridColumns, gridAspect
         case gridSpacing, roundedGridCorners, mapTheme, hasAvatar, avatarUpdatedAt
         case hasVault, isDisabled, hideFromShareSearch, setupWizardCompleted, createdAt
         case trashCount, trashSizeBytes, trashRetentionDays
@@ -106,6 +109,8 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         themePreference = try c.decodeIfPresent(String.self, forKey: .themePreference) ?? "system"
         accentColor = try c.decodeIfPresent(String.self, forKey: .accentColor) ?? "#448AFF"
         gridDensity = try c.decodeIfPresent(String.self, forKey: .gridDensity) ?? "comfortable"
+        let rawAlbumCols = try c.decodeIfPresent(Int.self, forKey: .albumGridColumns) ?? 2
+        albumGridColumns = min(4, max(1, rawAlbumCols))
         gridAspect = try c.decodeIfPresent(String.self, forKey: .gridAspect) ?? "square"
         gridSpacing = try c.decodeIfPresent(String.self, forKey: .gridSpacing) ?? "normal"
         roundedGridCorners = try c.decodeIfPresent(Bool.self, forKey: .roundedGridCorners) ?? true
@@ -1006,6 +1011,7 @@ public struct PlacesResponse: Codable, Sendable {
 public struct PlaceNameResponse: Codable, Equatable, Sendable {
     public let label: String?
     public let establishment: String?
+    public let addressLine: String?
     public let city: String?
     public let region: String?
     public let country: String?

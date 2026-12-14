@@ -142,6 +142,7 @@ public final class PiksApiClient: @unchecked Sendable {
         themePreference: String? = nil,
         accentColor: String? = nil,
         gridDensity: String? = nil,
+        albumGridColumns: Int? = nil,
         gridAspect: String? = nil,
         gridSpacing: String? = nil,
         roundedGridCorners: Bool? = nil,
@@ -155,6 +156,7 @@ public final class PiksApiClient: @unchecked Sendable {
         if let v = themePreference { body["themePreference"] = v }
         if let v = accentColor { body["accentColor"] = v }
         if let v = gridDensity { body["gridDensity"] = v }
+        if let v = albumGridColumns { body["albumGridColumns"] = v }
         if let v = gridAspect { body["gridAspect"] = v }
         if let v = gridSpacing { body["gridSpacing"] = v }
         if let v = roundedGridCorners { body["roundedGridCorners"] = v }

@@ -202,6 +202,7 @@ public final class SettingsStore: @unchecked Sendable {
     public var themeMode: ThemeMode
     public var mapTheme: ThemeMode
     public var gridDensity: GridDensity
+    public var albumGridColumns: Int
     public var roundedGridCorners: Bool
     public var gridAspect: GridAspect
     public var gridSpacing: GridSpacing
@@ -225,6 +226,8 @@ public final class SettingsStore: @unchecked Sendable {
         self.themeMode = ThemeMode.fromKey(defaults.string(forKey: Keys.themeMode))
         self.mapTheme = ThemeMode.fromKey(defaults.string(forKey: Keys.mapTheme))
         self.gridDensity = GridDensity.fromKey(defaults.string(forKey: Keys.gridDensity))
+        let savedAlbumCols = defaults.object(forKey: Keys.albumGridColumns) as? Int ?? 2
+        self.albumGridColumns = min(4, max(1, savedAlbumCols))
         self.roundedGridCorners = defaults.object(forKey: Keys.roundedGridCorners) as? Bool ?? true
         self.gridAspect = GridAspect.fromKey(defaults.string(forKey: Keys.gridAspect))
         self.gridSpacing = GridSpacing.fromKey(defaults.string(forKey: Keys.gridSpacing))
@@ -274,6 +277,12 @@ public final class SettingsStore: @unchecked Sendable {
     public func setGridDensity(_ density: GridDensity) {
         gridDensity = density
         defaults.set(density.rawValue, forKey: Keys.gridDensity)
+    }
+
+    public func setAlbumGridColumns(_ columns: Int) {
+        let clamped = min(4, max(1, columns))
+        albumGridColumns = clamped
+        defaults.set(clamped, forKey: Keys.albumGridColumns)
     }
 
     public func setRoundedGridCorners(_ rounded: Bool) {
@@ -511,6 +520,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let themeMode = "theme_mode"
         static let mapTheme = "map_theme"
         static let gridDensity = "grid_density"
+        static let albumGridColumns = "album_grid_columns"
         static let roundedGridCorners = "rounded_grid_corners"
         static let gridAspect = "grid_aspect"
         static let gridSpacing = "grid_spacing"

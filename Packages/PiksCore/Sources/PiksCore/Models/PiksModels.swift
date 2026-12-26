@@ -398,6 +398,44 @@ public struct MediaItem: Codable, Equatable, Hashable, Sendable, Identifiable {
 
     public var isVideo: Bool { mediaType == "video" }
 
+    public func addingAlbumId(_ albumId: String) -> MediaItem {
+        let existing = albumIds ?? []
+        if existing.contains(albumId) { return self }
+        return MediaItem(
+            id: id,
+            userId: userId,
+            mediaType: mediaType,
+            isEncrypted: isEncrypted,
+            filename: filename,
+            mimeType: mimeType,
+            sizeBytes: sizeBytes,
+            encryptedSizeBytes: encryptedSizeBytes,
+            width: width,
+            height: height,
+            durationSec: durationSec,
+            takenAt: takenAt,
+            createdAt: createdAt,
+            isFavorite: isFavorite,
+            hasThumb: hasThumb,
+            storageStatus: storageStatus,
+            uploadQuality: uploadQuality,
+            deletedAt: deletedAt,
+            exif: exif,
+            tags: tags,
+            encryptedFileKeyB64: encryptedFileKeyB64,
+            fileKeyIvB64: fileKeyIvB64,
+            encryptedMetadataB64: encryptedMetadataB64,
+            metadataIvB64: metadataIvB64,
+            cryptoVersion: cryptoVersion,
+            albumIds: existing + [albumId],
+            placeName: placeName,
+            sharedEncryptedFileKeyB64: sharedEncryptedFileKeyB64,
+            sharedFileKeyIvB64: sharedFileKeyIvB64,
+            ownerDisplayName: ownerDisplayName,
+            ownerUsername: ownerUsername
+        )
+    }
+
     public init(
         id: String,
         userId: String = "",
@@ -1325,6 +1363,110 @@ public struct AlbumsResponse: Codable, Sendable {
 }
 
 public struct AlbumResponse: Codable, Sendable { public let album: AlbumSummary }
+
+public struct AddAlbumItemsResponse: Codable, Sendable {
+    public let ok: Bool
+    public let added: Int
+    public let addedIds: [String]?
+    public let album: AlbumSummary
+
+    enum CodingKeys: String, CodingKey { case ok, added, addedIds, album }
+
+    public init(ok: Bool = true, added: Int, addedIds: [String]? = nil, album: AlbumSummary) {
+        self.ok = ok
+        self.added = added
+        self.addedIds = addedIds
+        self.album = album
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        added = try c.decodeIfPresent(Int.self, forKey: .added) ?? 0
+        addedIds = try c.decodeIfPresent([String].self, forKey: .addedIds)
+        album = try c.decode(AlbumSummary.self, forKey: .album)
+    }
+}
+
+public enum AlbumAddFeedbackFormatter {
+    public struct SelectedItem: Sendable {
+        public let id: String
+        public let mediaType: String // "photo" | "video"
+        public let alreadyInAlbumLocally: Bool
+
+        public init(id: String, mediaType: String, alreadyInAlbumLocally: Bool) {
+            self.id = id
+            self.mediaType = mediaType
+            self.alreadyInAlbumLocally = alreadyInAlbumLocally
+        }
+    }
+
+    /// Formats a concise add-to-album toast naming only the photos/videos that were actually added
+    /// and reporting how many duplicates were already in the album.
+    public static func format(
+        albumName: String?,
+        selectedItems: [SelectedItem],
+        totalRequested: Int,
+        serverAdded: Int,
+        serverAddedIds: [String]? = nil
+    ) -> String {
+        let total = max(totalRequested, selectedItems.count)
+        let addedCount = max(0, min(total, serverAdded))
+        let duplicateCount = max(0, total - addedCount)
+        let trimmedName = albumName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let targetLabel = trimmedName.isEmpty ? "album" : "\"\(trimmedName)\""
+
+        if addedCount == 0 {
+            if duplicateCount <= 1 {
+                return "Already in \(targetLabel)"
+            }
+            return "\(duplicateCount) already in \(targetLabel)"
+        }
+
+        var addedPhotos = 0
+        var addedVideos = 0
+
+        if let ids = serverAddedIds, ids.count == addedCount {
+            let idSet = Set(ids)
+            let matched = selectedItems.filter { idSet.contains($0.id) }
+            if matched.count == addedCount {
+                addedPhotos = matched.filter { $0.mediaType != "video" }.count
+                addedVideos = matched.filter { $0.mediaType == "video" }.count
+            }
+        } else if addedCount == total && selectedItems.count == total {
+            addedPhotos = selectedItems.filter { $0.mediaType != "video" }.count
+            addedVideos = selectedItems.filter { $0.mediaType == "video" }.count
+        } else {
+            let localNew = selectedItems.filter { !$0.alreadyInAlbumLocally }
+            if localNew.count == addedCount {
+                addedPhotos = localNew.filter { $0.mediaType != "video" }.count
+                addedVideos = localNew.filter { $0.mediaType == "video" }.count
+            } else if !selectedItems.isEmpty && selectedItems.allSatisfy({ $0.mediaType != "video" }) {
+                addedPhotos = addedCount
+            } else if !selectedItems.isEmpty && selectedItems.allSatisfy({ $0.mediaType == "video" }) {
+                addedVideos = addedCount
+            }
+        }
+
+        let addedSummary: String
+        if addedPhotos > 0 && addedVideos > 0 {
+            let pLabel = addedPhotos == 1 ? "photo" : "photos"
+            let vLabel = addedVideos == 1 ? "video" : "videos"
+            addedSummary = "\(addedPhotos) \(pLabel) and \(addedVideos) \(vLabel)"
+        } else if addedPhotos > 0 {
+            addedSummary = "\(addedPhotos) \(addedPhotos == 1 ? "photo" : "photos")"
+        } else if addedVideos > 0 {
+            addedSummary = "\(addedVideos) \(addedVideos == 1 ? "video" : "videos")"
+        } else {
+            addedSummary = "\(addedCount) \(addedCount == 1 ? "item" : "items")"
+        }
+
+        if duplicateCount > 0 {
+            return "Added \(addedSummary) to \(targetLabel) (\(duplicateCount) already in album)"
+        }
+        return "Added \(addedSummary) to \(targetLabel)"
+    }
+}
 public struct OkResponse: Codable, Sendable {
     public let ok: Bool
     enum CodingKeys: String, CodingKey { case ok }

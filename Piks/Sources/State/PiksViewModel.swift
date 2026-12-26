@@ -2239,13 +2239,32 @@ public final class PiksViewModel {
     }
 
     public func addItemsToAlbum(albumId: String, mediaIds: [String]) async {
-        guard !mediaIds.isEmpty else { return }
+        var seen = Set<String>()
+        let uniqueIds = mediaIds.filter { seen.insert($0).inserted }
+        guard !uniqueIds.isEmpty else { return }
         do {
             var sharedKeys: [(String, String, String)] = []
             let targetAlbum = albums.first(where: { $0.id == albumId }) ?? sharedAlbums.first(where: { $0.id == albumId })
+            let itemById: [String: MediaItem] = {
+                var map: [String: MediaItem] = [:]
+                for m in items { map[m.id] = m }
+                if let custom = customLightboxItems {
+                    for m in custom where map[m.id] == nil { map[m.id] = m }
+                }
+                return map
+            }()
+            let selectedMeta: [AlbumAddFeedbackFormatter.SelectedItem] = uniqueIds.compactMap { mid in
+                guard let m = itemById[mid] else { return nil }
+                return AlbumAddFeedbackFormatter.SelectedItem(
+                    id: m.id,
+                    mediaType: m.mediaType,
+                    alreadyInAlbumLocally: m.albumIds?.contains(albumId) == true
+                )
+            }
+
             if let targetAlbum, let ask = await vault.resolveAlbumShareKey(album: targetAlbum) {
-                for mid in mediaIds {
-                    if let item = items.first(where: { $0.id == mid }), item.isEncrypted,
+                for mid in uniqueIds {
+                    if let item = itemById[mid], item.isEncrypted,
                        var fek = vault.unwrapItemFileKey(item) {
                         defer { fek.zeroOut() }
                         let (wf, wiv) = try PiksCryptoEngine.wrapFileKeyForAlbum(albumShareKey: ask, fileKey: fek)
@@ -2253,11 +2272,23 @@ public final class PiksViewModel {
                     }
                 }
             }
-            _ = try await container.api.addAlbumItems(albumId: albumId, mediaIds: mediaIds, sharedKeys: sharedKeys)
+            let resp = try await container.api.addAlbumItems(albumId: albumId, mediaIds: uniqueIds, sharedKeys: sharedKeys)
+            let idSet = Set(uniqueIds)
+            items = items.map { idSet.contains($0.id) ? $0.addingAlbumId(albumId) : $0 }
+            if let custom = customLightboxItems {
+                customLightboxItems = custom.map { idSet.contains($0.id) ? $0.addingAlbumId(albumId) : $0 }
+            }
             selectedIds = []
             albumPickerTargetIds = nil
             await loadAlbums()
-            showToast("Added \(mediaIds.count) item\(mediaIds.count == 1 ? "" : "s") to album")
+            let msg = AlbumAddFeedbackFormatter.format(
+                albumName: resp.album.name.isEmpty ? targetAlbum?.name : resp.album.name,
+                selectedItems: selectedMeta,
+                totalRequested: uniqueIds.count,
+                serverAdded: resp.added,
+                serverAddedIds: resp.addedIds
+            )
+            showToast(msg)
         } catch {
             showToast("Failed: \(error.localizedDescription)")
         }

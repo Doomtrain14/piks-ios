@@ -61,4 +61,72 @@ final class PiksCoreSmokeTests: XCTestCase {
         XCTAssertEqual(partial.count, 1)
         XCTAssertEqual(partial[0].lastPathComponent, "clip_one.mp4")
     }
+
+    func testAlbumAddFeedbackFormatterSeparatesAddedMediaAndDuplicates() {
+        let items = [
+            AlbumAddFeedbackFormatter.SelectedItem(id: "1", mediaType: "photo", alreadyInAlbumLocally: false),
+            AlbumAddFeedbackFormatter.SelectedItem(id: "2", mediaType: "photo", alreadyInAlbumLocally: true),
+            AlbumAddFeedbackFormatter.SelectedItem(id: "3", mediaType: "video", alreadyInAlbumLocally: false),
+        ]
+
+        // 1 new photo + 1 new video, 1 duplicate already in album
+        XCTAssertEqual(
+            AlbumAddFeedbackFormatter.format(
+                albumName: "Trip",
+                selectedItems: items,
+                totalRequested: 3,
+                serverAdded: 2
+            ),
+            "Added 1 photo and 1 video to \"Trip\" (1 already in album)"
+        )
+
+        // All newly added
+        XCTAssertEqual(
+            AlbumAddFeedbackFormatter.format(
+                albumName: "Trip",
+                selectedItems: items,
+                totalRequested: 3,
+                serverAdded: 3
+            ),
+            "Added 2 photos and 1 video to \"Trip\""
+        )
+
+        // All duplicates (multiple)
+        XCTAssertEqual(
+            AlbumAddFeedbackFormatter.format(
+                albumName: "Trip",
+                selectedItems: items,
+                totalRequested: 3,
+                serverAdded: 0
+            ),
+            "3 already in \"Trip\""
+        )
+
+        // Single duplicate
+        XCTAssertEqual(
+            AlbumAddFeedbackFormatter.format(
+                albumName: "Trip",
+                selectedItems: [items[1]],
+                totalRequested: 1,
+                serverAdded: 0
+            ),
+            "Already in \"Trip\""
+        )
+
+        // Same-type partial duplicate even if local albumIds was stale
+        let allPhotos = [
+            AlbumAddFeedbackFormatter.SelectedItem(id: "p1", mediaType: "photo", alreadyInAlbumLocally: false),
+            AlbumAddFeedbackFormatter.SelectedItem(id: "p2", mediaType: "photo", alreadyInAlbumLocally: false),
+            AlbumAddFeedbackFormatter.SelectedItem(id: "p3", mediaType: "photo", alreadyInAlbumLocally: false),
+        ]
+        XCTAssertEqual(
+            AlbumAddFeedbackFormatter.format(
+                albumName: "Family",
+                selectedItems: allPhotos,
+                totalRequested: 3,
+                serverAdded: 1
+            ),
+            "Added 1 photo to \"Family\" (2 already in album)"
+        )
+    }
 }

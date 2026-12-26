@@ -19,6 +19,11 @@ public struct UploadQueueSheet: View {
     @State private var saverTarget: StorageSaverTarget = .imagesOnly
     @State private var selectedAlbumId: String = ""
     @State private var showVaultPromptAlert = false
+    @State private var showCancelShareConfirm = false
+
+    private var hasPendingShared: Bool {
+        !vm.pendingSharedFileURLs.isEmpty
+    }
 
     private var uploadableAlbums: [AlbumSummary] {
         vm.sortedAlbums + vm.sortedSharedAlbums.filter(\.canUpload)
@@ -28,18 +33,35 @@ public struct UploadQueueSheet: View {
         encryptUploads && !vm.vault.isUnlocked()
     }
 
+    private func triggerConfirmSharedUpload() {
+        guard hasPendingShared else { return }
+        if needsVaultActionForEncrypt {
+            showVaultPromptAlert = true
+            return
+        }
+        PiksHaptics.success()
+        vm.confirmSharedInboxUpload(
+            encrypt: encryptUploads,
+            uploadQuality: uploadQuality,
+            storageSaverTarget: saverTarget,
+            albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId
+        )
+    }
+
     public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    // Segmented Transfers Switcher (Uploads | Downloads)
-                    Picker("Transfers", selection: $vm.activeTransfersTab) {
-                        Text("Uploads (\(vm.uploadQueue.count))").tag(TransfersTab.uploads)
-                        Text("Downloads (\(vm.downloadQueue.count))").tag(TransfersTab.downloads)
+                    // Segmented Transfers Switcher (hidden while confirming an incoming shared upload)
+                    if !hasPendingShared {
+                        Picker("Transfers", selection: $vm.activeTransfersTab) {
+                            Text("Uploads (\(vm.uploadQueue.count))").tag(TransfersTab.uploads)
+                            Text("Downloads (\(vm.downloadQueue.count))").tag(TransfersTab.downloads)
+                        }
+                        .pickerStyle(.segmented)
                     }
-                    .pickerStyle(.segmented)
 
-                    if vm.activeTransfersTab == .downloads {
+                    if !hasPendingShared && vm.activeTransfersTab == .downloads {
                         downloadsTabContent
                     } else {
                         uploadsTabContent
@@ -48,11 +70,49 @@ public struct UploadQueueSheet: View {
                 .padding(14)
             }
             .background(c.canvas)
-            .navigationTitle("Transfers")
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if hasPendingShared {
+                    VStack(spacing: 0) {
+                        Divider().overlay(c.border)
+                        HStack(spacing: 10) {
+                            PiksSecondaryButton(title: "Cancel", danger: true) {
+                                PiksHaptics.tap()
+                                showCancelShareConfirm = true
+                            }
+                            PiksPrimaryButton(
+                                title: "Upload \(vm.pendingSharedFileURLs.count)",
+                                icon: "arrow.up.circle.fill"
+                            ) {
+                                triggerConfirmSharedUpload()
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(c.surface)
+                    }
+                }
+            }
+            .navigationTitle(hasPendingShared ? "Confirm Upload" : "Transfers")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(hasPendingShared)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                if hasPendingShared {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") {
+                            PiksHaptics.tap()
+                            showCancelShareConfirm = true
+                        }
+                    }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Upload") {
+                            triggerConfirmSharedUpload()
+                        }
+                        .fontWeight(.semibold)
+                    }
+                } else {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                    }
                 }
             }
             .onAppear {
@@ -61,6 +121,19 @@ public struct UploadQueueSheet: View {
                 uploadQuality = vm.settings.backupSettings.uploadQuality
                 saverTarget = vm.settings.backupSettings.storageSaverTarget
                 selectedAlbumId = vm.selectedAlbumId ?? ""
+            }
+            .alert(
+                "Cancel Shared Upload?",
+                isPresented: $showCancelShareConfirm
+            ) {
+                Button("Keep Editing", role: .cancel) {}
+                Button("Discard", role: .destructive) {
+                    vm.discardIncomingSharedFiles()
+                    dismiss()
+                }
+            } message: {
+                let count = vm.pendingSharedFileURLs.count
+                Text("Discard \(count) staged shared \(count == 1 ? "item" : "items")? They will not be uploaded to Piks.")
             }
             .alert(
                 vm.vault.status == .notSetup ? "Set Up Encryption Vault?" : "Unlock Encryption Vault?",
@@ -485,15 +558,13 @@ public struct UploadQueueSheet: View {
     private var incomingShareConfirmationCard: some View {
         PiksCard {
             HStack {
-                Label("Shared to Piks (\(vm.pendingSharedFileURLs.count))", systemImage: "square.and.arrow.down.on.square.fill")
-                    .font(.piks(15, weight: .bold))
-                    .foregroundStyle(c.accent)
+                Label(
+                    "Ready to upload \(vm.pendingSharedFileURLs.count) shared \(vm.pendingSharedFileURLs.count == 1 ? "item" : "items")",
+                    systemImage: "square.and.arrow.down.on.square.fill"
+                )
+                .font(.piks(14.5, weight: .bold))
+                .foregroundStyle(c.accent)
                 Spacer()
-                Button("Discard") {
-                    vm.discardIncomingSharedFiles()
-                }
-                .font(.piks(12.5, weight: .semibold))
-                .foregroundStyle(c.danger)
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -504,21 +575,9 @@ public struct UploadQueueSheet: View {
                 }
             }
 
-            PiksPrimaryButton(
-                title: "Confirm & Upload \(vm.pendingSharedFileURLs.count) Shared Item\(vm.pendingSharedFileURLs.count == 1 ? "" : "s")",
-                icon: "arrow.up.circle.fill"
-            ) {
-                if needsVaultActionForEncrypt {
-                    showVaultPromptAlert = true
-                    return
-                }
-                vm.confirmSharedInboxUpload(
-                    encrypt: encryptUploads,
-                    uploadQuality: uploadQuality,
-                    storageSaverTarget: saverTarget,
-                    albumId: selectedAlbumId.isEmpty ? nil : selectedAlbumId
-                )
-            }
+            Text("Review encryption, quality, and album below, then tap Upload.")
+                .font(.piks(12))
+                .foregroundStyle(c.muted)
         }
     }
 

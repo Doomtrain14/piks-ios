@@ -956,7 +956,7 @@ public final class PiksApiClient: @unchecked Sendable {
         albumId: String,
         mediaIds: [String],
         sharedKeys: [(mediaId: String, wrappedFekB64: String, fekIvB64: String)] = []
-    ) async throws -> AlbumSummary {
+    ) async throws -> AddAlbumItemsResponse {
         var body: [String: Any] = ["mediaIds": mediaIds]
         if !sharedKeys.isEmpty {
             body["sharedKeys"] = sharedKeys.map { [
@@ -965,12 +965,11 @@ public final class PiksApiClient: @unchecked Sendable {
                 "fekIvB64": $0.fekIvB64,
             ] }
         }
-        let resp: AlbumResponse = try await requestJSONDict(
+        return try await requestJSONDict(
             method: "POST",
             path: "/api/albums/\(encodeSegment(albumId))/items",
             body: body
         )
-        return resp.album
     }
 
     public func removeAlbumItems(albumId: String, mediaIds: [String]) async throws -> AlbumSummary {

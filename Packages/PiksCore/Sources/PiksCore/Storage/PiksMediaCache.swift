@@ -63,12 +63,13 @@ public final class PiksMediaCache: @unchecked Sendable {
         maxBytesProvider: @escaping @Sendable () -> Int64,
         maxThumbBytesProvider: @escaping @Sendable () -> Int64 = { PiksMediaCache.defaultMaxThumbBytes }
     ) {
-        self.rootDir = rootDir
-        self.standardDir = rootDir.appendingPathComponent("standard", isDirectory: true)
-        self.vaultDir = rootDir.appendingPathComponent("vault", isDirectory: true)
-        self.thumbsDir = rootDir.appendingPathComponent("thumbs", isDirectory: true)
-        self.thumbsVaultDir = rootDir.appendingPathComponent("thumbs_vault", isDirectory: true)
-        self.thumbsCipherDir = rootDir.appendingPathComponent("thumbs_cipher", isDirectory: true)
+        let canonicalRoot = rootDir.resolvingSymlinksInPath().standardizedFileURL
+        self.rootDir = canonicalRoot
+        self.standardDir = canonicalRoot.appendingPathComponent("standard", isDirectory: true)
+        self.vaultDir = canonicalRoot.appendingPathComponent("vault", isDirectory: true)
+        self.thumbsDir = canonicalRoot.appendingPathComponent("thumbs", isDirectory: true)
+        self.thumbsVaultDir = canonicalRoot.appendingPathComponent("thumbs_vault", isDirectory: true)
+        self.thumbsCipherDir = canonicalRoot.appendingPathComponent("thumbs_cipher", isDirectory: true)
         self.maxBytesProvider = maxBytesProvider
         self.maxThumbBytesProvider = maxThumbBytesProvider
         for dir in [standardDir, vaultDir, thumbsDir, thumbsVaultDir, thumbsCipherDir] {
@@ -135,7 +136,7 @@ public final class PiksMediaCache: @unchecked Sendable {
         let url = fileURL(for: key, vault: vault)
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
               let sz = attrs[.size] as? Int64, sz > 0 else { return nil }
-        touch(path: url.path)
+        touch(url: url)
         return url
     }
 
@@ -149,7 +150,7 @@ public final class PiksMediaCache: @unchecked Sendable {
 
         let url = fileURL(for: key, vault: vault)
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-        touch(path: url.path)
+        touch(url: url)
         return data
     }
 
@@ -164,7 +165,7 @@ public final class PiksMediaCache: @unchecked Sendable {
 
         let url = thumbCipherURL(for: mediaId)
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
-        touch(path: url.path)
+        touch(url: url)
         return data
     }
 
@@ -226,7 +227,7 @@ public final class PiksMediaCache: @unchecked Sendable {
             } else {
                 try FileManager.default.moveItem(at: tmp, to: target)
             }
-            touch(path: target.path)
+            touch(url: target)
             if !sizeInitialized {
                 let s = computeCurrentStatsLocked()
                 approxMediaBytes = s.usedBytes
@@ -362,11 +363,16 @@ public final class PiksMediaCache: @unchecked Sendable {
         return computeCurrentStatsLocked()
     }
 
-    private func touch(path: String) {
+    private func accessKey(for url: URL) -> String {
+        "\(url.deletingLastPathComponent().lastPathComponent)/\(url.lastPathComponent)"
+    }
+
+    private func touch(url: URL) {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let key = accessKey(for: url)
         stateLock.lock()
         lastAccessTick = max(now, lastAccessTick + 1)
-        accessTimes[path] = lastAccessTick
+        accessTimes[key] = lastAccessTick
         stateLock.unlock()
     }
 
@@ -454,8 +460,9 @@ public final class PiksMediaCache: @unchecked Sendable {
 
         for url in urls {
             let sz = fileSize(url)
+            let key = accessKey(for: url)
             let mtimeMs: Int64
-            if let recorded = snapshot[url.path] {
+            if let recorded = snapshot[key] {
                 mtimeMs = recorded
             } else if let dt = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date) {
                 mtimeMs = Int64(dt.timeIntervalSince1970 * 1000)
@@ -476,8 +483,9 @@ public final class PiksMediaCache: @unchecked Sendable {
             if total <= target { break }
             if (try? FileManager.default.removeItem(at: e.url)) != nil {
                 total -= e.size
+                let key = accessKey(for: e.url)
                 stateLock.lock()
-                accessTimes.removeValue(forKey: e.url.path)
+                accessTimes.removeValue(forKey: key)
                 stateLock.unlock()
             }
         }

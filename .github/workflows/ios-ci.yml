@@ -7,6 +7,11 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      upload_testflight:
+        description: 'Build signed IPA and upload to TestFlight'
+        type: boolean
+        default: true
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -116,3 +121,182 @@ jobs:
         with:
           files: dist/*.ipa
           generate_release_notes: true
+
+  testflight:
+    needs: build-and-test
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.upload_testflight != false)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Sync version from version.properties
+        id: version
+        run: |
+          python3 scripts/sync_version.py
+          VERSION=$(python3 scripts/sync_version.py --print-version)
+          BUILD_CODE=$(python3 scripts/sync_version.py --print-code)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build_code=$BUILD_CODE" >> "$GITHUB_OUTPUT"
+          echo "Preparing TestFlight upload for Piks iOS v$VERSION ($BUILD_CODE)"
+
+      - name: Verify required signing secrets
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
+          APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
+          APPLE_APP_PROFILE_BASE64: ${{ secrets.APPLE_APP_PROFILE_BASE64 }}
+          APPLE_SHARE_EXT_PROFILE_BASE64: ${{ secrets.APPLE_SHARE_EXT_PROFILE_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+        run: |
+          for name in \
+            APPLE_TEAM_ID \
+            APPLE_DIST_CERT_P12_BASE64 \
+            APPLE_DIST_CERT_PASSWORD \
+            APPLE_APP_PROFILE_BASE64 \
+            APPLE_SHARE_EXT_PROFILE_BASE64 \
+            ASC_API_KEY_ID \
+            ASC_API_ISSUER_ID \
+            ASC_API_KEY_P8_BASE64; do
+            if [ -z "${!name}" ]; then
+              echo "ERROR: Required GitHub secret '$name' is not set." >&2
+              exit 1
+            fi
+          done
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Configure temporary Keychain & Apple Distribution certificate
+        id: keychain
+        env:
+          APPLE_DIST_CERT_P12_BASE64: ${{ secrets.APPLE_DIST_CERT_P12_BASE64 }}
+          APPLE_DIST_CERT_PASSWORD: ${{ secrets.APPLE_DIST_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/piks-signing.keychain-db"
+          KEYCHAIN_PASS=$(openssl rand -hex 24)
+          echo "::add-mask::$KEYCHAIN_PASS"
+          echo "KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+
+          CERT_PATH="$RUNNER_TEMP/distribution.p12"
+          printf '%s' "$APPLE_DIST_CERT_P12_BASE64" | tr -d '[:space:]' | base64 --decode > "$CERT_PATH"
+
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" \
+            -P "$APPLE_DIST_CERT_PASSWORD" \
+            -A -t cert -f pkcs12 \
+            -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+          IDENTITIES=$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")
+          echo "$IDENTITIES"
+          if echo "$IDENTITIES" | grep -q "Apple Distribution"; then
+            SIGN_ID="Apple Distribution"
+          elif echo "$IDENTITIES" | grep -q "iPhone Distribution"; then
+            SIGN_ID="iPhone Distribution"
+          else
+            echo "ERROR: No Apple Distribution or iPhone Distribution signing identity found in .p12." >&2
+            exit 1
+          fi
+          echo "signing_identity=$SIGN_ID" >> "$GITHUB_OUTPUT"
+          rm -f "$CERT_PATH"
+
+      - name: Install provisioning profiles & configure signing
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+          APPLE_APP_GROUP: ${{ secrets.APPLE_APP_GROUP }}
+          APPLE_APP_PROFILE_BASE64: ${{ secrets.APPLE_APP_PROFILE_BASE64 }}
+          APPLE_SHARE_EXT_PROFILE_BASE64: ${{ secrets.APPLE_SHARE_EXT_PROFILE_BASE64 }}
+        run: |
+          APP_PROF="$RUNNER_TEMP/app.mobileprovision"
+          EXT_PROF="$RUNNER_TEMP/share_ext.mobileprovision"
+          APP_PLIST="$RUNNER_TEMP/app.profile.plist"
+          EXT_PLIST="$RUNNER_TEMP/share_ext.profile.plist"
+
+          printf '%s' "$APPLE_APP_PROFILE_BASE64" | tr -d '[:space:]' | base64 --decode > "$APP_PROF"
+          printf '%s' "$APPLE_SHARE_EXT_PROFILE_BASE64" | tr -d '[:space:]' | base64 --decode > "$EXT_PROF"
+
+          security cms -D -i "$APP_PROF" > "$APP_PLIST"
+          security cms -D -i "$EXT_PROF" > "$EXT_PLIST"
+
+          python3 scripts/configure_signing.py \
+            --app-profile "$APP_PROF" \
+            --app-profile-plist "$APP_PLIST" \
+            --share-ext-profile "$EXT_PROF" \
+            --share-ext-profile-plist "$EXT_PLIST" \
+            --team-id "$APPLE_TEAM_ID" \
+            --bundle-id "$APPLE_BUNDLE_ID" \
+            --app-group "$APPLE_APP_GROUP" \
+            --signing-identity "${{ steps.keychain.outputs.signing_identity }}" \
+            --install-profiles-dir "$HOME/Library/MobileDevice/Provisioning Profiles" \
+            --export-options-out build/ExportOptions.plist
+
+          xcodegen generate
+
+      - name: Archive & export signed IPA for App Store Connect
+        run: |
+          xcodebuild \
+            -project Piks.xcodeproj \
+            -scheme Piks \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedDataSigned \
+            -archivePath build/Piks.xcarchive \
+            archive
+
+          xcodebuild \
+            -exportArchive \
+            -archivePath build/Piks.xcarchive \
+            -exportOptionsPlist build/ExportOptions.plist \
+            -exportPath build/export
+
+          SIGNED_IPA=$(find build/export -maxdepth 1 -name '*.ipa' | head -n 1)
+          test -f "$SIGNED_IPA"
+          ls -lh "$SIGNED_IPA"
+          echo "SIGNED_IPA=$SIGNED_IPA" >> "$GITHUB_ENV"
+
+      - name: Upload signed IPA to TestFlight
+        env:
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ASC_API_KEY_P8_BASE64: ${{ secrets.ASC_API_KEY_P8_BASE64 }}
+        run: |
+          KEY_DIR="$HOME/.appstoreconnect/private_keys"
+          mkdir -p "$KEY_DIR"
+          KEY_FILE="$KEY_DIR/AuthKey_${ASC_API_KEY_ID}.p8"
+          printf '%s' "$ASC_API_KEY_P8_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+
+          xcrun altool --upload-app \
+            --type ios \
+            --file "$SIGNED_IPA" \
+            --apiKey "$ASC_API_KEY_ID" \
+            --apiIssuer "$ASC_API_ISSUER_ID" \
+            --show-progress
+
+      - name: Clean up temporary signing credentials
+        if: always()
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
+          rm -rf "$HOME/.appstoreconnect/private_keys" \
+                 "$HOME/Library/MobileDevice/Provisioning Profiles" \
+                 "$RUNNER_TEMP/distribution.p12" \
+                 "$RUNNER_TEMP/app.mobileprovision" \
+                 "$RUNNER_TEMP/share_ext.mobileprovision" \
+                 "$RUNNER_TEMP/app.profile.plist" \
+                 "$RUNNER_TEMP/share_ext.profile.plist"

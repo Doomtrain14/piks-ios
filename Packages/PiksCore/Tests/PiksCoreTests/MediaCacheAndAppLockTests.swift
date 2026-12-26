@@ -25,6 +25,83 @@ final class MediaCacheAndAppLockTests: XCTestCase {
         XCTAssertLessThanOrEqual(cache.stats().usedBytes, 1000)
     }
 
+    func testThumbnailCacheIsIsolatedAndCiphertextSurvivesVaultLock() throws {
+        final class LimitBox: @unchecked Sendable {
+            var value: Int64
+            init(_ value: Int64) { self.value = value }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("piks_thumb_cache_test_\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let thumbLimit = LimitBox(2500)
+        let cache = PiksMediaCache(
+            rootDir: root,
+            maxBytesProvider: { 1500 },
+            maxThumbBytesProvider: { thumbLimit.value }
+        )
+
+        let thumb1 = Data(repeating: 7, count: 800)
+        let thumbCipher = Data(repeating: 9, count: 900)
+        let thumbVaultPlain = Data(repeating: 5, count: 700)
+
+        cache.put(key: PiksMediaCache.photoThumbKey("t1"), bytes: thumb1, vault: false)
+        cache.putThumbCipher(mediaId: "enc1", bytes: thumbCipher)
+        cache.put(key: PiksMediaCache.photoThumbKey("enc1"), bytes: thumbVaultPlain, vault: true)
+
+        // Filling and evicting the full media pool must never evict thumbnails
+        cache.put(key: PiksMediaCache.photoFullKey("p1"), bytes: Data(repeating: 1, count: 900), vault: false)
+        cache.put(key: PiksMediaCache.photoFullKey("p2"), bytes: Data(repeating: 2, count: 900), vault: false)
+
+        XCTAssertEqual(cache.get(key: PiksMediaCache.photoThumbKey("t1"), vault: false), thumb1)
+        XCTAssertEqual(cache.getThumbCipher(mediaId: "enc1"), thumbCipher)
+        XCTAssertEqual(cache.get(key: PiksMediaCache.photoThumbKey("enc1"), vault: true), thumbVaultPlain)
+
+        // Vault lock clears decrypted vault thumbnails while preserving encrypted ciphertext thumbnails
+        cache.clearVault()
+        XCTAssertNil(cache.get(key: PiksMediaCache.photoThumbKey("enc1"), vault: true))
+        XCTAssertEqual(cache.getThumbCipher(mediaId: "enc1"), thumbCipher)
+        XCTAssertEqual(cache.get(key: PiksMediaCache.photoThumbKey("t1"), vault: false), thumb1)
+
+        let s = cache.stats()
+        XCTAssertEqual(s.thumbUsedBytes, 1700)
+        XCTAssertEqual(s.thumbCipherBytes, 900)
+        XCTAssertEqual(s.thumbFileCount, 2)
+
+        // Lowering thumbnail limit evicts thumbnails only, leaving full media intact
+        thumbLimit.value = 1000
+        cache.trimThumbToMaxBytes()
+        XCTAssertLessThanOrEqual(cache.stats().thumbUsedBytes, 1000)
+        XCTAssertNotNil(cache.get(key: PiksMediaCache.photoFullKey("p2"), vault: false))
+
+        // clearThumbCache clears only thumbnails; clearAll clears everything including ciphertext
+        cache.clearThumbCache()
+        XCTAssertEqual(cache.stats().thumbUsedBytes, 0)
+        XCTAssertNil(cache.getThumbCipher(mediaId: "enc1"))
+        XCTAssertNotNil(cache.get(key: PiksMediaCache.photoFullKey("p2"), vault: false))
+
+        cache.clearAll()
+        XCTAssertEqual(cache.stats().usedBytes, 0)
+        XCTAssertEqual(cache.stats().thumbUsedBytes, 0)
+    }
+
+    func testSettingsStoreMaxThumbCacheDefaultsTo100Mb() {
+        let suiteName = "com.piks.tests.thumbsetting.\(UUID().uuidString)"
+        let store = SettingsStore(suiteName: suiteName)
+        defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
+
+        XCTAssertEqual(SettingsStore.defaultMaxThumbCacheMb, 100)
+        XCTAssertEqual(store.maxThumbCacheSizeMb, 100)
+
+        store.setMaxThumbCacheSizeMb(250)
+        XCTAssertEqual(store.maxThumbCacheSizeMb, 250)
+
+        store.setMaxThumbCacheSizeMb(99999)
+        XCTAssertEqual(store.maxThumbCacheSizeMb, 2048)
+
+        store.setMaxThumbCacheSizeMb(-5)
+        XCTAssertEqual(store.maxThumbCacheSizeMb, 0)
+    }
+
     func testPinHasherVerifiesCorrectPinAndRejectsWrongPin() {
         let record = PinHasher.hashPin("2580")
         XCTAssertTrue(PinHasher.verifyPin("2580", storedRecord: record))

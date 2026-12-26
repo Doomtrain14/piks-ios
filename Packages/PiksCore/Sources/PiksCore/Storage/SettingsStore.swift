@@ -194,6 +194,7 @@ public struct AppLockSettings: Equatable, Codable, Sendable {
 @Observable
 public final class SettingsStore: @unchecked Sendable {
     public static let defaultMaxCacheMb = 512
+    public static let defaultMaxThumbCacheMb = 100
     public static let defaultAccentColorHex = "#448AFF"
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -207,6 +208,7 @@ public final class SettingsStore: @unchecked Sendable {
     public var gridAspect: GridAspect
     public var gridSpacing: GridSpacing
     public var maxCacheSizeMb: Int
+    public var maxThumbCacheSizeMb: Int
     public var accentColorHex: String
     public var appLockSettings: AppLockSettings
     public var backupSettings: BackupSettings
@@ -232,6 +234,7 @@ public final class SettingsStore: @unchecked Sendable {
         self.gridAspect = GridAspect.fromKey(defaults.string(forKey: Keys.gridAspect))
         self.gridSpacing = GridSpacing.fromKey(defaults.string(forKey: Keys.gridSpacing))
         self.maxCacheSizeMb = defaults.object(forKey: Keys.maxCacheMb) as? Int ?? Self.defaultMaxCacheMb
+        self.maxThumbCacheSizeMb = defaults.object(forKey: Keys.maxThumbCacheMb) as? Int ?? Self.defaultMaxThumbCacheMb
         self.accentColorHex = defaults.string(forKey: Keys.accentColorHex) ?? Self.defaultAccentColorHex
         self.appLockSettings = AppLockSettings(
             enabled: defaults.bool(forKey: Keys.appLockEnabled),
@@ -304,6 +307,12 @@ public final class SettingsStore: @unchecked Sendable {
         let clamped = min(10240, max(0, sizeMb))
         maxCacheSizeMb = clamped
         defaults.set(clamped, forKey: Keys.maxCacheMb)
+    }
+
+    public func setMaxThumbCacheSizeMb(_ sizeMb: Int) {
+        let clamped = min(2048, max(0, sizeMb))
+        maxThumbCacheSizeMb = clamped
+        defaults.set(clamped, forKey: Keys.maxThumbCacheMb)
     }
 
     public func setAccentColorHex(_ hex: String) {
@@ -536,6 +545,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let backupAlbumId = "backup_album_id"
         static let lastScanMs = "last_scan_epoch_ms"
         static let maxCacheMb = "max_cache_size_mb"
+        static let maxThumbCacheMb = "max_thumb_cache_size_mb"
         static let accentColorHex = "accent_color_hex"
         static let appLockEnabled = "app_lock_enabled"
         static let appLockBiometric = "app_lock_biometric"

@@ -263,6 +263,15 @@ public struct GalleryScreen: View {
                                                         if item.id == vm.items.last?.id && vm.nextCursor != nil {
                                                             Task { await vm.loadMedia(reset: false) }
                                                         }
+                                                        if !scrubberModel.isScrubbing {
+                                                            let nextStart = flatIdx + 1
+                                                            if nextStart < visibleItems.count {
+                                                                let nextEnd = min(visibleItems.count, nextStart + 24)
+                                                                vm.container.prefetcher.prefetchThumbnails(
+                                                                    items: Array(visibleItems[nextStart..<nextEnd])
+                                                                )
+                                                            }
+                                                        }
                                                     }
                                             }
                                         }

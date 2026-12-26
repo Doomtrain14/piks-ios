@@ -15,6 +15,7 @@ public struct SettingsScreen: View {
     @State private var showEditProfile = false
     @State private var showCustomAccent = false
     @State private var showCacheSheet = false
+    @State private var showThumbCacheSheet = false
     @State private var showVaultSheet = false
     @State private var showAppLockSheet = false
     @State private var showFreeUpSpaceSheet = false
@@ -99,6 +100,7 @@ public struct SettingsScreen: View {
         .sheet(isPresented: $showEditProfile) { editProfileSheet }
         .sheet(isPresented: $showCustomAccent) { customAccentSheet }
         .sheet(isPresented: $showCacheSheet) { mediaCacheSheet }
+        .sheet(isPresented: $showThumbCacheSheet) { thumbCacheSheet }
         .sheet(isPresented: $showVaultSheet) { vaultSettingsSheet }
         .sheet(isPresented: $showAppLockSheet) { appLockSettingsSheet }
         .sheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
@@ -536,6 +538,11 @@ public struct SettingsScreen: View {
             ? "Off"
             : "\(FormatUtils.formatBytes(vm.cacheStats.usedBytes)) used · \(FormatUtils.formatBytes(maxBytes)) max"
 
+        let maxThumbBytes = Int64(vm.settings.maxThumbCacheSizeMb) * 1024 * 1024
+        let thumbCacheSubtitle = vm.settings.maxThumbCacheSizeMb == 0
+            ? "Off"
+            : "\(FormatUtils.formatBytes(vm.cacheStats.thumbUsedBytes)) used · \(FormatUtils.formatBytes(maxThumbBytes)) max"
+
         return Section("Backup & Storage") {
             settingsNavRow(
                 icon: "icloud.and.arrow.up",
@@ -562,6 +569,15 @@ public struct SettingsScreen: View {
             ) {
                 vm.refreshCacheStats()
                 showCacheSheet = true
+            }
+
+            settingsNavRow(
+                icon: "photo.stack",
+                title: "Thumbnail Cache",
+                subtitle: thumbCacheSubtitle
+            ) {
+                vm.refreshCacheStats()
+                showThumbCacheSheet = true
             }
 
 
@@ -945,6 +961,89 @@ public struct SettingsScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { showCacheSheet = false } }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private var thumbCacheSheet: some View {
+        let maxThumbBytes = Int64(vm.settings.maxThumbCacheSizeMb) * 1024 * 1024
+        let usageFrac = maxThumbBytes > 0
+            ? min(1.0, max(0.0, Double(vm.cacheStats.thumbUsedBytes) / Double(maxThumbBytes)))
+            : 0.0
+        let presets: [(Int, String)] = [
+            (0, "Off"),
+            (50, "50M"),
+            (100, "100M"),
+            (250, "250M"),
+            (500, "500M"),
+            (1024, "1G"),
+        ]
+
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Dedicated cache for gallery thumbnails so streaming videos or full-size photos never evict them. Encrypted thumbnails stay cached as ciphertext across Vault locks and decrypt instantly on unlock.")
+                        .font(.piks(13))
+                        .foregroundStyle(c.muted)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Used: \(FormatUtils.formatBytes(vm.cacheStats.thumbUsedBytes))")
+                                .font(.piks(13, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            Text(vm.settings.maxThumbCacheSizeMb == 0 ? "Cache Off" : "Limit: \(FormatUtils.formatBytes(maxThumbBytes))")
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.subtle)
+                        }
+                        if vm.settings.maxThumbCacheSizeMb > 0 {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 3).fill(c.border)
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .fill(c.accent)
+                                        .frame(width: geo.size.width * CGFloat(usageFrac))
+                                }
+                            }
+                            .frame(height: 6)
+                        }
+                        if vm.cacheStats.thumbCipherBytes > 0 {
+                            Text("Includes \(FormatUtils.formatBytes(vm.cacheStats.thumbCipherBytes)) encrypted thumbnail ciphertext (safe while Vault is locked).")
+                                .font(.piks(12))
+                                .foregroundStyle(c.subtle)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Maximum thumbnail cache size")
+                            .font(.piks(12, weight: .medium))
+                            .foregroundStyle(c.muted)
+                        PiksSegmentedBar(
+                            options: presets,
+                            selected: vm.settings.maxThumbCacheSizeMb
+                        ) { sizeMb in
+                            vm.setMaxThumbCacheSizeMb(sizeMb)
+                        }
+                    }
+
+                    PiksSecondaryButton(
+                        title: "Clear Thumbnail Cache (\(FormatUtils.formatBytes(vm.cacheStats.thumbUsedBytes)))",
+                        icon: "trash"
+                    ) {
+                        PiksHaptics.tap()
+                        vm.clearThumbCache()
+                    }
+                    .disabled(vm.cacheStats.thumbUsedBytes == 0)
+                    .opacity(vm.cacheStats.thumbUsedBytes == 0 ? 0.5 : 1)
+                }
+                .padding(20)
+            }
+            .background(c.surface)
+            .navigationTitle("Thumbnail Cache")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showThumbCacheSheet = false } }
             }
         }
         .presentationDetents([.medium])

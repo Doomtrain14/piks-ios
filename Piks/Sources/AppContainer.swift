@@ -77,9 +77,15 @@ public final class AppContainer: @unchecked Sendable {
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let mediaCacheDir = cachesDir.appendingPathComponent("piks_media_cache", isDirectory: true)
-        self.mediaCache = PiksMediaCache(rootDir: mediaCacheDir) {
-            Int64(settingsRef.maxCacheSizeMb) * 1024 * 1024
-        }
+        self.mediaCache = PiksMediaCache(
+            rootDir: mediaCacheDir,
+            maxBytesProvider: {
+                Int64(settingsRef.maxCacheSizeMb) * 1024 * 1024
+            },
+            maxThumbBytesProvider: {
+                Int64(settingsRef.maxThumbCacheSizeMb) * 1024 * 1024
+            }
+        )
 
         let cacheRef = self.mediaCache
         let diagRef = self.diagnostics

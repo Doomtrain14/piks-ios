@@ -2841,18 +2841,43 @@ public final class PiksViewModel {
             let nextStats = container.mediaCache.stats()
             await MainActor.run { [weak self] in
                 self?.cacheStats = nextStats
+                self?.showToast(sizeMb == 0 ? "Media disk cache turned off" : "Media cache limit updated")
+            }
+        }
+    }
+
+    public func setMaxThumbCacheSizeMb(_ sizeMb: Int) {
+        settings.setMaxThumbCacheSizeMb(sizeMb)
+        Task.detached(priority: .utility) { [container] in
+            container.mediaCache.trimThumbToMaxBytes()
+            let nextStats = container.mediaCache.stats()
+            await MainActor.run { [weak self] in
+                self?.cacheStats = nextStats
+                self?.showToast(sizeMb == 0 ? "Thumbnail cache turned off" : "Thumbnail cache limit updated")
             }
         }
     }
 
     public func clearMediaCache() {
-        container.prefetcher.clearMemoryCaches()
+        container.prefetcher.clearFullMemoryCaches()
         Task.detached(priority: .utility) { [container] in
-            container.mediaCache.clearAll()
+            container.mediaCache.clearMediaOnly()
             let nextStats = container.mediaCache.stats()
             await MainActor.run { [weak self] in
                 self?.cacheStats = nextStats
                 self?.showToast("Media cache cleared")
+            }
+        }
+    }
+
+    public func clearThumbCache() {
+        container.prefetcher.clearThumbnailMemoryCaches()
+        Task.detached(priority: .utility) { [container] in
+            container.mediaCache.clearThumbCache()
+            let nextStats = container.mediaCache.stats()
+            await MainActor.run { [weak self] in
+                self?.cacheStats = nextStats
+                self?.showToast("Thumbnail cache cleared")
             }
         }
     }

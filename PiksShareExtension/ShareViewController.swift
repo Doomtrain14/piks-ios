@@ -49,7 +49,7 @@ final class ShareViewController: UIViewController {
         }
 
         // Safety timeout so the Share Extension never hangs if the host blocks app launches
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
             finishOnce(false)
         }
 
@@ -98,6 +98,8 @@ private struct ShareExtensionRootView: View {
 
     @State private var loading = true
     @State private var items: [SharedPreviewItem] = []
+    @State private var isStaging = false
+    @State private var stagingProgressText: String? = nil
     @State private var queued = false
     @State private var statusNotice: String? = nil
     @State private var errorMessage: String? = nil
@@ -166,20 +168,30 @@ private struct ShareExtensionRootView: View {
                         }
 
                         Button {
-                            stageIntoSharedInbox()
+                            Task { await stageIntoSharedInbox() }
                         } label: {
-                            HStack {
-                                Image(systemName: "arrow.up.circle.fill")
-                                Text(queued ? "Ready in Piks" : "Send to Piks Queue")
+                            HStack(spacing: 8) {
+                                if isStaging {
+                                    ProgressView()
+                                        .tint(.white)
+                                        .scaleEffect(0.85)
+                                } else {
+                                    Image(systemName: queued ? "checkmark.circle.fill" : "arrow.up.circle.fill")
+                                }
+                                Text(
+                                    isStaging
+                                        ? (stagingProgressText ?? "Staging for Piks…")
+                                        : (queued ? "Ready in Piks" : "Send to Piks Queue")
+                                )
                                     .fontWeight(.semibold)
                             }
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(Color(red: 0x44 / 255.0, green: 0x8A / 255.0, blue: 1.0).opacity(queued ? 0.6 : 1.0))
+                            .background(Color(red: 0x44 / 255.0, green: 0x8A / 255.0, blue: 1.0).opacity((queued || isStaging) ? 0.65 : 1.0))
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                         }
-                        .disabled(queued)
+                        .disabled(queued || isStaging)
                         .buttonStyle(.plain)
                     }
                 }
@@ -193,10 +205,30 @@ private struct ShareExtensionRootView: View {
                         cleanupStagingIfNotQueued()
                         onDismiss()
                     }
+                    .disabled(isStaging)
                 }
             }
             .task {
+                pruneStaleStagingDirectories()
                 await loadSharedAttachments()
+            }
+        }
+    }
+
+    private func pruneStaleStagingDirectories() {
+        let base = PiksCoreInfo.resolveSharedContainerURL() ?? FileManager.default.temporaryDirectory
+        let root = base.appendingPathComponent("SharedStaging", isDirectory: true)
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-3600)
+        for dir in entries {
+            if dir == stagingSessionDir { continue }
+            let mtime = (try? dir.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            if mtime < cutoff {
+                try? FileManager.default.removeItem(at: dir)
             }
         }
     }
@@ -316,13 +348,47 @@ private struct ShareExtensionRootView: View {
         if let copied = await loadFileCopy(provider: provider, typeIdentifier: typeIdentifier, stagingDir: stagingDir, fallbackExt: fallbackExt) {
             return copied
         }
-        if let fromData = await loadDataFallback(provider: provider, typeIdentifier: typeIdentifier, stagingDir: stagingDir, fallbackExt: fallbackExt) {
-            return fromData
+        if let inPlace = await loadInPlaceFileCopy(provider: provider, typeIdentifier: typeIdentifier, stagingDir: stagingDir, fallbackExt: fallbackExt) {
+            return inPlace
         }
-        if !isVideo && provider.canLoadObject(ofClass: UIImage.self) {
-            return await loadUIImageFallback(provider: provider, stagingDir: stagingDir)
+        // Never call loadDataRepresentation for videos — it materializes the full video in RAM and hits
+        // iOS Share Extension's ~120 MB Jetsam memory limit when 2+ videos are shared.
+        if !isVideo {
+            if let fromData = await loadDataFallback(provider: provider, typeIdentifier: typeIdentifier, stagingDir: stagingDir, fallbackExt: fallbackExt) {
+                return fromData
+            }
+            if provider.canLoadObject(ofClass: UIImage.self) {
+                return await loadUIImageFallback(provider: provider, stagingDir: stagingDir)
+            }
         }
         return nil
+    }
+
+    private func loadInPlaceFileCopy(
+        provider: NSItemProvider,
+        typeIdentifier: String,
+        stagingDir: URL,
+        fallbackExt: String
+    ) async -> URL? {
+        await withCheckedContinuation { cont in
+            provider.loadInPlaceFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _, _ in
+                guard let url else {
+                    cont.resume(returning: nil)
+                    return
+                }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let ext = url.pathExtension.isEmpty ? fallbackExt : url.pathExtension
+                let base = (url.lastPathComponent as NSString).deletingPathExtension
+                let dest = stagingDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+                do {
+                    try FileManager.default.copyItem(at: url, to: dest)
+                    cont.resume(returning: dest)
+                } catch {
+                    cont.resume(returning: nil)
+                }
+            }
+        }
     }
 
     private func loadFileCopy(
@@ -403,63 +469,187 @@ private struct ShareExtensionRootView: View {
     }
 
     /// Stages shared media for Piks confirmation queue:
-    /// - Primary path: App Group `SharedInbox/` (when an App Group entitlement is signed).
-    /// - Fallback path: Single binary-plist `SharedPasteboardEnvelope` stored via `UIPasteboard.general`
-    ///   (localOnly + 5-min expiry) so sideloaded / free-Apple-ID builds without App Groups work reliably.
-    private func stageIntoSharedInbox() {
-        guard !queued else { return }
+    /// - Primary path: App Group `SharedInbox/` (zero-copy move, handles arbitrarily large video batches).
+    /// - Fallback path (sideloaded / free Apple ID without App Groups):
+    ///   - Small batches (<= 10 MiB): single atomic `SharedPasteboardEnvelope` via `UIPasteboard.general`.
+    ///   - Multi-video / large batches (> 10 MiB): streams 4 MiB chunks via `FileHandle` inside `autoreleasepool`
+    ///     so Share Extension peak RAM stays ~10 MiB (never hitting iOS's 120 MB Jetsam limit or XPC size cap).
+    @MainActor
+    private func stageIntoSharedInbox() async {
+        guard !queued, !isStaging else { return }
+        isStaging = true
+        errorMessage = nil
+        stagingProgressText = "Staging \(items.count) item\(items.count == 1 ? "" : "s")…"
+
+        let sources = items.map {
+            SharedPasteboardChunker.SourceFile(
+                fileURL: $0.fileURL,
+                filename: $0.filename,
+                mediaType: $0.mediaType,
+                fileSize: $0.fileSize
+            )
+        }
 
         if let inboxDir = sharedInboxDirectory() {
-            var movedURLs: [URL] = []
-            do {
-                for item in items {
-                    let destURL = inboxDir.appendingPathComponent(item.fileURL.lastPathComponent)
-                    let finalURL: URL
-                    if FileManager.default.fileExists(atPath: destURL.path) {
-                        let ext = item.fileURL.pathExtension
-                        let base = (item.fileURL.lastPathComponent as NSString).deletingPathExtension
-                        finalURL = inboxDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
-                    } else {
-                        finalURL = destURL
+            let moveResult: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                var movedURLs: [URL] = []
+                do {
+                    for src in sources {
+                        let destURL = inboxDir.appendingPathComponent(src.fileURL.lastPathComponent)
+                        let finalURL: URL
+                        if FileManager.default.fileExists(atPath: destURL.path) {
+                            let ext = src.fileURL.pathExtension
+                            let base = (src.fileURL.lastPathComponent as NSString).deletingPathExtension
+                            finalURL = inboxDir.appendingPathComponent("\(base)_\(UUID().uuidString.prefix(6)).\(ext)")
+                        } else {
+                            finalURL = destURL
+                        }
+                        do {
+                            try FileManager.default.moveItem(at: src.fileURL, to: finalURL)
+                        } catch {
+                            // Fallback for cross-volume moves
+                            try FileManager.default.copyItem(at: src.fileURL, to: finalURL)
+                            try? FileManager.default.removeItem(at: src.fileURL)
+                        }
+                        movedURLs.append(finalURL)
                     }
-                    try FileManager.default.moveItem(at: item.fileURL, to: finalURL)
-                    movedURLs.append(finalURL)
+                    return .success(())
+                } catch {
+                    for moved in movedURLs { try? FileManager.default.removeItem(at: moved) }
+                    return .failure(error)
                 }
+            }.value
+
+            switch moveResult {
+            case .success:
+                isStaging = false
+                stagingProgressText = nil
                 finishStagingAndOpen(host: "share")
-            } catch {
-                for moved in movedURLs { try? FileManager.default.removeItem(at: moved) }
+            case .failure(let error):
+                isStaging = false
+                stagingProgressText = nil
                 errorMessage = "Could not stage files for Piks: \(error.localizedDescription)"
             }
             return
         }
 
         // Zero-entitlement fallback (sideloaded / free Apple ID without App Groups):
-        var files: [SharedPasteboardFile] = []
-        for item in items {
-            guard let data = try? Data(contentsOf: item.fileURL), !data.isEmpty else { continue }
-            files.append(SharedPasteboardFile(filename: item.filename, mediaType: item.mediaType, data: data))
+        let totalBytes = sources.reduce(Int64(0)) { $0 + $1.fileSize }
+
+        if totalBytes <= PiksCoreInfo.sharedPasteboardSingleBundleMaxBytes {
+            let encodeResult: Result<Data, Error> = await Task.detached(priority: .userInitiated) {
+                var files: [SharedPasteboardFile] = []
+                for src in sources {
+                    guard let data = try? Data(contentsOf: src.fileURL), !data.isEmpty else { continue }
+                    files.append(SharedPasteboardFile(filename: src.filename, mediaType: src.mediaType, data: data))
+                }
+                guard !files.isEmpty else {
+                    return .failure(NSError(domain: "PiksShare", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not read shared media for handoff."]))
+                }
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                do {
+                    return .success(try encoder.encode(SharedPasteboardEnvelope(files: files)))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            switch encodeResult {
+            case .success(let encoded):
+                UIPasteboard.general.setItems(
+                    [[PiksCoreInfo.sharedPasteboardBundleType: encoded]],
+                    options: [
+                        .localOnly: true,
+                        .expirationDate: Date().addingTimeInterval(300),
+                    ]
+                )
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                if !UIPasteboard.general.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardBundleType]) {
+                    isStaging = false
+                    stagingProgressText = nil
+                    errorMessage = "iOS clipboard rejected the handoff. Open Piks and use 'Choose from Photo Library' instead."
+                    return
+                }
+                isStaging = false
+                stagingProgressText = nil
+                finishStagingAndOpen(host: "share-pasteboard")
+            case .failure(let error):
+                isStaging = false
+                stagingProgressText = nil
+                errorMessage = "Could not prepare media for Piks: \(error.localizedDescription)"
+            }
+            return
         }
-        guard !files.isEmpty else {
+
+        // Streaming 4 MiB chunked handoff for multiple videos / large files (stays ~10 MB peak RAM)
+        let manifest = SharedPasteboardChunker.buildManifest(sources: sources)
+        guard !manifest.files.isEmpty else {
+            isStaging = false
+            stagingProgressText = nil
             errorMessage = "Could not read shared media for handoff."
             return
         }
 
         do {
-            let encoder = PropertyListEncoder()
-            encoder.outputFormat = .binary
-            let encoded = try encoder.encode(SharedPasteboardEnvelope(files: files))
+            let manifestData = try JSONEncoder().encode(manifest)
             UIPasteboard.general.setItems(
-                [[PiksCoreInfo.sharedPasteboardBundleType: encoded]],
+                [[PiksCoreInfo.sharedPasteboardChunkManifestType: manifestData]],
                 options: [
                     .localOnly: true,
                     .expirationDate: Date().addingTimeInterval(300),
                 ]
             )
-            // Brief yield so pasted commits IPC before the extension hands off / dismisses
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+
+            let expectedTotalItems = 1 + manifest.totalChunkCount
+            let streamResult: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let jsonEncoder = JSONEncoder()
+                    try SharedPasteboardChunker.streamChunks(sources: sources, manifest: manifest) { meta, chunkData, emitted, total in
+                        let metaData = try jsonEncoder.encode(meta)
+                        UIPasteboard.general.addItems([
+                            [
+                                PiksCoreInfo.sharedPasteboardChunkMetaType: metaData,
+                                PiksCoreInfo.sharedPasteboardChunkDataType: chunkData,
+                            ]
+                        ])
+                        let pct = Int((Double(emitted) / Double(max(1, total))) * 100.0)
+                        Task { @MainActor in
+                            stagingProgressText = "Preparing media (\(pct)%)…"
+                        }
+                    }
+                    return .success(())
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+
+            switch streamResult {
+            case .failure(let error):
+                UIPasteboard.general.items = []
+                isStaging = false
+                stagingProgressText = nil
+                errorMessage = "Could not prepare videos for Piks: \(error.localizedDescription)"
+                return
+            case .success:
+                // Allow pasted daemon to flush IPC commits before launching Piks
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                let pb = UIPasteboard.general
+                if !pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardChunkManifestType])
+                    || pb.numberOfItems < expectedTotalItems {
+                    pb.items = []
+                    isStaging = false
+                    stagingProgressText = nil
+                    errorMessage = "These videos exceed iOS Share handoff limits without App Groups. Open Piks and tap 'Choose from Photo Library' to upload them directly."
+                    return
+                }
+                isStaging = false
+                stagingProgressText = nil
                 finishStagingAndOpen(host: "share-pasteboard")
             }
         } catch {
+            isStaging = false
+            stagingProgressText = nil
             errorMessage = "Could not prepare media for Piks: \(error.localizedDescription)"
         }
     }

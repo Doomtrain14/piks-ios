@@ -223,6 +223,8 @@ public final class PiksViewModel {
     public var serverUnreachable = false
     public var pendingSharedFileURLs: [URL] = []
     public var pendingSharedOptions: StagedShareOptions? = nil
+    public var importingSharedInbox = false
+    @ObservationIgnored private var sharedInboxImportTask: Task<Void, Never>? = nil
 
     @ObservationIgnored private var downloadTasks: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let downloadSemaphore = AsyncSemaphore(value: 3)
@@ -849,13 +851,19 @@ public final class PiksViewModel {
             if user != nil && container.database.getPendingCount() > 0 {
                 container.backupCoordinator.triggerQueueProcessing(force: true)
             }
-            activeTransfersTab = .uploads
-            showUploadSheet = true
+            if user != nil && !showInitialSetupWizard {
+                activeTransfersTab = .uploads
+                showUploadSheet = true
+            }
         case "downloads":
-            activeTransfersTab = .downloads
-            showUploadSheet = true
+            if user != nil && !showInitialSetupWizard {
+                activeTransfersTab = .downloads
+                showUploadSheet = true
+            }
         case "vault-unlock":
-            showVaultUnlock = true
+            if user != nil {
+                showVaultUnlock = true
+            }
         default:
             break
         }
@@ -877,17 +885,46 @@ public final class PiksViewModel {
         return dir
     }
 
-    /// Consumes local-only pasteboard handoff bundle staged by the Share Extension when
+    /// Consumes local-only pasteboard handoff staged by the Share Extension when
     /// no App Group entitlement is available (e.g. sideloaded / free Apple ID builds).
-    /// Uses `data(forPasteboardType:)` directly (avoiding iOS 16+ `pb.items` bridging quirks).
-    private func importPasteboardSharedItemsIfPresent() {
+    /// Supports both streaming 4 MiB chunked multi-video transfers and small atomic envelopes.
+    private nonisolated static func importPasteboardSharedItems(into inboxDir: URL) -> Bool {
         let pb = UIPasteboard.general
-        let inboxDir = localFallbackSharedInboxDir()
         var importedAny = false
 
-        if pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardBundleType]),
-           let raw = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardBundleType),
-           let envelope = try? PropertyListDecoder().decode(SharedPasteboardEnvelope.self, from: raw) {
+        if pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardChunkManifestType]),
+           let manifestData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardChunkManifestType),
+           let manifest = try? JSONDecoder().decode(SharedPasteboardChunkManifest.self, from: manifestData) {
+            let itemCount = pb.numberOfItems
+            let decoder = JSONDecoder()
+            var indexLookup: [String: Int] = [:]
+            for idx in 0..<itemCount {
+                autoreleasepool {
+                    let set = IndexSet(integer: idx)
+                    guard let metaData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardChunkMetaType, inItemSet: set)?.first,
+                          let meta = try? decoder.decode(SharedPasteboardChunkMeta.self, from: metaData),
+                          meta.transferId == manifest.transferId else {
+                        return
+                    }
+                    indexLookup["\(meta.fileIndex):\(meta.chunkIndex)"] = idx
+                }
+            }
+            let written = SharedPasteboardChunker.reassembleToDirectory(
+                manifest: manifest,
+                inboxDir: inboxDir
+            ) { fileIndex, chunkIndex in
+                guard let pbIdx = indexLookup["\(fileIndex):\(chunkIndex)"] else { return nil }
+                return pb.data(
+                    forPasteboardType: PiksCoreInfo.sharedPasteboardChunkDataType,
+                    inItemSet: IndexSet(integer: pbIdx)
+                )?.first
+            }
+            if !written.isEmpty {
+                importedAny = true
+            }
+        } else if pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardBundleType]),
+                  let raw = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardBundleType),
+                  let envelope = try? PropertyListDecoder().decode(SharedPasteboardEnvelope.self, from: raw) {
             for f in envelope.files where !f.data.isEmpty {
                 let fallbackExt = (f.mediaType == "video") ? "mp4" : "jpg"
                 let cleanName = f.filename.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -905,23 +942,25 @@ public final class PiksViewModel {
         } else if pb.contains(pasteboardTypes: [PiksCoreInfo.sharedPasteboardMetaType]) {
             let count = pb.numberOfItems
             for idx in 0..<count {
-                let set = IndexSet(integer: idx)
-                guard let metaData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardMetaType, inItemSet: set)?.first,
-                      let blobData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardBlobType, inItemSet: set)?.first,
-                      let meta = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] else {
-                    continue
-                }
-                let rawName = (meta["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let fallbackExt = ((meta["mediaType"] as? String) == "video") ? "mp4" : "jpg"
-                let baseName = (rawName?.isEmpty == false ? rawName! : "shared_\(Int(Date().timeIntervalSince1970)).\(fallbackExt)")
-                var dest = inboxDir.appendingPathComponent(baseName)
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    let ext = dest.pathExtension.isEmpty ? fallbackExt : dest.pathExtension
-                    let stem = (baseName as NSString).deletingPathExtension
-                    dest = inboxDir.appendingPathComponent("\(stem)_\(UUID().uuidString.prefix(6)).\(ext)")
-                }
-                if (try? blobData.write(to: dest, options: .atomic)) != nil {
-                    importedAny = true
+                autoreleasepool {
+                    let set = IndexSet(integer: idx)
+                    guard let metaData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardMetaType, inItemSet: set)?.first,
+                          let blobData = pb.data(forPasteboardType: PiksCoreInfo.sharedPasteboardBlobType, inItemSet: set)?.first,
+                          let meta = try? JSONSerialization.jsonObject(with: metaData) as? [String: Any] else {
+                        return
+                    }
+                    let rawName = (meta["filename"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let fallbackExt = ((meta["mediaType"] as? String) == "video") ? "mp4" : "jpg"
+                    let baseName = (rawName?.isEmpty == false ? rawName! : "shared_\(Int(Date().timeIntervalSince1970)).\(fallbackExt)")
+                    var dest = inboxDir.appendingPathComponent(baseName)
+                    if FileManager.default.fileExists(atPath: dest.path) {
+                        let ext = dest.pathExtension.isEmpty ? fallbackExt : dest.pathExtension
+                        let stem = (baseName as NSString).deletingPathExtension
+                        dest = inboxDir.appendingPathComponent("\(stem)_\(UUID().uuidString.prefix(6)).\(ext)")
+                    }
+                    if (try? blobData.write(to: dest, options: .atomic)) != nil {
+                        importedAny = true
+                    }
                 }
             }
         }
@@ -929,11 +968,34 @@ public final class PiksViewModel {
         if importedAny {
             pb.items = []
         }
+        return importedAny
     }
 
     public func checkIncomingSharedInbox() {
-        importPasteboardSharedItemsIfPresent()
+        let pb = UIPasteboard.general
+        let hasPasteboardPayload = pb.contains(pasteboardTypes: [
+            PiksCoreInfo.sharedPasteboardChunkManifestType,
+            PiksCoreInfo.sharedPasteboardBundleType,
+            PiksCoreInfo.sharedPasteboardMetaType,
+        ])
 
+        if hasPasteboardPayload && sharedInboxImportTask == nil {
+            let inboxDir = localFallbackSharedInboxDir()
+            importingSharedInbox = true
+            sharedInboxImportTask = Task { [weak self] in
+                _ = await Task.detached(priority: .userInitiated) {
+                    Self.importPasteboardSharedItems(into: inboxDir)
+                }.value
+                guard let self else { return }
+                self.importingSharedInbox = false
+                self.sharedInboxImportTask = nil
+                self.scanSharedInboxDirectories()
+            }
+        }
+        scanSharedInboxDirectories()
+    }
+
+    private func scanSharedInboxDirectories() {
         var inboxDirs: [URL] = []
         if let groupURL = PiksCoreInfo.resolveSharedContainerURL() {
             inboxDirs.append(groupURL.appendingPathComponent("SharedInbox", isDirectory: true))
@@ -962,7 +1024,7 @@ public final class PiksViewModel {
 
             let mediaFiles = files.filter { url in
                 let name = url.lastPathComponent
-                guard !name.hasPrefix("."), name != "piks_share_prefs.json" else { return false }
+                guard !name.hasPrefix("."), !name.hasSuffix(".part"), name != "piks_share_prefs.json" else { return false }
                 var isDir: ObjCBool = false
                 guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { return false }
                 let canonical = url.resolvingSymlinksInPath().standardizedFileURL.path
@@ -974,7 +1036,7 @@ public final class PiksViewModel {
         pendingSharedOptions = parsedOpts
         pendingSharedFileURLs = foundFiles.sorted { $0.lastPathComponent < $1.lastPathComponent }
 
-        if !pendingSharedFileURLs.isEmpty && user != nil && !showInitialSetupWizard {
+        if (!pendingSharedFileURLs.isEmpty || importingSharedInbox) && user != nil && !showInitialSetupWizard {
             activeTransfersTab = .uploads
             showUploadSheet = true
         }
@@ -2289,6 +2351,7 @@ public final class PiksViewModel {
         }
         if !tasks.isEmpty {
             container.database.insertTasks(tasks)
+            refreshLocalDbSnapshots()
             container.backupCoordinator.triggerQueueProcessing(force: true)
             showToast("Queued \(tasks.count) upload\(tasks.count == 1 ? "" : "s")")
         }

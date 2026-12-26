@@ -90,8 +90,18 @@ public struct UploadQueueSheet: View {
 
     @ViewBuilder
     private var uploadsTabContent: some View {
-        // Incoming Share-to-Piks Confirmation Banner
-        if !vm.pendingSharedFileURLs.isEmpty {
+        // Incoming Share-to-Piks Import Progress or Confirmation Banner
+        if vm.importingSharedInbox && vm.pendingSharedFileURLs.isEmpty {
+            PiksCard {
+                HStack(spacing: 10) {
+                    ProgressView()
+                    Text("Importing shared media…")
+                        .font(.piks(14, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                    Spacer()
+                }
+            }
+        } else if !vm.pendingSharedFileURLs.isEmpty {
             incomingShareConfirmationCard
         }
 

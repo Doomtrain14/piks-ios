@@ -96,20 +96,7 @@ public struct UploadQueueSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .interactiveDismissDisabled(hasPendingShared)
             .toolbar {
-                if hasPendingShared {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            PiksHaptics.tap()
-                            showCancelShareConfirm = true
-                        }
-                    }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Upload") {
-                            triggerConfirmSharedUpload()
-                        }
-                        .fontWeight(.semibold)
-                    }
-                } else {
+                if !hasPendingShared {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
                     }

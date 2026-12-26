@@ -49,6 +49,7 @@ public final class PiksMediaCache: @unchecked Sendable {
     private let stateLock = NSLock()
     private let writeLock = NSLock()
     private var accessTimes: [String: Int64] = [:]
+    private var lastAccessTick: Int64 = 0
     private var pendingWrites: [String: Data] = [:]
     private var vaultClearGeneration: Int64 = 0
     private var approxMediaBytes: Int64 = 0
@@ -364,7 +365,8 @@ public final class PiksMediaCache: @unchecked Sendable {
     private func touch(path: String) {
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         stateLock.lock()
-        accessTimes[path] = now
+        lastAccessTick = max(now, lastAccessTick + 1)
+        accessTimes[path] = lastAccessTick
         stateLock.unlock()
     }
 

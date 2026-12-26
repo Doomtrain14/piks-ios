@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    runs-on: macos-latest
+    runs-on: xcode-27
     permissions:
       contents: write
     steps:

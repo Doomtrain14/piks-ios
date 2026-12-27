@@ -30,6 +30,7 @@ public struct InitialSetupWizardScreen: View {
     @State private var linkVaultUnlock = true
     @State private var biometricVaultUnlock = false
     @State private var stepError: String? = nil
+    @State private var showNoEncryptionConfirm = false
 
     private var hasExistingPin: Bool {
         vm.container.appLockManager.hasPin()
@@ -41,6 +42,10 @@ public struct InitialSetupWizardScreen: View {
 
     private var vaultRelevant: Bool {
         encryptByDefault || vm.vault.status != .notSetup
+    }
+
+    private var encryptionBlockedByMissingVault: Bool {
+        step == 0 && encryptByDefault && vm.vault.status == .notSetup
     }
 
     private var backupBlockedByMissingFolder: Bool {
@@ -122,12 +127,16 @@ public struct InitialSetupWizardScreen: View {
                     PiksPrimaryButton(
                         title: "Continue",
                         icon: "chevron.right",
-                        disabled: backupBlockedByMissingFolder
+                        disabled: encryptionBlockedByMissingVault || backupBlockedByMissingFolder
                     ) {
                         PiksHaptics.tap()
                         if step == 0 && encryptByDefault && vm.vault.status == .notSetup {
-                            stepError = "Set up your Encryption Vault first, or turn off default encryption to continue."
+                            stepError = "Set your Vault passphrase first before pressing Continue."
                             PiksHaptics.error()
+                            return
+                        }
+                        if step == 0 && !encryptByDefault {
+                            showNoEncryptionConfirm = true
                             return
                         }
                         if step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty {
@@ -219,6 +228,15 @@ public struct InitialSetupWizardScreen: View {
                 stepError = nil
             }
         }
+        .alert("Proceed without encryption?", isPresented: $showNoEncryptionConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Proceed without encryption", role: .destructive) {
+                stepError = nil
+                withAnimation(.easeInOut(duration: 0.2)) { step += 1 }
+            }
+        } message: {
+            Text("Your new photos and videos will be uploaded without end-to-end encryption. You can enable zero-knowledge encryption anytime later in Settings.")
+        }
     }
 
     private var vaultStep: some View {
@@ -235,7 +253,12 @@ public struct InitialSetupWizardScreen: View {
                 .tint(c.accent)
 
             if vm.vault.status == .notSetup {
-                PiksPrimaryButton(title: "Set Up Vault Now", icon: "key.fill") {
+                if encryptByDefault {
+                    Text("Set your Vault passphrase below before pressing Continue.")
+                        .font(.piks(12.5, weight: .medium))
+                        .foregroundStyle(c.warning)
+                }
+                PiksPrimaryButton(title: "Set Vault Passphrase", icon: "key.fill") {
                     PiksHaptics.tap()
                     vm.showVaultSetup = true
                 }

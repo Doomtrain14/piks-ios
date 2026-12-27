@@ -113,6 +113,22 @@ final class MediaCacheAndAppLockTests: XCTestCase {
         XCTAssertFalse(PiksCoreInfo.displayServerLabel(for: cloudUrl).lowercased().contains("doomtrain"))
         XCTAssertFalse(PiksCoreInfo.isCloudServerURL("https://photos.example.com"))
         XCTAssertEqual(PiksCoreInfo.displayServerLabel(for: "https://photos.example.com/"), "https://photos.example.com")
+
+        let status5Gb = SetupStatusResponse(
+            needsSetup: false,
+            allowRegistration: true,
+            freeQuotaBytes: 1_073_741_824,
+            defaultUserQuotaBytes: 5 * 1_073_741_824
+        )
+        XCTAssertEqual(status5Gb.freeQuotaSubtitle(), "Includes 5 GB free encrypted storage")
+
+        let statusUnlimited = SetupStatusResponse(
+            needsSetup: false,
+            allowRegistration: true,
+            freeQuotaBytes: 0,
+            defaultUserQuotaBytes: 0
+        )
+        XCTAssertEqual(statusUnlimited.freeQuotaSubtitle(), "Includes free encrypted storage")
     }
 
     func testPinHasherVerifiesCorrectPinAndRejectsWrongPin() {

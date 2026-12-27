@@ -112,7 +112,7 @@ public struct AuthScreen: View {
                                                 )
                                                 .font(.piks(12.5, weight: .semibold))
                                                 .foregroundStyle(c.ink)
-                                                Text("Includes 1 GB free encrypted storage")
+                                                Text(vm.setupStatus?.freeQuotaSubtitle() ?? "Includes free encrypted storage")
                                                     .font(.piks(11.5))
                                                     .foregroundStyle(c.muted)
                                             }
@@ -223,9 +223,16 @@ public struct AuthScreen: View {
                                                     )
                                                 }
                                             case .failure(let error):
-                                                if (error as? ASAuthorizationError)?.code != .canceled {
-                                                    localError = error.localizedDescription
+                                                if let authErr = error as? ASAuthorizationError {
+                                                    if authErr.code == .canceled {
+                                                        return
+                                                    }
+                                                    if authErr.code == .unknown || authErr.code == .failed {
+                                                        localError = "Sign in with Apple isn't active on this build yet. Enable Sign in with Apple on the App ID & regenerate the provisioning profile, or sign in with username below."
+                                                        return
+                                                    }
                                                 }
+                                                localError = error.localizedDescription
                                             }
                                         }
                                         .signInWithAppleButtonStyle(c.isDark ? .white : .black)

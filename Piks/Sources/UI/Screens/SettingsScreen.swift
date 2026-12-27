@@ -683,12 +683,15 @@ public struct SettingsScreen: View {
     private var aboutSection: some View {
         Section("About") {
             if PiksCoreInfo.isCloudServerURL(vm.serverUrl) {
+                let freeQuotaLabel = SetupStatusResponse.formatCompactQuota(
+                    vm.user?.quotaBytes ?? vm.setupStatus?.effectiveFreeQuotaBytes ?? 0
+                )
                 let tierLabel: String = {
                     switch (vm.user?.subscriptionTier ?? "free").lowercased() {
                     case "plus": return "Plus · 200 GB"
                     case "pro": return "Pro · 1 TB"
                     case "max": return "Max · 2 TB"
-                    default: return "Free · 1 GB"
+                    default: return "Free · \(freeQuotaLabel)"
                     }
                 }()
                 settingsNavRow(
@@ -1071,8 +1074,12 @@ public struct SettingsScreen: View {
 
     private var cloudPlansSheet: some View {
         let currentTier = (vm.user?.subscriptionTier ?? "free").lowercased()
+        let freeBytes = (currentTier == "free" && (vm.user?.quotaBytes ?? 0) > 0)
+            ? (vm.user?.quotaBytes ?? 0)
+            : (vm.setupStatus?.effectiveFreeQuotaBytes ?? 1_073_741_824)
+        let freeQuotaLabel = SetupStatusResponse.formatCompactQuota(freeBytes)
         let tiers: [(String, String, String)] = [
-            ("free", "Free · 1 GB", "$0 / mo · Included with Apple ID sign-up"),
+            ("free", "Free · \(freeQuotaLabel)", "$0 / mo · Included with Apple ID sign-up"),
             ("plus", "Plus · 200 GB", "$2.99 / mo · $29.99 / yr · Everyday photo libraries"),
             ("pro", "Pro · 1 TB", "$6.99 / mo · $69.99 / yr · 4K video & growing archives"),
             ("max", "Max · 2 TB", "$12.99 / mo · $129.99 / yr · Shared family archives"),

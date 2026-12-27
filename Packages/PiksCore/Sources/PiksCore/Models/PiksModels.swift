@@ -1366,10 +1366,44 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     public let oauthProviders: [String]
     public let appleServiceId: String?
     public let freeQuotaBytes: Int64
+    public let defaultUserQuotaBytes: Int64
     public let plans: [CloudSubscriptionPlan]
 
+    public var effectiveFreeQuotaBytes: Int64 {
+        defaultUserQuotaBytes > 0 ? defaultUserQuotaBytes : freeQuotaBytes
+    }
+
+    public func freeQuotaSubtitle() -> String {
+        let bytes = effectiveFreeQuotaBytes
+        guard bytes > 0 else { return "Includes free encrypted storage" }
+        return "Includes \(Self.formatCompactQuota(bytes)) free encrypted storage"
+    }
+
+    public static func formatCompactQuota(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "Unlimited" }
+        let tb: Double = 1024.0 * 1024.0 * 1024.0 * 1024.0
+        let gb: Double = 1024.0 * 1024.0 * 1024.0
+        let mb: Double = 1024.0 * 1024.0
+        let d = Double(bytes)
+        if d >= tb {
+            return formatOneDecimal(d / tb, unit: "TB")
+        }
+        if d >= gb {
+            return formatOneDecimal(d / gb, unit: "GB")
+        }
+        return "\(max(1, Int((d / mb).rounded()))) MB"
+    }
+
+    private static func formatOneDecimal(_ value: Double, unit: String) -> String {
+        let rounded = (value * 10.0).rounded() / 10.0
+        if rounded == Double(Int64(rounded)) {
+            return "\(Int64(rounded)) \(unit)"
+        }
+        return "\(rounded) \(unit)"
+    }
+
     enum CodingKeys: String, CodingKey {
-        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, freeQuotaBytes, plans
+        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, freeQuotaBytes, defaultUserQuotaBytes, plans
     }
 
     public init(
@@ -1378,7 +1412,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         cloudMode: Bool = false,
         oauthProviders: [String] = [],
         appleServiceId: String? = nil,
-        freeQuotaBytes: Int64 = 1_073_741_824,
+        freeQuotaBytes: Int64 = 0,
+        defaultUserQuotaBytes: Int64 = 0,
         plans: [CloudSubscriptionPlan] = []
     ) {
         self.needsSetup = needsSetup
@@ -1387,6 +1422,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         self.oauthProviders = oauthProviders
         self.appleServiceId = appleServiceId
         self.freeQuotaBytes = freeQuotaBytes
+        self.defaultUserQuotaBytes = defaultUserQuotaBytes
         self.plans = plans
     }
 
@@ -1397,7 +1433,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         cloudMode = try c.decodeIfPresent(Bool.self, forKey: .cloudMode) ?? false
         oauthProviders = try c.decodeIfPresent([String].self, forKey: .oauthProviders) ?? []
         appleServiceId = try c.decodeIfPresent(String.self, forKey: .appleServiceId)
-        freeQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .freeQuotaBytes) ?? 1_073_741_824
+        freeQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .freeQuotaBytes) ?? 0
+        defaultUserQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .defaultUserQuotaBytes) ?? 0
         plans = try c.decodeIfPresent([CloudSubscriptionPlan].self, forKey: .plans) ?? []
     }
 }

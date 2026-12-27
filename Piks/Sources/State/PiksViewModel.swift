@@ -163,6 +163,7 @@ public enum ActiveAppSheet: Identifiable {
 @MainActor
 public final class PiksViewModel {
     @ObservationIgnored public let container: AppContainer
+    @ObservationIgnored public let billing = PiksBillingManager()
 
     // Boot & Auth
     public var booting = true
@@ -746,6 +747,16 @@ public final class PiksViewModel {
         container.onUploadCompletedRefresh = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.refreshMediaAndProfileAfterUpload()
+            }
+        }
+        billing.onVerifiedJWS = { [weak self] jws in
+            guard let self else { return }
+            let resp = try await self.container.api.verifyApplePurchase(signedTransaction: jws)
+            await MainActor.run {
+                if let updatedUser = resp.user {
+                    self.user = updatedUser
+                    self.settings.saveCachedUserProfile(updatedUser, serverUrl: self.settings.serverUrl)
+                }
             }
         }
 
@@ -2930,6 +2941,25 @@ public final class PiksViewModel {
                 self?.cacheStats = nextStats
                 self?.showToast("Thumbnail cache cleared")
             }
+        }
+    }
+
+    public func purchaseCloudPlan(tier: String, yearly: Bool) async {
+        guard let pid = PiksCloudProductID.productId(tier: tier, yearly: yearly) else { return }
+        let ok = await billing.purchase(productId: pid, userUUIDString: user?.id)
+        if ok {
+            PiksHaptics.success()
+            showToast("Piks Cloud plan activated!")
+        } else if let err = billing.lastError, !err.isEmpty {
+            PiksHaptics.error()
+        }
+    }
+
+    public func restoreCloudPurchases() async {
+        let ok = await billing.restorePurchases()
+        if ok {
+            PiksHaptics.success()
+            showToast("Purchases restored")
         }
     }
 

@@ -17,6 +17,7 @@ public struct SettingsScreen: View {
     @State private var showCacheSheet = false
     @State private var showThumbCacheSheet = false
     @State private var showCloudPlansSheet = false
+    @State private var cloudBillingYearly = false
     @State private var showVaultSheet = false
     @State private var showAppLockSheet = false
     @State private var showFreeUpSpaceSheet = false
@@ -688,18 +689,19 @@ public struct SettingsScreen: View {
                 )
                 let tierLabel: String = {
                     switch (vm.user?.subscriptionTier ?? "free").lowercased() {
-                    case "plus": return "Plus · 200 GB"
-                    case "pro": return "Pro · 1 TB"
-                    case "max": return "Max · 2 TB"
+                    case "plus": return "Plus · 100 GB"
+                    case "pro": return "Pro · 250 GB"
+                    case "max": return "Max · 500 GB"
                     default: return "Free · \(freeQuotaLabel)"
                     }
                 }()
                 settingsNavRow(
                     icon: "icloud",
                     title: "Piks Cloud Plan",
-                    subtitle: "\(tierLabel) · View storage tiers"
+                    subtitle: "\(tierLabel) · Upgrade or manage"
                 ) {
                     showCloudPlansSheet = true
+                    Task { await vm.billing.loadProducts() }
                 }
             }
 
@@ -1078,51 +1080,165 @@ public struct SettingsScreen: View {
             ? (vm.user?.quotaBytes ?? 0)
             : (vm.setupStatus?.effectiveFreeQuotaBytes ?? 1_073_741_824)
         let freeQuotaLabel = SetupStatusResponse.formatCompactQuota(freeBytes)
-        let tiers: [(String, String, String)] = [
-            ("free", "Free · \(freeQuotaLabel)", "$0 / mo · Included with Apple ID sign-up"),
-            ("plus", "Plus · 200 GB", "$2.99 / mo · $29.99 / yr · Everyday photo libraries"),
-            ("pro", "Pro · 1 TB", "$6.99 / mo · $69.99 / yr · 4K video & growing archives"),
-            ("max", "Max · 2 TB", "$12.99 / mo · $129.99 / yr · Shared family archives"),
+        let paidTiers: [(id: String, name: String, storage: String, tagline: String, fallbackMonthly: String, fallbackYearly: String, recommended: Bool)] = [
+            ("plus", "Plus", "100 GB", "For personal photo libraries", "$1.99", "$19.99", false),
+            ("pro", "Pro", "250 GB", "Best value for photos & videos", "$2.99", "$29.99", true),
+            ("max", "Max", "500 GB", "For 4K videos & large family archives", "$5.99", "$59.99", false),
         ]
+
         return NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("All Piks Cloud plans include end-to-end zero-knowledge encryption, shared albums, and access across iOS, Android & Web.")
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("All Piks Cloud plans include zero-knowledge AES-256-GCM encryption, shared albums, and access on iOS, Android & Web.")
                         .font(.piks(13))
                         .foregroundStyle(c.muted)
 
-                    ForEach(tiers, id: \.0) { id, title, desc in
-                        let isCurrent = currentTier == id
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(title)
-                                    .font(.piks(14, weight: .semibold))
+                    // Billing cadence toggle
+                    PiksSegmentedBar(
+                        options: [(false, "Monthly"), (true, "Yearly · Save 16%")],
+                        selected: cloudBillingYearly
+                    ) { yearly in
+                        PiksHaptics.tap()
+                        cloudBillingYearly = yearly
+                    }
+
+                    // Free tier summary card
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Free · \(freeQuotaLabel)")
+                                .font(.piks(14, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            if currentTier == "free" {
+                                Text("CURRENT")
+                                    .font(.piks(10.5, weight: .bold))
+                                    .foregroundStyle(c.accent)
+                            }
+                        }
+                        Text("$0 · Included with Piks Cloud sign-up")
+                            .font(.piks(12.5))
+                            .foregroundStyle(c.muted)
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(currentTier == "free" ? c.accentSoft : c.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(currentTier == "free" ? c.accent : c.border, lineWidth: currentTier == "free" ? 1.5 : 1)
+                    )
+
+                    // Paid StoreKit 2 subscription tiers
+                    ForEach(paidTiers, id: \.id) { tier in
+                        let isCurrent = currentTier == tier.id
+                        let pid = PiksCloudProductID.productId(tier: tier.id, yearly: cloudBillingYearly)
+                        let storeProduct = pid.flatMap { vm.billing.product(for: $0) }
+                        let priceText: String = {
+                            if let p = storeProduct {
+                                return "\(p.displayPrice) / \(cloudBillingYearly ? "yr" : "mo")"
+                            }
+                            return "\(cloudBillingYearly ? tier.fallbackYearly : tier.fallbackMonthly) / \(cloudBillingYearly ? "yr" : "mo")"
+                        }()
+                        let isThisPurchasing = vm.billing.isPurchasing && vm.billing.purchasingProductId == pid?.rawValue
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text("\(tier.name) · \(tier.storage)")
+                                    .font(.piks(15, weight: .bold))
                                     .foregroundStyle(c.ink)
+                                if tier.recommended && !isCurrent {
+                                    Text("BEST VALUE")
+                                        .font(.piks(10, weight: .bold))
+                                        .foregroundStyle(c.accentInk)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(c.accentSoft)
+                                        .clipShape(Capsule())
+                                }
                                 Spacer()
                                 if isCurrent {
                                     Text("CURRENT")
                                         .font(.piks(10.5, weight: .bold))
                                         .foregroundStyle(c.accent)
+                                } else {
+                                    Text(priceText)
+                                        .font(.piks(14, weight: .bold))
+                                        .foregroundStyle(c.ink)
                                 }
                             }
-                            Text(desc)
+
+                            Text(tier.tagline)
                                 .font(.piks(12.5))
                                 .foregroundStyle(c.muted)
+
+                            if !isCurrent {
+                                PiksPrimaryButton(
+                                    title: isThisPurchasing ? "Processing…" : "Subscribe · \(priceText)",
+                                    loading: isThisPurchasing,
+                                    disabled: vm.billing.isPurchasing
+                                ) {
+                                    PiksHaptics.tap()
+                                    Task {
+                                        await vm.purchaseCloudPlan(tier: tier.id, yearly: cloudBillingYearly)
+                                    }
+                                }
+                            }
                         }
-                        .padding(12)
+                        .padding(14)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(isCurrent ? c.accentSoft : c.surfaceSubtle)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 10)
-                                .stroke(isCurrent ? c.accent : c.border, lineWidth: isCurrent ? 1.5 : 1)
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(
+                                    isCurrent || tier.recommended ? c.accent : c.border,
+                                    lineWidth: isCurrent ? 1.5 : 1
+                                )
                         )
                     }
 
-                    Text("In-app subscription upgrades via the App Store coming soon.")
-                        .font(.piks(12))
+                    if vm.billing.isLoadingProducts {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Loading App Store prices…")
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.muted)
+                        }
+                    }
+
+                    if let err = vm.billing.lastError, !err.isEmpty {
+                        Text(err)
+                            .font(.piks(12.5, weight: .medium))
+                            .foregroundStyle(c.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(10)
+                            .background(c.dangerSoft)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+
+                    HStack(spacing: 10) {
+                        PiksSecondaryButton(
+                            title: "Restore Purchases",
+                            icon: "arrow.clockwise"
+                        ) {
+                            PiksHaptics.tap()
+                            Task { await vm.restoreCloudPurchases() }
+                        }
+                        .disabled(vm.billing.isPurchasing)
+
+                        PiksSecondaryButton(
+                            title: "Manage",
+                            icon: "creditcard"
+                        ) {
+                            PiksHaptics.tap()
+                            Task { await vm.billing.openManageSubscriptions() }
+                        }
+                    }
+
+                    Text("Subscriptions automatically renew unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in your Apple Account Settings.")
+                        .font(.piks(11))
                         .foregroundStyle(c.subtle)
-                        .padding(.top, 4)
+                        .padding(.top, 2)
                 }
                 .padding(20)
             }
@@ -1133,7 +1249,12 @@ public struct SettingsScreen: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { showCloudPlansSheet = false } }
             }
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
+        .onAppear {
+            if vm.billing.productsById.isEmpty {
+                Task { await vm.billing.loadProducts() }
+            }
+        }
     }
 
     private var vaultSettingsSheet: some View {

@@ -1451,6 +1451,22 @@ public struct OAuthAuthResponse: Codable, Equatable, Sendable {
     }
 }
 
+public struct AppleVerifyPurchaseResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let tier: String
+    public let quotaBytes: Int64
+    public let user: UserProfile?
+
+    enum CodingKeys: String, CodingKey { case ok, tier, quotaBytes, user }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? true
+        tier = try c.decodeIfPresent(String.self, forKey: .tier) ?? "free"
+        quotaBytes = try c.decodeIfPresent(Int64.self, forKey: .quotaBytes) ?? 0
+        user = try c.decodeIfPresent(UserProfile.self, forKey: .user)
+    }
+}
+
 public struct HealthResponse: Codable, Equatable, Sendable {
     public let status: String
     public let driver: String

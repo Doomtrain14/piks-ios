@@ -137,6 +137,14 @@ public final class PiksApiClient: @unchecked Sendable {
         return try await requestJSONDict(method: "POST", path: "/api/auth/oauth/apple", body: body)
     }
 
+    public func verifyApplePurchase(signedTransaction: String) async throws -> AppleVerifyPurchaseResponse {
+        return try await requestJSONDict(
+            method: "POST",
+            path: "/api/billing/apple/verify",
+            body: ["signedTransaction": signedTransaction]
+        )
+    }
+
     public func me() async throws -> UserProfile {
         let resp: UserResponse = try await requestJSON(method: "GET", path: "/api/auth/me")
         return resp.user

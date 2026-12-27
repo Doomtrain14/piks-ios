@@ -31,6 +31,7 @@ public struct InitialSetupWizardScreen: View {
     @State private var biometricVaultUnlock = false
     @State private var stepError: String? = nil
     @State private var showNoEncryptionConfirm = false
+    @State private var showSkipNoVaultConfirm = false
 
     private var hasExistingPin: Bool {
         vm.container.appLockManager.hasPin()
@@ -66,7 +67,11 @@ public struct InitialSetupWizardScreen: View {
                     Spacer()
                     Button("Skip") {
                         PiksHaptics.tap()
-                        Task { await vm.skipInitialSetup() }
+                        if vm.vault.status == .notSetup {
+                            showSkipNoVaultConfirm = true
+                        } else {
+                            Task { await vm.skipInitialSetup() }
+                        }
                     }
                     .font(.piks(13, weight: .semibold))
                     .foregroundStyle(c.muted)
@@ -236,6 +241,14 @@ public struct InitialSetupWizardScreen: View {
             }
         } message: {
             Text("Your new photos and videos will be uploaded without end-to-end encryption. You can enable zero-knowledge encryption anytime later in Settings.")
+        }
+        .alert("Skip setup without encryption?", isPresented: $showSkipNoVaultConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Skip anyway", role: .destructive) {
+                Task { await vm.skipInitialSetup() }
+            }
+        } message: {
+            Text("Encryption is still not active because you haven't set a Vault passphrase yet. Uploads will not be end-to-end encrypted until you set up your Vault in Settings.")
         }
     }
 

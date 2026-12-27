@@ -217,6 +217,28 @@ public enum SharedPasteboardChunker {
 public enum PiksCoreInfo {
     public static let appGroupIdentifier = "group.com.piks.ios"
     public static let urlScheme = "piks"
+    public static let fallbackCloudURL = "https://piks.doomtrain.org"
+
+    /// Configurable Piks Cloud endpoint (overridable via `PiksCloudURL` Info.plist / `PIKS_CLOUD_URL` build setting).
+    /// Never displayed anywhere in the app UI.
+    public static var defaultCloudURL: String {
+        let raw = (Bundle.main.object(forInfoDictionaryKey: "PiksCloudURL") as? String ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || raw.contains("$(") {
+            return fallbackCloudURL
+        }
+        return SettingsStore.normalizeServerUrl(raw)
+    }
+
+    public static func isCloudServerURL(_ raw: String) -> Bool {
+        let clean = SettingsStore.normalizeServerUrl(raw)
+        return clean.isEmpty || clean.caseInsensitiveCompare(defaultCloudURL) == .orderedSame
+    }
+
+    public static func displayServerLabel(for raw: String) -> String {
+        let clean = SettingsStore.normalizeServerUrl(raw)
+        return isCloudServerURL(clean) ? "Piks Cloud" : clean
+    }
     public static let sharedPasteboardBundleType = "com.piks.shared.bundle"
     public static let sharedPasteboardChunkManifestType = "com.piks.shared.chunk-manifest"
     public static let sharedPasteboardChunkMetaType = "com.piks.shared.chunk-meta"

@@ -37,6 +37,8 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>PiksCloudURL</key>
+	<string>$(PIKS_CLOUD_URL)</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>outfit_variable.ttf</string>

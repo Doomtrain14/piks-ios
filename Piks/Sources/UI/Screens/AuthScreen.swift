@@ -1,29 +1,41 @@
+import AuthenticationServices
+import CryptoKit
 import SwiftUI
 import PiksCore
 
-/// Single-card Auth Screen matching Android AuthScreen.kt 1:1:
-/// - Radial accent gradient backdrop + top-right Light/Dark theme toggle
-/// - Unified card: Server URL + Check Server status row, segmented Sign in / Create account bar,
-///   First-run Admin privilege banner, Confirm Password + 8-char client-side validation
-/// - Bottom trust chips (Zero-Knowledge, Self-Hosted, Auto-Backup)
+/// Single-card Auth Screen with Sanka-inspired Piks Cloud vs Self-Host selector:
+/// - Piks Cloud (configurable endpoint, never shown in UI) with Apple ID Sign-In (1 GB free storage) + username auth
+/// - Self-Host mode with custom server URL + Check Server status row
 public struct AuthScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
 
-    @State private var urlInput: String = ""
+    @State private var hostingMode: String = "cloud"
+    @State private var customUrlInput: String = ""
     @State private var mode: String = "login"
     @State private var username: String = ""
     @State private var displayName: String = ""
     @State private var password: String = ""
     @State private var confirmPassword: String = ""
     @State private var localError: String? = nil
+    @State private var appleNonce: String = ""
+
+    private var activeServerUrl: String {
+        hostingMode == "cloud"
+            ? PiksCoreInfo.defaultCloudURL
+            : customUrlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     private var needsSetup: Bool {
         vm.setupStatus?.needsSetup == true
     }
 
     private var allowRegistration: Bool {
-        vm.setupStatus?.allowRegistration == true
+        vm.setupStatus?.allowRegistration == true || hostingMode == "cloud"
+    }
+
+    private var showAppleSignIn: Bool {
+        hostingMode == "cloud" || (vm.setupStatus?.oauthProviders.contains("apple") == true)
     }
 
     private var effectiveMode: String {
@@ -71,64 +83,163 @@ public struct AuthScreen: View {
 
                         PiksCard {
                             VStack(alignment: .leading, spacing: 14) {
-                                // Server URL + Check Server row
+                                // Piks Cloud vs Self-Host selector (cloud URL is never shown anywhere)
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text("Piks Server URL")
-                                        .font(.piks(12, weight: .medium))
-                                        .foregroundStyle(c.muted)
-                                    PiksTextField(
-                                        "https://photos.example.com or http://10.x.x.x:8080",
-                                        text: $urlInput,
-                                        keyboard: .URL
-                                    )
-                                    .disabled(vm.authSubmitting || vm.serverConnecting)
-                                    .onSubmit {
-                                        Task { await vm.connectServer(urlInput) }
+                                    PiksSegmentedBar(
+                                        options: [("cloud", "Piks Cloud"), ("self_host", "Self-Host")],
+                                        selected: hostingMode
+                                    ) { next in
+                                        PiksHaptics.tap()
+                                        hostingMode = next
+                                        localError = nil
+                                        vm.authError = nil
+                                        vm.serverError = nil
+                                        if next == "cloud" {
+                                            Task { await vm.connectServer(PiksCoreInfo.defaultCloudURL) }
+                                        }
                                     }
 
-                                    HStack {
-                                        if vm.serverConnected {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: "checkmark.circle")
-                                                    .font(.system(size: 14, weight: .semibold))
-                                                    .foregroundStyle(c.success)
-                                                Text("Server reachable")
-                                                    .font(.piks(12, weight: .medium))
-                                                    .foregroundStyle(c.success)
-                                            }
-                                        } else {
-                                            HStack(spacing: 6) {
-                                                Image(systemName: "server.rack")
-                                                    .font(.system(size: 13))
-                                                    .foregroundStyle(c.subtle)
-                                                Text("Self-hosted endpoint")
-                                                    .font(.piks(12, weight: .medium))
-                                                    .foregroundStyle(c.subtle)
-                                            }
-                                        }
-
-                                        Spacer()
-
-                                        Button {
-                                            PiksHaptics.tap()
-                                            Task { await vm.connectServer(urlInput) }
-                                        } label: {
-                                            Text(vm.serverConnecting ? "Checking…" : "Check Server")
+                                    if hostingMode == "cloud" {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: vm.serverConnected ? "checkmark.circle.fill" : "icloud.fill")
+                                                .font(.system(size: 16, weight: .semibold))
+                                                .foregroundStyle(vm.serverConnected ? c.success : c.accent)
+                                            VStack(alignment: .leading, spacing: 2) {
+                                                Text(
+                                                    vm.serverConnecting
+                                                        ? "Connecting to Piks Cloud…"
+                                                        : (vm.serverConnected ? "Piks Cloud Ready" : "Piks Cloud")
+                                                )
                                                 .font(.piks(12.5, weight: .semibold))
                                                 .foregroundStyle(c.ink)
-                                                .padding(.horizontal, 12)
-                                                .frame(height: 36)
-                                                .background(c.surfaceSubtle)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.borderStrong, lineWidth: 1))
+                                                Text("Includes 1 GB free encrypted storage")
+                                                    .font(.piks(11.5))
+                                                    .foregroundStyle(c.muted)
+                                            }
+                                            Spacer()
+                                            if !vm.serverConnected && !vm.serverConnecting {
+                                                Button("Retry") {
+                                                    PiksHaptics.tap()
+                                                    Task { await vm.connectServer(PiksCoreInfo.defaultCloudURL) }
+                                                }
+                                                .font(.piks(12, weight: .semibold))
+                                                .foregroundStyle(c.accent)
+                                            }
                                         }
-                                        .buttonStyle(.plain)
-                                        .disabled(urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.serverConnecting)
-                                        .opacity(urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.serverConnecting ? 0.55 : 1)
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 10)
+                                        .background(c.surfaceSubtle)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                                    } else {
+                                        Text("Self-Hosted Server URL")
+                                            .font(.piks(12, weight: .medium))
+                                            .foregroundStyle(c.muted)
+                                        PiksTextField(
+                                            "https://photos.example.com or http://10.x.x.x:8080",
+                                            text: $customUrlInput,
+                                            keyboard: .URL
+                                        )
+                                        .disabled(vm.authSubmitting || vm.serverConnecting)
+                                        .onSubmit {
+                                            Task { await vm.connectServer(customUrlInput) }
+                                        }
+
+                                        HStack {
+                                            if vm.serverConnected && !PiksCoreInfo.isCloudServerURL(vm.serverUrl) {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "checkmark.circle")
+                                                        .font(.system(size: 14, weight: .semibold))
+                                                        .foregroundStyle(c.success)
+                                                    Text("Server reachable")
+                                                        .font(.piks(12, weight: .medium))
+                                                        .foregroundStyle(c.success)
+                                                }
+                                            } else {
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "server.rack")
+                                                        .font(.system(size: 13))
+                                                        .foregroundStyle(c.subtle)
+                                                    Text("Self-hosted endpoint")
+                                                        .font(.piks(12, weight: .medium))
+                                                        .foregroundStyle(c.subtle)
+                                                }
+                                            }
+
+                                            Spacer()
+
+                                            Button {
+                                                PiksHaptics.tap()
+                                                Task { await vm.connectServer(customUrlInput) }
+                                            } label: {
+                                                Text(vm.serverConnecting ? "Checking…" : "Check Server")
+                                                    .font(.piks(12.5, weight: .semibold))
+                                                    .foregroundStyle(c.ink)
+                                                    .padding(.horizontal, 12)
+                                                    .frame(height: 36)
+                                                    .background(c.surfaceSubtle)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.borderStrong, lineWidth: 1))
+                                            }
+                                            .buttonStyle(.plain)
+                                            .disabled(customUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.serverConnecting)
+                                            .opacity(customUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || vm.serverConnecting ? 0.55 : 1)
+                                        }
                                     }
 
                                     if let err = vm.serverError, !err.isEmpty {
                                         errorBanner(err)
+                                    }
+                                }
+
+                                // Native Sign in with Apple for Piks Cloud (1 GB free storage allocation)
+                                if showAppleSignIn && !needsSetup {
+                                    VStack(spacing: 8) {
+                                        SignInWithAppleButton(.continue) { request in
+                                            let nonce = Self.randomURLSafeNonce()
+                                            appleNonce = nonce
+                                            request.requestedScopes = [.fullName, .email]
+                                            request.nonce = Self.sha256Hex(nonce)
+                                        } onCompletion: { result in
+                                            switch result {
+                                            case .success(let auth):
+                                                guard let credential = auth.credential as? ASAuthorizationAppleIDCredential,
+                                                      let tokenData = credential.identityToken,
+                                                      let idToken = String(data: tokenData, encoding: .utf8) else {
+                                                    localError = "Apple Sign-In did not return an identity token."
+                                                    return
+                                                }
+                                                let formattedName = PersonNameComponentsFormatter()
+                                                    .string(from: credential.fullName ?? PersonNameComponents())
+                                                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                                                let nonce = appleNonce
+                                                appleNonce = ""
+                                                Task {
+                                                    await vm.signInWithApple(
+                                                        serverUrl: activeServerUrl,
+                                                        idToken: idToken,
+                                                        nonce: nonce.isEmpty ? nil : nonce,
+                                                        displayName: formattedName.isEmpty ? nil : formattedName
+                                                    )
+                                                }
+                                            case .failure(let error):
+                                                if (error as? ASAuthorizationError)?.code != .canceled {
+                                                    localError = error.localizedDescription
+                                                }
+                                            }
+                                        }
+                                        .signInWithAppleButtonStyle(c.isDark ? .white : .black)
+                                        .frame(height: 44)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .disabled(vm.authSubmitting)
+
+                                        HStack(spacing: 10) {
+                                            Rectangle().fill(c.border).frame(height: 1)
+                                            Text("or with username")
+                                                .font(.piks(11.5))
+                                                .foregroundStyle(c.subtle)
+                                            Rectangle().fill(c.border).frame(height: 1)
+                                        }
                                     }
                                 }
 
@@ -211,7 +322,7 @@ public struct AuthScreen: View {
                                 PiksPrimaryButton(
                                     title: submitButtonTitle,
                                     loading: vm.authSubmitting,
-                                    disabled: urlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                    disabled: activeServerUrl.isEmpty
                                         || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                         || password.isEmpty
                                 ) {
@@ -226,7 +337,10 @@ public struct AuthScreen: View {
                         // Bottom trust strip matching Android & Web AuthPage
                         HStack(spacing: 16) {
                             trustChip(icon: "shield", label: "Zero-Knowledge")
-                            trustChip(icon: "externaldrive", label: "Self-Hosted")
+                            trustChip(
+                                icon: hostingMode == "cloud" ? "icloud" : "externaldrive",
+                                label: hostingMode == "cloud" ? "Piks Cloud" : "Self-Hosted"
+                            )
                             trustChip(icon: "icloud.and.arrow.up", label: "Auto-Backup")
                         }
                     }
@@ -256,8 +370,13 @@ public struct AuthScreen: View {
             .accessibilityLabel("Toggle theme")
         }
         .onAppear {
-            if urlInput.isEmpty {
-                urlInput = vm.serverUrl.isEmpty ? "https://" : vm.serverUrl
+            if PiksCoreInfo.isCloudServerURL(vm.serverUrl) {
+                hostingMode = "cloud"
+                customUrlInput = ""
+                Task { await vm.connectServer(PiksCoreInfo.defaultCloudURL) }
+            } else {
+                hostingMode = "self_host"
+                customUrlInput = vm.serverUrl
             }
             if needsSetup { mode = "register" }
         }
@@ -269,14 +388,16 @@ public struct AuthScreen: View {
     private var submitButtonTitle: String {
         if vm.authSubmitting { return "Please wait…" }
         if needsSetup { return "Create administrator account" }
-        if effectiveMode == "register" { return "Create account" }
-        return "Sign in to piks"
+        if effectiveMode == "register" {
+            return hostingMode == "cloud" ? "Create Piks Cloud account" : "Create account"
+        }
+        return hostingMode == "cloud" ? "Sign in to Piks Cloud" : "Sign in to piks"
     }
 
     private func submitAuth() {
         guard !vm.authSubmitting else { return }
         localError = nil
-        let cleanUrl = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUrl = activeServerUrl
         let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanUrl.isEmpty, !cleanUser.isEmpty, !password.isEmpty else { return }
 
@@ -304,6 +425,20 @@ public struct AuthScreen: View {
                 await vm.login(serverUrl: cleanUrl, username: cleanUser, password: password)
             }
         }
+    }
+
+    private static func randomURLSafeNonce(byteCount: Int = 32) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    private static func sha256Hex(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     private func errorBanner(_ message: String) -> some View {

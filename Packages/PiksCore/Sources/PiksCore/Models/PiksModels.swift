@@ -25,6 +25,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
     public let isDisabled: Bool
     public let hideFromShareSearch: Bool
     public let setupWizardCompleted: Bool?
+    public let subscriptionTier: String
     public let createdAt: String
     public let trashCount: Int
     public let trashSizeBytes: Int64
@@ -55,6 +56,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         isDisabled: Bool = false,
         hideFromShareSearch: Bool = false,
         setupWizardCompleted: Bool? = nil,
+        subscriptionTier: String = "free",
         createdAt: String = "",
         trashCount: Int = 0,
         trashSizeBytes: Int64 = 0,
@@ -82,6 +84,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         self.isDisabled = isDisabled
         self.hideFromShareSearch = hideFromShareSearch
         self.setupWizardCompleted = setupWizardCompleted
+        self.subscriptionTier = subscriptionTier
         self.createdAt = createdAt
         self.trashCount = trashCount
         self.trashSizeBytes = trashSizeBytes
@@ -92,7 +95,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         case id, username, displayName, role, quotaBytes, usedBytes, encryptByDefault
         case autoLockMinutes, themePreference, accentColor, gridDensity, albumGridColumns, gridAspect
         case gridSpacing, roundedGridCorners, mapTheme, hasAvatar, avatarUpdatedAt
-        case hasVault, isDisabled, hideFromShareSearch, setupWizardCompleted, createdAt
+        case hasVault, isDisabled, hideFromShareSearch, setupWizardCompleted, subscriptionTier, createdAt
         case trashCount, trashSizeBytes, trashRetentionDays
     }
 
@@ -121,6 +124,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         isDisabled = try c.decodeIfPresent(Bool.self, forKey: .isDisabled) ?? false
         hideFromShareSearch = try c.decodeIfPresent(Bool.self, forKey: .hideFromShareSearch) ?? false
         setupWizardCompleted = try c.decodeIfPresent(Bool.self, forKey: .setupWizardCompleted)
+        subscriptionTier = try c.decodeIfPresent(String.self, forKey: .subscriptionTier) ?? "free"
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         trashCount = try c.decodeIfPresent(Int.self, forKey: .trashCount) ?? 0
         trashSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .trashSizeBytes) ?? 0
@@ -1324,9 +1328,90 @@ public struct SystemSettings: Codable, Equatable, Sendable {
     }
 }
 
+public struct CloudSubscriptionPlan: Codable, Equatable, Sendable, Identifiable {
+    public let tier: String
+    public let name: String
+    public let tagline: String
+    public let quotaBytes: Int64
+    public let quotaLabel: String
+    public let monthlyPriceUsd: Double
+    public let yearlyPriceUsd: Double
+    public let highlights: [String]
+    public let recommended: Bool
+
+    public var id: String { tier }
+
+    enum CodingKeys: String, CodingKey {
+        case tier, name, tagline, quotaBytes, quotaLabel, monthlyPriceUsd, yearlyPriceUsd, highlights, recommended
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tier = try c.decode(String.self, forKey: .tier)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? tier
+        tagline = try c.decodeIfPresent(String.self, forKey: .tagline) ?? ""
+        quotaBytes = try c.decodeIfPresent(Int64.self, forKey: .quotaBytes) ?? 0
+        quotaLabel = try c.decodeIfPresent(String.self, forKey: .quotaLabel) ?? ""
+        monthlyPriceUsd = try c.decodeIfPresent(Double.self, forKey: .monthlyPriceUsd) ?? 0
+        yearlyPriceUsd = try c.decodeIfPresent(Double.self, forKey: .yearlyPriceUsd) ?? 0
+        highlights = try c.decodeIfPresent([String].self, forKey: .highlights) ?? []
+        recommended = try c.decodeIfPresent(Bool.self, forKey: .recommended) ?? false
+    }
+}
+
 public struct SetupStatusResponse: Codable, Equatable, Sendable {
     public let needsSetup: Bool
     public let allowRegistration: Bool
+    public let cloudMode: Bool
+    public let oauthProviders: [String]
+    public let appleServiceId: String?
+    public let freeQuotaBytes: Int64
+    public let plans: [CloudSubscriptionPlan]
+
+    enum CodingKeys: String, CodingKey {
+        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, freeQuotaBytes, plans
+    }
+
+    public init(
+        needsSetup: Bool,
+        allowRegistration: Bool,
+        cloudMode: Bool = false,
+        oauthProviders: [String] = [],
+        appleServiceId: String? = nil,
+        freeQuotaBytes: Int64 = 1_073_741_824,
+        plans: [CloudSubscriptionPlan] = []
+    ) {
+        self.needsSetup = needsSetup
+        self.allowRegistration = allowRegistration
+        self.cloudMode = cloudMode
+        self.oauthProviders = oauthProviders
+        self.appleServiceId = appleServiceId
+        self.freeQuotaBytes = freeQuotaBytes
+        self.plans = plans
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        needsSetup = try c.decode(Bool.self, forKey: .needsSetup)
+        allowRegistration = try c.decode(Bool.self, forKey: .allowRegistration)
+        cloudMode = try c.decodeIfPresent(Bool.self, forKey: .cloudMode) ?? false
+        oauthProviders = try c.decodeIfPresent([String].self, forKey: .oauthProviders) ?? []
+        appleServiceId = try c.decodeIfPresent(String.self, forKey: .appleServiceId)
+        freeQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .freeQuotaBytes) ?? 1_073_741_824
+        plans = try c.decodeIfPresent([CloudSubscriptionPlan].self, forKey: .plans) ?? []
+    }
+}
+
+public struct OAuthAuthResponse: Codable, Equatable, Sendable {
+    public let user: UserProfile
+    public let isNewUser: Bool
+
+    enum CodingKeys: String, CodingKey { case user, isNewUser }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        user = try c.decode(UserProfile.self, forKey: .user)
+        isNewUser = try c.decodeIfPresent(Bool.self, forKey: .isNewUser) ?? false
+    }
 }
 
 public struct HealthResponse: Codable, Equatable, Sendable {

@@ -1,24 +1,28 @@
 import SwiftUI
 import PiksCore
 
-/// Guided 4-step Initial Setup Wizard matching Android's InitialSetupWizardScreen 1:1:
-/// Step 1: Encryption Vault
-/// Step 2: Auto Backup
+/// Guided 5-step Initial Setup Wizard matching Android's InitialSetupWizardScreen 1:1:
+/// Step 1: Encryption Vault (defaults ON even on rerun)
+/// Step 2: Auto Backup (requires user to select >= 1 folder when ON; never preselects any folder)
 /// Step 3: Storage Quality (Storage Saver vs Original)
-/// Step 4: App Lock & Face ID / Touch ID
+/// Step 4: Local Cache (defaults: 2 GB Media Cache, 500 MB Thumbnail Cache)
+/// Step 5: App Lock & Face ID / Touch ID
 public struct InitialSetupWizardScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
 
     @State private var step: Int = 0
-    @State private var encryptByDefault = false
+    @State private var encryptByDefault = true
     @State private var autoBackupEnabled = false
+    @State private var selectedFolderIds: Set<String> = []
     @State private var wifiOnly = true
     @State private var includeVideos = true
-    @State private var encryptAutoBackup = false
+    @State private var encryptAutoBackup = true
     @State private var encryptAutoBackupTouched = false
     @State private var uploadQuality: UploadQuality = .storageSaver
     @State private var storageSaverTarget: StorageSaverTarget = .imagesOnly
+    @State private var maxCacheSizeMb: Int = SettingsStore.defaultMaxCacheMb
+    @State private var maxThumbCacheSizeMb: Int = SettingsStore.defaultMaxThumbCacheMb
     @State private var appLockEnabled = false
     @State private var appLockPin = ""
     @State private var confirmAppLockPin = ""
@@ -39,7 +43,11 @@ public struct InitialSetupWizardScreen: View {
         encryptByDefault || vm.vault.status != .notSetup
     }
 
-    private let stepTitles = ["Encryption Vault", "Auto Backup", "Upload Quality", "App Lock"]
+    private var backupBlockedByMissingFolder: Bool {
+        step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty
+    }
+
+    private let stepTitles = ["Encryption Vault", "Auto Backup", "Upload Quality", "Local Cache", "App Lock"]
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -60,13 +68,13 @@ public struct InitialSetupWizardScreen: View {
                 }
 
                 HStack(spacing: 6) {
-                    ForEach(0..<4, id: \.self) { i in
+                    ForEach(0..<stepTitles.count, id: \.self) { i in
                         Capsule()
                             .fill(i <= step ? c.accent : c.surfaceSubtle)
                             .frame(height: 5)
                     }
                 }
-                Text("Step \(step + 1) of 4 · \(stepTitles[step])")
+                Text("Step \(step + 1) of \(stepTitles.count) · \(stepTitles[step])")
                     .font(.piks(12.5, weight: .semibold))
                     .foregroundStyle(c.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -81,6 +89,7 @@ public struct InitialSetupWizardScreen: View {
                     case 0: vaultStep
                     case 1: backupStep
                     case 2: qualityStep
+                    case 3: cacheStep
                     default: appLockStep
                     }
 
@@ -109,11 +118,20 @@ public struct InitialSetupWizardScreen: View {
                         withAnimation(.easeInOut(duration: 0.2)) { step -= 1 }
                     }
                 }
-                if step < 3 {
-                    PiksPrimaryButton(title: "Continue", icon: "chevron.right") {
+                if step < stepTitles.count - 1 {
+                    PiksPrimaryButton(
+                        title: "Continue",
+                        icon: "chevron.right",
+                        disabled: backupBlockedByMissingFolder
+                    ) {
                         PiksHaptics.tap()
                         if step == 0 && encryptByDefault && vm.vault.status == .notSetup {
                             stepError = "Set up your Encryption Vault first, or turn off default encryption to continue."
+                            PiksHaptics.error()
+                            return
+                        }
+                        if step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty {
+                            stepError = "Select at least one folder to back up before continuing."
                             PiksHaptics.error()
                             return
                         }
@@ -139,15 +157,21 @@ public struct InitialSetupWizardScreen: View {
                             }
                         }
                         stepError = nil
+                        let chosenFolders = autoBackupEnabled
+                            ? vm.deviceFolders.filter { selectedFolderIds.contains($0.bucketId) }
+                            : []
                         Task {
                             await vm.completeInitialSetup(InitialSetupConfig(
                                 encryptByDefault: encryptByDefault,
                                 autoBackupEnabled: autoBackupEnabled,
+                                selectedBackupFolders: chosenFolders,
                                 wifiOnly: wifiOnly,
                                 includeVideos: includeVideos,
                                 encryptAutoBackup: encryptAutoBackup,
                                 uploadQuality: uploadQuality,
                                 storageSaverTarget: storageSaverTarget,
+                                maxCacheSizeMb: maxCacheSizeMb,
+                                maxThumbCacheSizeMb: maxThumbCacheSizeMb,
                                 appLockEnabled: hasActiveAppLock ? true : appLockEnabled,
                                 appLockPin: (!hasExistingPin && appLockEnabled) ? appLockPin : nil,
                                 biometricEnabled: biometricEnabled,
@@ -164,8 +188,12 @@ public struct InitialSetupWizardScreen: View {
         }
         .background(c.canvas.ignoresSafeArea())
         .onAppear {
-            encryptByDefault = vm.user?.encryptByDefault ?? false
-            encryptAutoBackup = encryptByDefault
+            // Encryption ALWAYS defaults to ON; backup folders NEVER preselected (including on rerun)
+            encryptByDefault = true
+            encryptAutoBackup = true
+            selectedFolderIds = []
+            maxCacheSizeMb = vm.settings.maxCacheSizeMb
+            maxThumbCacheSizeMb = vm.settings.maxThumbCacheSizeMb
             biometricEnabled = vm.container.appLockManager.canUseBiometrics()
             biometricVaultUnlock = vm.container.appLockManager.canUseBiometrics()
             if hasActiveAppLock {
@@ -178,6 +206,12 @@ public struct InitialSetupWizardScreen: View {
             stepError = nil
             if !encryptAutoBackupTouched {
                 encryptAutoBackup = enabled
+            }
+        }
+        .onChange(of: autoBackupEnabled) { _, enabled in
+            stepError = nil
+            if enabled {
+                Task { await vm.loadDeviceFolders() }
             }
         }
         .onChange(of: vm.vault.status) { _, st in
@@ -223,7 +257,7 @@ public struct InitialSetupWizardScreen: View {
             Label("Automatic Photo Backup", systemImage: "icloud.and.arrow.up.fill")
                 .font(.piks(16, weight: .bold))
                 .foregroundStyle(c.ink)
-            Text("Keep your iPhone photo library backed up privately to your Piks server.")
+            Text("Keep your iPhone photo albums backed up privately. Choose which albums to watch.")
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
 
@@ -232,6 +266,91 @@ public struct InitialSetupWizardScreen: View {
                 .tint(c.accent)
 
             if autoBackupEnabled {
+                Divider().background(c.border)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Select folders to back up (required)")
+                                .font(.piks(13.5, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            Text(
+                                selectedFolderIds.isEmpty
+                                    ? "Choose at least one folder before pressing Continue."
+                                    : "\(selectedFolderIds.count) folder\(selectedFolderIds.count == 1 ? "" : "s") selected"
+                            )
+                            .font(.piks(12))
+                            .foregroundStyle(selectedFolderIds.isEmpty ? c.warning : c.success)
+                        }
+                        Spacer()
+                        Button {
+                            PiksHaptics.tap()
+                            Task { await vm.loadDeviceFolders() }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                        }
+                        .disabled(vm.loadingFolders)
+                    }
+
+                    if vm.loadingFolders {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Loading photo library folders…")
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.muted)
+                        }
+                        .padding(.vertical, 8)
+                    } else if vm.deviceFolders.isEmpty {
+                        Text("Allow Photo Library access and tap refresh to see your folders.")
+                            .font(.piks(12.5))
+                            .foregroundStyle(c.muted)
+                            .padding(.vertical, 6)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(Array(vm.deviceFolders.enumerated()), id: \.element.bucketId) { idx, folder in
+                                let isSelected = selectedFolderIds.contains(folder.bucketId)
+                                Button {
+                                    PiksHaptics.tap()
+                                    if isSelected {
+                                        selectedFolderIds.remove(folder.bucketId)
+                                    } else {
+                                        selectedFolderIds.insert(folder.bucketId)
+                                    }
+                                    stepError = nil
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                            .font(.system(size: 18))
+                                            .foregroundStyle(isSelected ? c.accent : c.subtle)
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(folder.displayName)
+                                                .font(.piks(13.5, weight: isSelected ? .semibold : .regular))
+                                                .foregroundStyle(c.ink)
+                                            Text("\(folder.itemCount) item\(folder.itemCount == 1 ? "" : "s")")
+                                                .font(.piks(11.5))
+                                                .foregroundStyle(c.subtle)
+                                        }
+                                        Spacer()
+                                    }
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 9)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if idx < vm.deviceFolders.count - 1 {
+                                    Divider().background(c.border).padding(.horizontal, 12)
+                                }
+                            }
+                        }
+                        .background(c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                    }
+                }
+
                 Divider().background(c.border)
                 Toggle("Wi-Fi only", isOn: $wifiOnly).font(.piks(13.5)).tint(c.accent)
                 Toggle("Include videos", isOn: $includeVideos).font(.piks(13.5)).tint(c.accent)
@@ -246,6 +365,45 @@ public struct InitialSetupWizardScreen: View {
                     .font(.piks(13.5))
                     .tint(c.accent)
                 }
+            }
+        }
+    }
+
+    private var cacheStep: some View {
+        PiksCard {
+            Label("Local Cache", systemImage: "externaldrive.fill")
+                .font(.piks(16, weight: .bold))
+                .foregroundStyle(c.ink)
+            Text("Keep thumbnails and viewed media snappy on-device.")
+                .font(.piks(13))
+                .foregroundStyle(c.muted)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("App Media Cache (default 2 GB)")
+                    .font(.piks(13.5, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                Text("Caches viewed photos and video chunks so replays don't re-download or re-decrypt.")
+                    .font(.piks(12))
+                    .foregroundStyle(c.muted)
+                PiksSegmentedBar(
+                    options: [(0, "Off"), (512, "512M"), (1024, "1G"), (2048, "2G"), (5120, "5G")],
+                    selected: maxCacheSizeMb
+                ) { maxCacheSizeMb = $0 }
+            }
+
+            Divider().background(c.border)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Thumbnail Cache (default 500 MB)")
+                    .font(.piks(13.5, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                Text("Dedicated cache for gallery thumbnails so streaming videos never evict them. Encrypted thumbnails stay cached safely as ciphertext across Vault locks.")
+                    .font(.piks(12))
+                    .foregroundStyle(c.muted)
+                PiksSegmentedBar(
+                    options: [(0, "Off"), (100, "100M"), (250, "250M"), (500, "500M"), (1024, "1G")],
+                    selected: maxThumbCacheSizeMb
+                ) { maxThumbCacheSizeMb = $0 }
             }
         }
     }

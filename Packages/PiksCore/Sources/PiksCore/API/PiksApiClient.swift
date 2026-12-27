@@ -130,6 +130,13 @@ public final class PiksApiClient: @unchecked Sendable {
         let _: OkResponse = try await requestJSONDict(method: "POST", path: "/api/auth/logout", body: [:])
     }
 
+    public func oauthApple(idToken: String, nonce: String?, displayName: String?) async throws -> OAuthAuthResponse {
+        var body: [String: Any] = ["idToken": idToken]
+        if let nonce, !nonce.isEmpty { body["nonce"] = nonce }
+        if let displayName, !displayName.isEmpty { body["displayName"] = displayName }
+        return try await requestJSONDict(method: "POST", path: "/api/auth/oauth/apple", body: body)
+    }
+
     public func me() async throws -> UserProfile {
         let resp: UserResponse = try await requestJSON(method: "GET", path: "/api/auth/me")
         return resp.user

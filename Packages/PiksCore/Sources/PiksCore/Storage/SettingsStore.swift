@@ -193,8 +193,8 @@ public struct AppLockSettings: Equatable, Codable, Sendable {
 /// Shared App Group UserDefaults store mirroring Android's DataStore SettingsStore.
 @Observable
 public final class SettingsStore: @unchecked Sendable {
-    public static let defaultMaxCacheMb = 512
-    public static let defaultMaxThumbCacheMb = 100
+    public static let defaultMaxCacheMb = 2048
+    public static let defaultMaxThumbCacheMb = 500
     public static let defaultAccentColorHex = "#448AFF"
 
     @ObservationIgnored private let defaults: UserDefaults

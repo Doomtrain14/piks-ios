@@ -16,6 +16,7 @@ public struct SettingsScreen: View {
     @State private var showCustomAccent = false
     @State private var showCacheSheet = false
     @State private var showThumbCacheSheet = false
+    @State private var showCloudPlansSheet = false
     @State private var showVaultSheet = false
     @State private var showAppLockSheet = false
     @State private var showFreeUpSpaceSheet = false
@@ -101,6 +102,7 @@ public struct SettingsScreen: View {
         .sheet(isPresented: $showCustomAccent) { customAccentSheet }
         .sheet(isPresented: $showCacheSheet) { mediaCacheSheet }
         .sheet(isPresented: $showThumbCacheSheet) { thumbCacheSheet }
+        .sheet(isPresented: $showCloudPlansSheet) { cloudPlansSheet }
         .sheet(isPresented: $showVaultSheet) { vaultSettingsSheet }
         .sheet(isPresented: $showAppLockSheet) { appLockSettingsSheet }
         .sheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
@@ -680,10 +682,28 @@ public struct SettingsScreen: View {
 
     private var aboutSection: some View {
         Section("About") {
+            if PiksCoreInfo.isCloudServerURL(vm.serverUrl) {
+                let tierLabel: String = {
+                    switch (vm.user?.subscriptionTier ?? "free").lowercased() {
+                    case "plus": return "Plus · 200 GB"
+                    case "pro": return "Pro · 1 TB"
+                    case "max": return "Max · 2 TB"
+                    default: return "Free · 1 GB"
+                    }
+                }()
+                settingsNavRow(
+                    icon: "icloud",
+                    title: "Piks Cloud Plan",
+                    subtitle: "\(tierLabel) · View storage tiers"
+                ) {
+                    showCloudPlansSheet = true
+                }
+            }
+
             settingsNavRow(
                 icon: "server.rack",
                 title: "Server",
-                subtitle: vm.serverUrl
+                subtitle: PiksCoreInfo.displayServerLabel(for: vm.serverUrl)
             ) {
                 showFolderStructureSheet = true
             }
@@ -1049,6 +1069,66 @@ public struct SettingsScreen: View {
         .presentationDetents([.medium])
     }
 
+    private var cloudPlansSheet: some View {
+        let currentTier = (vm.user?.subscriptionTier ?? "free").lowercased()
+        let tiers: [(String, String, String)] = [
+            ("free", "Free · 1 GB", "$0 / mo · Included with Apple ID sign-up"),
+            ("plus", "Plus · 200 GB", "$2.99 / mo · $29.99 / yr · Everyday photo libraries"),
+            ("pro", "Pro · 1 TB", "$6.99 / mo · $69.99 / yr · 4K video & growing archives"),
+            ("max", "Max · 2 TB", "$12.99 / mo · $129.99 / yr · Shared family archives"),
+        ]
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("All Piks Cloud plans include end-to-end zero-knowledge encryption, shared albums, and access across iOS, Android & Web.")
+                        .font(.piks(13))
+                        .foregroundStyle(c.muted)
+
+                    ForEach(tiers, id: \.0) { id, title, desc in
+                        let isCurrent = currentTier == id
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(title)
+                                    .font(.piks(14, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                Spacer()
+                                if isCurrent {
+                                    Text("CURRENT")
+                                        .font(.piks(10.5, weight: .bold))
+                                        .foregroundStyle(c.accent)
+                                }
+                            }
+                            Text(desc)
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.muted)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(isCurrent ? c.accentSoft : c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(isCurrent ? c.accent : c.border, lineWidth: isCurrent ? 1.5 : 1)
+                        )
+                    }
+
+                    Text("In-app subscription upgrades via the App Store coming soon.")
+                        .font(.piks(12))
+                        .foregroundStyle(c.subtle)
+                        .padding(.top, 4)
+                }
+                .padding(20)
+            }
+            .background(c.surface)
+            .navigationTitle("Piks Cloud Plans")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showCloudPlansSheet = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
     private var vaultSettingsSheet: some View {
         NavigationStack {
             ScrollView {
@@ -1360,7 +1440,7 @@ public struct SettingsScreen: View {
         """
         return NavigationStack {
             VStack(alignment: .leading, spacing: 14) {
-                Text(vm.serverUrl)
+                Text(PiksCoreInfo.displayServerLabel(for: vm.serverUrl))
                     .font(.piks(14, weight: .semibold))
                     .foregroundStyle(c.ink)
                     .textSelection(.enabled)
@@ -1523,7 +1603,7 @@ public struct SettingsScreen: View {
                 Section("Build & Environment") {
                     diagRow("Version", Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.0.1")
                     diagRow("Build", Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1")
-                    diagRow("Server", vm.serverUrl)
+                    diagRow("Server", PiksCoreInfo.displayServerLabel(for: vm.serverUrl))
                     diagRow("Network", vm.isOnline ? "Online" : "Offline")
                     diagRow("Vault Status", "\(vm.vault.status)")
                     diagRow("Cache Used", FormatUtils.formatBytes(vm.cacheStats.usedBytes))

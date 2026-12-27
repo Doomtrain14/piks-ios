@@ -107,11 +107,14 @@ public struct PasswordPromptRequest: Identifiable {
 public struct InitialSetupConfig: Sendable {
     public let encryptByDefault: Bool
     public let autoBackupEnabled: Bool
+    public let selectedBackupFolders: [DeviceMediaFolder]
     public let wifiOnly: Bool
     public let includeVideos: Bool
     public let encryptAutoBackup: Bool
     public let uploadQuality: UploadQuality
     public let storageSaverTarget: StorageSaverTarget
+    public let maxCacheSizeMb: Int
+    public let maxThumbCacheSizeMb: Int
     public let appLockEnabled: Bool
     public let appLockPin: String?
     public let biometricEnabled: Bool
@@ -1136,10 +1139,45 @@ public final class PiksViewModel {
             serverConnected = true
             serverUnreachable = false
             setupStatus = try? await container.api.getSetupStatus(overrideBaseUrl: normalized)
-            container.diagnostics.log("Auth", "Connected to \(normalized)")
+            container.diagnostics.log("Auth", "Connected to \(PiksCoreInfo.displayServerLabel(for: normalized))")
         } catch {
             serverConnected = false
-            serverError = "Could not reach Piks server: \(error.localizedDescription)"
+            if PiksCoreInfo.isCloudServerURL(normalized) {
+                serverError = "Couldn't reach Piks Cloud right now. Check your connection and try again."
+            } else {
+                serverError = "Could not reach Piks server: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    public func signInWithApple(
+        serverUrl rawUrl: String? = nil,
+        idToken: String,
+        nonce: String?,
+        displayName: String?
+    ) async {
+        authSubmitting = true
+        authError = nil
+        defer { authSubmitting = false }
+        let targetUrl = SettingsStore.normalizeServerUrl(rawUrl ?? PiksCoreInfo.defaultCloudURL)
+        guard !targetUrl.isEmpty else {
+            authError = "Unable to resolve Piks Cloud endpoint"
+            return
+        }
+        if targetUrl != serverUrl || !serverConnected {
+            settings.setServerUrl(targetUrl)
+            serverUrl = targetUrl
+        }
+        do {
+            let resp = try await container.api.oauthApple(
+                idToken: idToken,
+                nonce: nonce,
+                displayName: displayName
+            )
+            serverConnected = true
+            await onAuthenticated(resp.user)
+        } catch {
+            authError = error.localizedDescription
         }
     }
 
@@ -1313,6 +1351,16 @@ public final class PiksViewModel {
             b.uploadQuality = config.uploadQuality
             b.storageSaverTarget = config.storageSaverTarget
         }
+        settings.setMaxCacheSizeMb(config.maxCacheSizeMb)
+        settings.setMaxThumbCacheSizeMb(config.maxThumbCacheSizeMb)
+        Task.detached(priority: .utility) { [container] in
+            container.mediaCache.trimToMaxBytes()
+            container.mediaCache.trimThumbToMaxBytes()
+            let nextStats = container.mediaCache.stats()
+            await MainActor.run { [weak self] in
+                self?.cacheStats = nextStats
+            }
+        }
 
         let alreadyHasActivePin = settings.appLockSettings.enabled && container.appLockManager.hasPin()
         if alreadyHasActivePin {
@@ -1353,7 +1401,20 @@ public final class PiksViewModel {
         }
         showInitialSetupWizard = false
         if config.autoBackupEnabled {
-            await requestPhotosPermissionAndEnableDefaultFolders()
+            container.database.clearBackupFolders()
+            for folder in config.selectedBackupFolders {
+                container.database.upsertBackupFolder(BackupFolderEntity(
+                    bucketId: folder.bucketId,
+                    displayName: folder.displayName,
+                    relativePath: folder.relativePath,
+                    enabled: true
+                ))
+            }
+            refreshLocalDbSnapshots()
+            container.mediaScanner.startObserving()
+            _ = container.backupCoordinator.scanAndEnqueueAutoBackup(triggerUpload: true)
+        } else {
+            container.mediaScanner.stopObserving()
         }
         showToast("Setup complete")
     }
@@ -2399,16 +2460,6 @@ public final class PiksViewModel {
             DeviceMediaScanner.discoverFolders()
         }.value
         deviceFolders = discovered
-
-        // Default-enable Recents if user has never configured folders
-        if savedBackupFolders.isEmpty, let recents = discovered.first {
-            container.database.upsertBackupFolder(BackupFolderEntity(
-                bucketId: recents.bucketId,
-                displayName: recents.displayName,
-                relativePath: recents.relativePath,
-                enabled: true
-            ))
-        }
         refreshLocalDbSnapshots()
     }
 

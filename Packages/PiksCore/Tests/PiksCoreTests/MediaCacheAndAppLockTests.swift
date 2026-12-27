@@ -89,8 +89,10 @@ final class MediaCacheAndAppLockTests: XCTestCase {
         let store = SettingsStore(suiteName: suiteName)
         defer { UserDefaults(suiteName: suiteName)?.removePersistentDomain(forName: suiteName) }
 
-        XCTAssertEqual(SettingsStore.defaultMaxThumbCacheMb, 100)
-        XCTAssertEqual(store.maxThumbCacheSizeMb, 100)
+        XCTAssertEqual(SettingsStore.defaultMaxCacheMb, 2048)
+        XCTAssertEqual(store.maxCacheSizeMb, 2048)
+        XCTAssertEqual(SettingsStore.defaultMaxThumbCacheMb, 500)
+        XCTAssertEqual(store.maxThumbCacheSizeMb, 500)
 
         store.setMaxThumbCacheSizeMb(250)
         XCTAssertEqual(store.maxThumbCacheSizeMb, 250)
@@ -100,6 +102,17 @@ final class MediaCacheAndAppLockTests: XCTestCase {
 
         store.setMaxThumbCacheSizeMb(-5)
         XCTAssertEqual(store.maxThumbCacheSizeMb, 0)
+    }
+
+    func testCloudServerUrlIsHiddenByDisplayLabel() {
+        let cloudUrl = PiksCoreInfo.defaultCloudURL
+        XCTAssertTrue(PiksCoreInfo.isCloudServerURL(cloudUrl))
+        XCTAssertTrue(PiksCoreInfo.isCloudServerURL("\(cloudUrl)/"))
+        XCTAssertTrue(PiksCoreInfo.isCloudServerURL(""))
+        XCTAssertEqual(PiksCoreInfo.displayServerLabel(for: cloudUrl), "Piks Cloud")
+        XCTAssertFalse(PiksCoreInfo.displayServerLabel(for: cloudUrl).lowercased().contains("doomtrain"))
+        XCTAssertFalse(PiksCoreInfo.isCloudServerURL("https://photos.example.com"))
+        XCTAssertEqual(PiksCoreInfo.displayServerLabel(for: "https://photos.example.com/"), "https://photos.example.com")
     }
 
     func testPinHasherVerifiesCorrectPinAndRejectsWrongPin() {

@@ -34,6 +34,8 @@ def parse_profile_plist(plist_path: pathlib.Path) -> dict[str, Any]:
         for g in (entitlements.get("com.apple.security.application-groups") or [])
         if str(g).strip()
     ]
+    apple_signin = entitlements.get("com.apple.developer.applesignin")
+    has_apple_signin = bool(apple_signin)
     return {
         "uuid": str(data.get("UUID", "")).strip(),
         "name": str(data.get("Name", "")).strip(),
@@ -41,6 +43,7 @@ def parse_profile_plist(plist_path: pathlib.Path) -> dict[str, Any]:
         "application_identifier": app_id,
         "bundle_id": bundle_id,
         "app_groups": app_groups,
+        "has_apple_signin": has_apple_signin,
     }
 
 
@@ -50,12 +53,21 @@ def resolve_bundle_id(profile_bundle_id: str, fallback: str) -> str:
     return fallback.strip()
 
 
-def update_entitlements(path: pathlib.Path, app_group: str | None) -> None:
+def update_entitlements(
+    path: pathlib.Path,
+    app_group: str | None,
+    *,
+    apple_signin: bool = False,
+) -> None:
     plist = plistlib.loads(path.read_bytes())
     if app_group:
         plist["com.apple.security.application-groups"] = [app_group]
     else:
         plist.pop("com.apple.security.application-groups", None)
+    if apple_signin:
+        plist["com.apple.developer.applesignin"] = ["Default"]
+    else:
+        plist.pop("com.apple.developer.applesignin", None)
     path.write_bytes(plistlib.dumps(plist, fmt=plistlib.FMT_XML, sort_keys=False))
 
 
@@ -284,8 +296,16 @@ def main() -> int:
         share_ext_profile_name=share_info["name"],
     )
 
-    update_entitlements(repo_root / "Piks" / "Piks.entitlements", app_group or None)
-    update_entitlements(repo_root / "PiksShareExtension" / "PiksShareExtension.entitlements", app_group or None)
+    update_entitlements(
+        repo_root / "Piks" / "Piks.entitlements",
+        app_group or None,
+        apple_signin=bool(app_info.get("has_apple_signin", False)),
+    )
+    update_entitlements(
+        repo_root / "PiksShareExtension" / "PiksShareExtension.entitlements",
+        app_group or None,
+        apple_signin=False,
+    )
     update_info_plist_app_group(repo_root / "Piks" / "Info.plist", app_group or None)
     update_info_plist_app_group(repo_root / "PiksShareExtension" / "Info.plist", app_group or None)
 
@@ -303,6 +323,7 @@ def main() -> int:
     print(f"  Main App:        {app_bundle_id} -> profile '{app_info['name']}' ({app_info['uuid']})")
     print(f"  Share Extension: {share_ext_bundle_id} -> profile '{share_info['name']}' ({share_info['uuid']})")
     print(f"  App Group:       {app_group or '(none)'}")
+    print(f"  Apple Sign-In:   {'enabled' if app_info.get('has_apple_signin') else 'not in profile (enable capability on App ID & regenerate profile to activate)'}")
     print(f"  Identity:        {args.signing_identity}")
     return 0
 

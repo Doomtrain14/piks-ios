@@ -35,7 +35,7 @@ public struct MediaCacheStats: Equatable, Sendable {
 /// - `thumbs_cipher/` stores ONLY raw encrypted PIKS1 ciphertext so encrypted thumbnails survive Vault locks
 ///   and decrypt locally on unlock with zero server requests; wiped on `clearThumbCache()` or `clearAll()` (logout).
 public final class PiksMediaCache: @unchecked Sendable {
-    public static let defaultMaxThumbBytes: Int64 = 100 * 1024 * 1024
+    public static let defaultMaxThumbBytes: Int64 = 500 * 1024 * 1024
 
     private let rootDir: URL
     private let standardDir: URL

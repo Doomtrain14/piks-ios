@@ -1241,9 +1241,10 @@ public final class PiksViewModel {
                 let profile = try await container.api.login(username: cleanUsername, password: derived.authKeyB64)
                 if let bundle = try? await container.api.getVaultKeyBundle() {
                     let kek = derived.vaultKek
-                    if let mk = try? await Task.detached(priority: .userInitiated) {
+                    let unwrappedMk = try? await Task.detached(priority: .userInitiated) {
                         try PiksCryptoEngine.unwrapMasterKeyWithKek(bundle: bundle, vaultKek: kek)
-                    }.value {
+                    }.value
+                    if let mk = unwrappedMk {
                         await vault.unlockWithDerivedMasterKey(mk, bundle: bundle)
                     }
                 }

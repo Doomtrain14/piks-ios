@@ -2036,6 +2036,8 @@ public final class PiksViewModel {
     }
 
     private func applyMovedToTrash(ids: [String]) async {
+        container.database.deleteBackedUp(serverMediaIds: ids)
+        refreshLocalDbSnapshots()
         await animateRemovalFromLocalState(ids: ids)
         await refreshUserProfile()
         await loadAlbums()
@@ -2127,6 +2129,8 @@ public final class PiksViewModel {
                     vaultUnlocked: self.vault.isUnlocked()
                 )
             }
+            self.container.database.deleteBackedUp(serverMediaIds: ids)
+            self.refreshLocalDbSnapshots()
             await self.animateRemovalFromLocalState(ids: ids)
             await self.loadMedia(reset: true)
             await self.refreshUserProfile()
@@ -2654,9 +2658,44 @@ public final class PiksViewModel {
         }
     }
 
+    private func reconcileBackedUpMediaWithServer() async {
+        let allEntries = container.database.getAllBackedUpEntries()
+        let withServerId = allEntries.filter { !($0.serverMediaId ?? "").isEmpty }
+        guard !withServerId.isEmpty else { return }
+
+        do {
+            var staleLocalIds: [String] = []
+            var offset = 0
+            while offset < withServerId.count {
+                let end = min(offset + 500, withServerId.count)
+                let slice = Array(withServerId[offset..<end])
+                let ids = Array(Set(slice.compactMap(\.serverMediaId)))
+                let active = try await container.api.checkMediaExists(ids: ids)
+                for row in slice {
+                    if let sid = row.serverMediaId, !active.contains(sid) {
+                        staleLocalIds.append(row.assetLocalId)
+                    }
+                }
+                offset = end
+            }
+            if !staleLocalIds.isEmpty {
+                var delOffset = 0
+                while delOffset < staleLocalIds.count {
+                    let end = min(delOffset + 400, staleLocalIds.count)
+                    container.database.deleteBackedUp(assetLocalIds: Array(staleLocalIds[delOffset..<end]))
+                    delOffset = end
+                }
+                refreshLocalDbSnapshots()
+            }
+        } catch {
+            // Offline or older server without /api/media/check-exists — keep local cache untouched
+        }
+    }
+
     public func loadDeviceFolders() async {
         loadingFolders = true
         defer { loadingFolders = false }
+        await reconcileBackedUpMediaWithServer()
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined {
             container.appLockManager.suppressNextLockOnce()
@@ -2687,6 +2726,7 @@ public final class PiksViewModel {
     public func openOnDeviceFolder(_ folder: DeviceMediaFolder) async {
         selectedOnDeviceFolder = folder
         loadingOnDeviceFolderItems = true
+        await reconcileBackedUpMediaWithServer()
         let entries = await Task.detached(priority: .userInitiated) {
             DeviceMediaScanner.listAssetsInFolder(bucketId: folder.bucketId, includeVideos: true)
         }.value
@@ -2745,37 +2785,40 @@ public final class PiksViewModel {
             }
         }
         let cfg = settings.backupSettings
-        Task.detached(priority: .userInitiated) { [container] in
-            let backedUp = container.database.getAllBackedUpIds()
-            var newTasks: [UploadTaskEntity] = []
-            for asset in assets {
-                if backedUp.contains(asset.localIdentifier) { continue }
-                if container.database.isAssetQueued(asset.localIdentifier) { continue }
-                newTasks.append(UploadTaskEntity(
-                    uriString: "phasset://\(asset.localIdentifier)",
-                    displayName: asset.displayName,
-                    mimeType: asset.mimeType,
-                    mediaType: asset.mediaType,
-                    fileSize: asset.fileSize,
-                    assetLocalId: asset.localIdentifier,
-                    dateModifiedSec: asset.dateModifiedSec,
-                    encrypt: shouldEncrypt,
-                    compress: cfg.shouldCompress(mediaType: asset.mediaType),
-                    albumId: nil,
-                    origin: UploadOrigin.manual
-                ))
-            }
-            if !newTasks.isEmpty {
-                container.database.insertTasks(newTasks)
-                container.backupCoordinator.triggerQueueProcessing(force: true)
-            }
-            await MainActor.run { [weak self] in
-                self?.refreshLocalDbSnapshots()
-                if newTasks.isEmpty {
-                    self?.showToast(label != nil ? "\"\(label!)\" is already synced to Piks" : "Already synced to Piks")
-                } else {
-                    self?.showToast("Syncing \(newTasks.count) item\(newTasks.count == 1 ? "" : "s") to Piks…")
+        Task { [weak self] in
+            guard let self else { return }
+            await self.reconcileBackedUpMediaWithServer()
+            let added = await Task.detached(priority: .userInitiated) { [container = self.container] () -> Int in
+                let backedUp = container.database.getAllBackedUpIds()
+                var newTasks: [UploadTaskEntity] = []
+                for asset in assets {
+                    if backedUp.contains(asset.localIdentifier) { continue }
+                    if container.database.isAssetQueued(asset.localIdentifier) { continue }
+                    newTasks.append(UploadTaskEntity(
+                        uriString: "phasset://\(asset.localIdentifier)",
+                        displayName: asset.displayName,
+                        mimeType: asset.mimeType,
+                        mediaType: asset.mediaType,
+                        fileSize: asset.fileSize,
+                        assetLocalId: asset.localIdentifier,
+                        dateModifiedSec: asset.dateModifiedSec,
+                        encrypt: shouldEncrypt,
+                        compress: cfg.shouldCompress(mediaType: asset.mediaType),
+                        albumId: nil,
+                        origin: UploadOrigin.manual
+                    ))
                 }
+                if !newTasks.isEmpty {
+                    container.database.insertTasks(newTasks)
+                    container.backupCoordinator.triggerQueueProcessing(force: true)
+                }
+                return newTasks.count
+            }.value
+            self.refreshLocalDbSnapshots()
+            if added == 0 {
+                self.showToast(label != nil ? "\"\(label!)\" is already synced to Piks" : "Already synced to Piks")
+            } else {
+                self.showToast("Syncing \(added) item\(added == 1 ? "" : "s") to Piks…")
             }
         }
     }

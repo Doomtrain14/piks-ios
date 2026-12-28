@@ -146,7 +146,7 @@ public struct AlbumsScreen: View {
                         }
                         .zIndex(2)
 
-                        // Smart Cloud Albums: Recently Uploaded & Favorites (exact same 4:3 card style)
+                        // Smart Cloud Albums: Recently Uploaded & Favorites (exact same 4:3 card style + bubble-reveal animation)
                         LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
                             smartCloudAlbumCard(
                                 title: "Recently Uploaded",
@@ -158,6 +158,12 @@ public struct AlbumsScreen: View {
                                 PiksHaptics.tap()
                                 vm.openSmartAlbum(.recentlyUploaded)
                             }
+                            .piksBubbleReveal(
+                                itemKey: "smart_recently_uploaded",
+                                revealKey: albumsRevealKey,
+                                staggerIndex: 0
+                            )
+
                             smartCloudAlbumCard(
                                 title: "Favorites",
                                 count: vm.favoritesCount,
@@ -168,6 +174,11 @@ public struct AlbumsScreen: View {
                                 PiksHaptics.tap()
                                 vm.openSmartAlbum(.favorites)
                             }
+                            .piksBubbleReveal(
+                                itemKey: "smart_favorites",
+                                revealKey: albumsRevealKey,
+                                staggerIndex: 1
+                            )
                         }
 
                         if !vm.sortedAlbums.isEmpty {
@@ -288,8 +299,13 @@ public struct AlbumsScreen: View {
                             .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
                         } else {
                             LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
-                                ForEach(vm.deviceFolders) { folder in
+                                ForEach(Array(vm.deviceFolders.enumerated()), id: \.element.id) { idx, folder in
                                     deviceFolderCard(folder)
+                                        .piksBubbleReveal(
+                                            itemKey: "dev_\(folder.bucketId)",
+                                            revealKey: albumsRevealKey,
+                                            staggerIndex: idx < 10 ? idx : 0
+                                        )
                                 }
                             }
                         }

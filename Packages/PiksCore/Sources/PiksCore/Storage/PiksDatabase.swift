@@ -628,6 +628,40 @@ public final class PiksDatabase: @unchecked Sendable {
         onChange?()
     }
 
+    public func deleteBackedUp(serverMediaIds: [String]) {
+        guard !serverMediaIds.isEmpty else { return }
+        lock.lock()
+        let placeholders = serverMediaIds.map { _ in "?" }.joined(separator: ",")
+        let sql = "DELETE FROM backed_up_media WHERE serverMediaId IN (\(placeholders));"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            for (idx, id) in serverMediaIds.enumerated() {
+                bindText(stmt, Int32(idx + 1), id)
+            }
+            sqlite3_step(stmt)
+        }
+        lock.unlock()
+        onChange?()
+    }
+
+    public func deleteBackedUp(assetLocalIds: [String]) {
+        guard !assetLocalIds.isEmpty else { return }
+        lock.lock()
+        let placeholders = assetLocalIds.map { _ in "?" }.joined(separator: ",")
+        let sql = "DELETE FROM backed_up_media WHERE assetLocalId IN (\(placeholders));"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            for (idx, id) in assetLocalIds.enumerated() {
+                bindText(stmt, Int32(idx + 1), id)
+            }
+            sqlite3_step(stmt)
+        }
+        lock.unlock()
+        onChange?()
+    }
+
     public func clearBackedUp() {
         lock.lock()
         exec("DELETE FROM backed_up_media;")

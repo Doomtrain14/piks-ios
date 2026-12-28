@@ -397,6 +397,16 @@ public final class PiksApiClient: @unchecked Sendable {
         return try await requestJSON(method: "GET", path: "/api/media", queryItems: items)
     }
 
+    public func checkMediaExists(ids: [String]) async throws -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        let resp: CheckMediaExistsResponse = try await requestJSONDict(
+            method: "POST",
+            path: "/api/media/check-exists",
+            body: ["ids": ids]
+        )
+        return Set(resp.existingIds)
+    }
+
     public func getTimelineBuckets() async throws -> [TimelineBucket] {
         let resp: TimelineBucketsResponse = try await requestJSON(method: "GET", path: "/api/media/timeline-buckets")
         return resp.buckets

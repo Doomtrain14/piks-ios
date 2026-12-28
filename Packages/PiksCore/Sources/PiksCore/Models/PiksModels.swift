@@ -1372,6 +1372,10 @@ public struct ChangePasswordResponse: Codable, Sendable {
     public let user: UserProfile?
 }
 
+public struct CheckMediaExistsResponse: Codable, Sendable {
+    public let existingIds: [String]
+}
+
 public struct CloudSubscriptionPlan: Codable, Equatable, Sendable, Identifiable {
     public let tier: String
     public let name: String

@@ -19,7 +19,6 @@ public struct PiksAppShell: View {
 
     private enum RootTab: Hashable {
         case photos
-        case favorites
         case albums
         case places
         case settings
@@ -36,11 +35,14 @@ public struct PiksAppShell: View {
     private var activeTab: RootTab {
         switch vm.section {
         case .photos: return .photos
-        case .favorites: return .favorites
-        case .albums: return .albums
+        case .albums, .favorites: return .albums
         case .places: return .places
         case .settings, .backup, .trash, .admin: return .settings
         }
+    }
+
+    private var isInAlbumsSubView: Bool {
+        vm.selectedAlbumId != nil || vm.activeSmartAlbum != nil || vm.selectedOnDeviceFolder != nil
     }
 
     private var tabSelectionBinding: Binding<RootTab> {
@@ -51,10 +53,8 @@ public struct PiksAppShell: View {
                 switch next {
                 case .photos:
                     vm.navigate(to: .photos)
-                case .favorites:
-                    vm.navigate(to: .favorites)
                 case .albums:
-                    if vm.section == .albums && vm.selectedAlbumId != nil {
+                    if vm.section == .albums && isInAlbumsSubView {
                         vm.closeAlbumDetail()
                     } else {
                         vm.navigate(to: .albums)
@@ -83,43 +83,7 @@ public struct PiksAppShell: View {
                 tabShell
             }
         }
-        .tint(activeTab == .favorites ? Color(hex: 0xF43F5E) : c.accent)
-        .task(id: "\(vm.vault.status)_\(vm.vault.autoLockDeadlineEpochMs ?? 0)") {
-            guard vm.vault.status == .unlocked else {
-                vaultNearExpiry = false
-                vaultCountdownText = "Unlocked"
-                return
-            }
-            while !Task.isCancelled && vm.vault.status == .unlocked {
-                if vm.vault.checkAutoLockExpiration() {
-                    vaultNearExpiry = false
-                    vm.refreshCacheStats()
-                    break
-                }
-                if let dl = vm.vault.autoLockDeadlineEpochMs {
-                    let remMs = max(0, dl - Int64(Date().timeIntervalSince1970 * 1000))
-                    vaultNearExpiry = remMs < 120_000
-                    if remMs <= 0 {
-                        vaultCountdownText = "Unlocked"
-                    } else if remMs < 60_000 {
-                        vaultCountdownText = "<1m"
-                    } else {
-                        let mins = Int((remMs + 59_999) / 60_000)
-                        if mins >= 60 {
-                            let hrs = mins / 60
-                            let r = mins % 60
-                            vaultCountdownText = r > 0 ? "\(hrs)h\(r)m" : "\(hrs)h"
-                        } else {
-                            vaultCountdownText = "\(mins)m"
-                        }
-                    }
-                } else {
-                    vaultNearExpiry = false
-                    vaultCountdownText = "Unlocked"
-                }
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
-            }
-        }
+        .tint(c.accent)
     }
 
     // MARK: - iPhone Tab Bar Shell
@@ -134,16 +98,8 @@ public struct PiksAppShell: View {
             }
             .tag(RootTab.photos)
 
-            libraryTab(title: "Favorites", section: .favorites) {
-                GalleryScreen(vm: vm)
-            }
-            .tabItem {
-                Label("Favorites", systemImage: activeTab == .favorites ? "heart.fill" : "heart")
-            }
-            .tag(RootTab.favorites)
-
             libraryTab(
-                title: vm.selectedAlbumId == nil ? "Albums" : "",
+                title: isInAlbumsSubView ? "" : "Albums",
                 section: .albums,
                 showAlbumBackButton: vm.selectedAlbumId != nil
             ) {
@@ -193,8 +149,6 @@ public struct PiksAppShell: View {
                 Section("Library") {
                     Label("Photos", systemImage: "photo.on.rectangle")
                         .tag(NavSection.photos)
-                    Label("Favorites", systemImage: "heart")
-                        .tag(NavSection.favorites)
                     Label("Albums", systemImage: "rectangle.stack")
                         .badge(vm.albums.count + vm.sharedAlbums.count)
                         .tag(NavSection.albums)
@@ -286,7 +240,7 @@ public struct PiksAppShell: View {
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "gearshape")
-                        .font(.system(size: 15))
+                        .font(.piks(15))
                         .foregroundStyle(c.subtle)
                 }
                 .padding(.horizontal, 16)
@@ -313,7 +267,7 @@ public struct PiksAppShell: View {
             }
         case .albums:
             libraryTab(
-                title: vm.selectedAlbumId == nil ? "Albums" : "",
+                title: isInAlbumsSubView ? "" : "Albums",
                 section: .albums,
                 showAlbumBackButton: vm.selectedAlbumId != nil
             ) {
@@ -425,7 +379,7 @@ public struct PiksAppShell: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: "chevron.left")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.piks(14, weight: .semibold))
                                 Text("Settings")
                                     .font(.piks(14, weight: .medium))
                             }
@@ -496,7 +450,7 @@ public struct PiksAppShell: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.piks(14, weight: .semibold))
                 Text("Albums")
                     .font(.piks(14, weight: .medium))
                     .lineLimit(1)
@@ -527,7 +481,7 @@ public struct PiksAppShell: View {
                     vm.toggleLightDarkTheme()
                 } label: {
                     Image(systemName: c.isDark ? "moon.fill" : "sun.max.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.piks(15, weight: .semibold))
                         .foregroundStyle(c.accent)
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
@@ -536,31 +490,28 @@ public struct PiksAppShell: View {
                 .accessibilityLabel(c.isDark ? "Switch to light mode" : "Switch to dark mode")
             }
 
-            // Compact non-wrapping Vault status pill (with live auto-lock countdown)
-            Button {
-                PiksHaptics.tap()
-                vm.handleVaultAction()
-            } label: {
-                HStack(spacing: 4) {
-                    vaultStatusIcon
-                    if vm.vault.status == .unlocked && vaultCountdownText != "Unlocked" {
-                        Text(vaultCountdownText)
-                            .font(.piks(11.5, weight: .semibold))
-                            .foregroundStyle(vaultTint)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+            // Only show Unlock pill if Vault unexpectedly requires a passphrase (timer & unlocked pill retired)
+            if vm.vault.status == .locked {
+                Button {
+                    PiksHaptics.tap()
+                    vm.handleVaultAction()
+                } label: {
+                    HStack(spacing: 4) {
+                        PiksIconVaultLocked(size: 16)
+                        Text("Unlock")
+                            .font(.piks(.caption, weight: .semibold))
+                            .foregroundStyle(c.warning)
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(c.warningSoft)
+                    .clipShape(Capsule())
+                    .overlay(Capsule().stroke(c.warning.opacity(0.35), lineWidth: 1))
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(vaultSoftBackground)
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(vaultBorderColor, lineWidth: 1))
-                .fixedSize(horizontal: true, vertical: false)
+                .buttonStyle(.plain)
+                .accessibilityLabel("Unlock Vault")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(vaultStatusLabel)
 
             // Live Downloads shortcut pill whenever downloads are in progress
             if vm.activeDownloadCount > 0 {
@@ -570,7 +521,7 @@ public struct PiksAppShell: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.piks(18, weight: .semibold))
                         Text("\(vm.activeDownloadCount)")
                             .font(.piks(11.5, weight: .bold))
                             .monospacedDigit()
@@ -593,7 +544,7 @@ public struct PiksAppShell: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.circle.fill")
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.piks(20, weight: .semibold))
                     if vm.pendingUploadCount > 0 {
                         Text("\(vm.pendingUploadCount)")
                             .font(.piks(11.5, weight: .bold))
@@ -730,7 +681,7 @@ public struct PiksAppShell: View {
     private var offlineBanner: some View {
         HStack(spacing: 8) {
             Image(systemName: vm.offlineBannerState == "offline" ? "wifi.slash" : "exclamationmark.icloud")
-                .font(.system(size: 13, weight: .semibold))
+                .font(.piks(13, weight: .semibold))
                 .foregroundStyle(c.warning)
             Text(vm.offlineBannerState == "offline" ? "You're offline — showing cached data" : "Server unreachable")
                 .font(.piks(12.5, weight: .medium))
@@ -812,7 +763,7 @@ public struct PiksAppShell: View {
                     ProgressView(value: Double(bulk.progressPct), total: 100)
                         .tint(c.accent)
                     if let fn = bulk.currentFileName {
-                        Text(fn).font(.piks(11)).foregroundStyle(c.muted).lineLimit(1)
+                        Text(fn).font(.piks(11.5)).foregroundStyle(c.muted).lineLimit(1)
                     }
                 }
             }

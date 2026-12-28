@@ -121,7 +121,7 @@ public struct PhotoEditorScreen: View {
                         requestClose()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.piks(16, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 36)
                             .contentShape(Rectangle())
@@ -138,7 +138,7 @@ public struct PhotoEditorScreen: View {
 
                 Button { undo() } label: {
                     Image(systemName: "arrow.uturn.backward")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.piks(15, weight: .semibold))
                         .foregroundStyle(undoStack.isEmpty ? .white.opacity(0.28) : .white)
                         .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
@@ -149,7 +149,7 @@ public struct PhotoEditorScreen: View {
 
                 Button { redo() } label: {
                     Image(systemName: "arrow.uturn.forward")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.piks(15, weight: .semibold))
                         .foregroundStyle(redoStack.isEmpty ? .white.opacity(0.28) : .white)
                         .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
@@ -161,7 +161,7 @@ public struct PhotoEditorScreen: View {
                 if params.hasChanges {
                     // Press & hold to compare with original unedited photo
                     Image(systemName: "rectangle.on.rectangle")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.piks(15, weight: .semibold))
                         .foregroundStyle(comparingOriginal ? c.accent : .white.opacity(0.88))
                         .frame(width: 34, height: 34)
                         .background(Circle().fill(comparingOriginal ? c.accent.opacity(0.32) : .clear))
@@ -186,7 +186,7 @@ public struct PhotoEditorScreen: View {
                         selectedAspect = .free
                     } label: {
                         Image(systemName: "arrow.counterclockwise")
-                            .font(.system(size: 15, weight: .semibold))
+                            .font(.piks(15, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.85))
                             .frame(width: 34, height: 34)
                             .contentShape(Rectangle())
@@ -223,7 +223,7 @@ public struct PhotoEditorScreen: View {
                                 .scaleEffect(0.75)
                         } else {
                             Image(systemName: "tray.and.arrow.down")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.piks(13, weight: .semibold))
                         }
                         Text(exporting ? "Saving…" : "Save")
                             .font(.piks(13.5, weight: .semibold))
@@ -355,7 +355,7 @@ public struct PhotoEditorScreen: View {
                             if comparingOriginal {
                                 VStack {
                                     Text("ORIGINAL")
-                                        .font(.piks(10.5, weight: .bold))
+                                        .font(.piks(11.5, weight: .bold))
                                         .tracking(1.0)
                                         .foregroundStyle(.white)
                                         .padding(.horizontal, 12)
@@ -373,7 +373,7 @@ public struct PhotoEditorScreen: View {
                     } else if loadFailed {
                         VStack(spacing: 12) {
                             Image(systemName: "exclamationmark.triangle.fill")
-                                .font(.system(size: 30))
+                                .font(.piks(30))
                                 .foregroundStyle(Color(hex: 0xFB7185))
                             Text("Couldn't load photo for editing")
                                 .font(.piks(14, weight: .semibold))
@@ -606,7 +606,7 @@ public struct PhotoEditorScreen: View {
                                 )
 
                                 Text(preset.label)
-                                    .font(.piks(11, weight: selected ? .semibold : .medium))
+                                    .font(.piks(11.5, weight: selected ? .semibold : .medium))
                                     .foregroundStyle(selected ? c.accent : .white.opacity(0.78))
                             }
                             .scaleEffect(selected ? 1.06 : 1.0)
@@ -669,7 +669,7 @@ public struct PhotoEditorScreen: View {
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: "wand.and.stars")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.piks(12, weight: .semibold))
                                 .foregroundStyle(c.accent)
                             Text("Auto")
                                 .font(.piks(12.5, weight: .semibold))
@@ -887,10 +887,10 @@ public struct PhotoEditorScreen: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 18, weight: .medium))
+                    .font(.piks(18, weight: .medium))
                     .foregroundStyle(active ? c.accent : .white)
                 Text(label)
-                    .font(.piks(11, weight: .medium))
+                    .font(.piks(11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.8))
             }
             .padding(.horizontal, 12)
@@ -907,7 +907,7 @@ public struct PhotoEditorScreen: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.piks(13.5, weight: .semibold))
                 Text(label)
                     .font(.piks(12.5, weight: active ? .semibold : .medium))
             }

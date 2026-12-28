@@ -367,7 +367,7 @@ public struct ShareAlbumSheet: View {
                         Task { await syncRecipientKey(r) }
                     } label: {
                         HStack(spacing: 5) {
-                            Image(systemName: "arrow.triangle.2.circlepath").font(.system(size: 11, weight: .semibold))
+                            Image(systemName: "arrow.triangle.2.circlepath").font(.piks(11, weight: .semibold))
                             Text("Sync key").font(.piks(11.5, weight: .semibold))
                         }
                         .foregroundStyle(c.accentInk)
@@ -391,7 +391,7 @@ public struct ShareAlbumSheet: View {
     private func permBadge(_ label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(label)
-                .font(.piks(11, weight: .semibold))
+                .font(.piks(11.5, weight: .semibold))
                 .foregroundStyle(active ? .white : c.muted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)

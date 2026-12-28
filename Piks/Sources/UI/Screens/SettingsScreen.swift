@@ -155,7 +155,7 @@ public struct SettingsScreen: View {
                                 }
                             }
                             Image(systemName: "camera")
-                                .font(.system(size: 9.5, weight: .semibold))
+                                .font(.piks(9.5, weight: .semibold))
                                 .foregroundStyle(c.ink)
                                 .frame(width: 18, height: 18)
                                 .background(c.surfaceRaised)
@@ -188,7 +188,7 @@ public struct SettingsScreen: View {
                             }
                             Spacer()
                             Image(systemName: "pencil")
-                                .font(.system(size: 14, weight: .medium))
+                                .font(.piks(14, weight: .medium))
                                 .foregroundStyle(c.subtle)
                         }
                         .contentShape(Rectangle())
@@ -296,7 +296,7 @@ public struct SettingsScreen: View {
                         } label: {
                             HStack(spacing: 3) {
                                 Image(systemName: "arrow.counterclockwise")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.piks(11, weight: .semibold))
                                 Text("Reset")
                                     .font(.piks(11.5, weight: .medium))
                             }
@@ -324,7 +324,7 @@ public struct SettingsScreen: View {
                                     )
                                 if selected {
                                     Image(systemName: "checkmark")
-                                        .font(.system(size: 11, weight: .bold))
+                                        .font(.piks(11, weight: .bold))
                                         .foregroundStyle(.white)
                                 }
                             }
@@ -350,7 +350,7 @@ public struct SettingsScreen: View {
                                     )
                                 )
                             Image(systemName: "eyedropper")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.piks(11, weight: .semibold))
                                 .foregroundStyle(isCustomAccent ? .white : c.muted)
                         }
                         .frame(maxWidth: .infinity)
@@ -754,7 +754,7 @@ public struct SettingsScreen: View {
 
     private func iconBadge(_ systemName: String, tint: Color, bg: Color) -> some View {
         Image(systemName: systemName)
-            .font(.system(size: 15, weight: .semibold))
+            .font(.piks(15, weight: .semibold))
             .foregroundStyle(tint)
             .frame(width: 34, height: 34)
             .background(bg)
@@ -763,7 +763,7 @@ public struct SettingsScreen: View {
 
     private func statusBadge(_ text: String, fg: Color, bg: Color) -> some View {
         Text(text)
-            .font(.piks(10, weight: .bold))
+            .font(.piks(11.5, weight: .bold))
             .foregroundStyle(fg)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
@@ -801,7 +801,7 @@ public struct SettingsScreen: View {
                     statusBadge(badge.0, fg: badge.1, bg: badge.2)
                 }
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.piks(12, weight: .semibold))
                     .foregroundStyle(c.subtle)
             }
             .padding(.vertical, 2)
@@ -1111,7 +1111,7 @@ public struct SettingsScreen: View {
                             Spacer()
                             if currentTier == "free" {
                                 Text("CURRENT")
-                                    .font(.piks(10.5, weight: .bold))
+                                    .font(.piks(11.5, weight: .bold))
                                     .foregroundStyle(c.accent)
                             }
                         }
@@ -1148,7 +1148,7 @@ public struct SettingsScreen: View {
                                     .foregroundStyle(c.ink)
                                 if tier.recommended && !isCurrent {
                                     Text("BEST VALUE")
-                                        .font(.piks(10, weight: .bold))
+                                        .font(.piks(11.5, weight: .bold))
                                         .foregroundStyle(c.accentInk)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
@@ -1158,7 +1158,7 @@ public struct SettingsScreen: View {
                                 Spacer()
                                 if isCurrent {
                                     Text("CURRENT")
-                                        .font(.piks(10.5, weight: .bold))
+                                        .font(.piks(11.5, weight: .bold))
                                         .foregroundStyle(c.accent)
                                 } else {
                                     Text(priceText)
@@ -1236,7 +1236,7 @@ public struct SettingsScreen: View {
                     }
 
                     Text("Subscriptions automatically renew unless canceled at least 24 hours before the end of the current period. Manage or cancel anytime in your Apple Account Settings.")
-                        .font(.piks(11))
+                        .font(.piks(11.5))
                         .foregroundStyle(c.subtle)
                         .padding(.top, 2)
                 }
@@ -1442,7 +1442,7 @@ public struct SettingsScreen: View {
                     if let summary = vm.localCleanupSummary {
                         HStack(alignment: .top, spacing: 10) {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 20))
+                                .font(.piks(20))
                                 .foregroundStyle(c.success)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Freed \(FormatUtils.formatBytes(summary.freedBytes))")
@@ -1566,7 +1566,7 @@ public struct SettingsScreen: View {
                     .foregroundStyle(c.muted)
 
                 Text(tree)
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(.piksMono(.caption))
                     .foregroundStyle(c.ink)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)

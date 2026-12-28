@@ -102,7 +102,7 @@ public struct AuthScreen: View {
                                     if hostingMode == "cloud" {
                                         HStack(spacing: 10) {
                                             Image(systemName: vm.serverConnected ? "checkmark.circle.fill" : "icloud.fill")
-                                                .font(.system(size: 16, weight: .semibold))
+                                                .font(.piks(16, weight: .semibold))
                                                 .foregroundStyle(vm.serverConnected ? c.success : c.accent)
                                             VStack(alignment: .leading, spacing: 2) {
                                                 Text(
@@ -149,7 +149,7 @@ public struct AuthScreen: View {
                                             if vm.serverConnected && !PiksCoreInfo.isCloudServerURL(vm.serverUrl) {
                                                 HStack(spacing: 6) {
                                                     Image(systemName: "checkmark.circle")
-                                                        .font(.system(size: 14, weight: .semibold))
+                                                        .font(.piks(14, weight: .semibold))
                                                         .foregroundStyle(c.success)
                                                     Text("Server reachable")
                                                         .font(.piks(12, weight: .medium))
@@ -158,7 +158,7 @@ public struct AuthScreen: View {
                                             } else {
                                                 HStack(spacing: 6) {
                                                     Image(systemName: "server.rack")
-                                                        .font(.system(size: 13))
+                                                        .font(.piks(13))
                                                         .foregroundStyle(c.subtle)
                                                     Text("Self-hosted endpoint")
                                                         .font(.piks(12, weight: .medium))
@@ -266,7 +266,7 @@ public struct AuthScreen: View {
                                 if needsSetup {
                                     HStack(alignment: .top, spacing: 8) {
                                         Image(systemName: "shield")
-                                            .font(.system(size: 16, weight: .semibold))
+                                            .font(.piks(16, weight: .semibold))
                                             .foregroundStyle(c.accent)
                                         Text("First-run setup: this account receives Administrator privileges.")
                                             .font(.piks(12.5))
@@ -365,7 +365,7 @@ public struct AuthScreen: View {
                 vm.toggleLightDarkTheme()
             } label: {
                 Image(systemName: c.isDark ? "sun.max" : "moon")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.piks(16, weight: .medium))
                     .foregroundStyle(c.muted)
                     .frame(width: 38, height: 38)
                     .background(c.surface.opacity(0.85))
@@ -465,10 +465,10 @@ public struct AuthScreen: View {
     private func trustChip(icon: String, label: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: icon)
-                .font(.system(size: 12))
+                .font(.piks(12))
                 .foregroundStyle(c.subtle)
             Text(label)
-                .font(.piks(11, weight: .medium))
+                .font(.piks(11.5, weight: .medium))
                 .foregroundStyle(c.subtle)
         }
     }

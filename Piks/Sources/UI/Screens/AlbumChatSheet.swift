@@ -146,7 +146,7 @@ private struct ReactionPopButton: View {
     var body: some View {
         Button(action: action) {
             Text(emoji)
-                .font(.system(size: 26))
+                .font(.piks(26))
                 .frame(width: 42, height: 42)
                 .background(Circle().fill(selected ? c.accentSoft : Color.clear))
         }
@@ -236,10 +236,10 @@ private struct ChatActionsOverlay: View {
         Button(action: action) {
             HStack {
                 Text(title)
-                    .font(.system(size: 16))
+                    .font(.piks(16))
                 Spacer()
                 Image(systemName: systemImage)
-                    .font(.system(size: 16))
+                    .font(.piks(16))
             }
             .foregroundStyle(tint)
             .padding(.horizontal, 16)
@@ -429,7 +429,7 @@ public struct AlbumChatSheet: View {
                 Spacer()
                 VStack(spacing: 10) {
                     Image(systemName: "bubble.left.and.bubble.right")
-                        .font(.system(size: 36))
+                        .font(.piks(36))
                         .foregroundStyle(c.subtle)
                     Text("No messages yet")
                         .font(.piks(16, weight: .bold))
@@ -578,7 +578,7 @@ public struct AlbumChatSheet: View {
                             .fill(vm.sseConnected ? c.success : c.subtle)
                             .frame(width: 6, height: 6)
                         Text(vm.sseConnected ? "Live" : "Syncing…")
-                            .font(.piks(11, weight: .medium))
+                            .font(.piks(11.5, weight: .medium))
                             .foregroundStyle(vm.sseConnected ? c.success : c.muted)
                     }
                 }
@@ -591,7 +591,7 @@ public struct AlbumChatSheet: View {
                     close()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 20, weight: .semibold))
+                        .font(.piks(20, weight: .semibold))
                         .foregroundStyle(c.accent)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -974,7 +974,7 @@ public struct AlbumChatSheet: View {
                                 .lineLimit(1)
                         }
                         Text(relativeTime(comment.createdAt))
-                            .font(.piks(10.5))
+                            .font(.piks(11.5))
                             .foregroundStyle(secondaryText)
                         if let status = deliveryStatus(comment) {
                             DeliveryTicks(status: status)
@@ -989,7 +989,7 @@ public struct AlbumChatSheet: View {
                                 .frame(width: 3)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(replyAuthor)
-                                    .font(.piks(11, weight: .semibold))
+                                    .font(.piks(11.5, weight: .semibold))
                                     .foregroundStyle(isMine ? .white : c.accentInk)
                                 Text(replySnippet)
                                     .font(.piks(11.5))
@@ -1027,12 +1027,12 @@ public struct AlbumChatSheet: View {
                                         .font(.piks(12, weight: .semibold))
                                         .foregroundStyle(primaryText)
                                     Text("Tap to view")
-                                        .font(.piks(11))
+                                        .font(.piks(11.5))
                                         .foregroundStyle(isMine ? Color.white.opacity(0.85) : c.accent)
                                 }
                                 Spacer(minLength: 4)
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
+                                    .font(.piks(11, weight: .semibold))
                                     .foregroundStyle(secondaryText)
                             }
                             .padding(6)
@@ -1085,7 +1085,7 @@ public struct AlbumChatSheet: View {
                             Task { await toggleReaction(comment: comment, emoji: rx.emoji) }
                         } label: {
                             HStack(spacing: 4) {
-                                Text(rx.emoji).font(.system(size: 13))
+                                Text(rx.emoji).font(.piks(13))
                                 Text("\(rx.count)")
                                     .font(.piks(11.5, weight: .semibold))
                                     .foregroundStyle(rx.reactedByMe ? c.accentInk : c.muted)
@@ -1108,7 +1108,7 @@ public struct AlbumChatSheet: View {
 
                 if isLastMine, let caption = seenCaption(comment) {
                     Text(caption)
-                        .font(.piks(11))
+                        .font(.piks(11.5))
                         .foregroundStyle(c.subtle)
                         .padding(.trailing, 8)
                         .transition(.opacity)
@@ -1140,7 +1140,7 @@ public struct AlbumChatSheet: View {
             if let target = replyingTo {
                 HStack(spacing: 8) {
                     Image(systemName: "arrowshape.turn.up.left.fill")
-                        .font(.system(size: 11))
+                        .font(.piks(11))
                         .foregroundStyle(c.accent)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Replying to \(target.displayName)")
@@ -1185,7 +1185,7 @@ public struct AlbumChatSheet: View {
                             .font(.piks(12, weight: .semibold))
                             .foregroundStyle(c.ink)
                         Text("Will appear inline in the album conversation")
-                            .font(.piks(10.5))
+                            .font(.piks(11.5))
                             .foregroundStyle(c.muted)
                     }
                     Spacer()
@@ -1239,7 +1239,7 @@ public struct AlbumChatSheet: View {
                             ProgressView().tint(.white).scaleEffect(0.75)
                         } else {
                             Image(systemName: "paperplane.fill")
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.piks(15, weight: .semibold))
                                 .foregroundStyle(.white)
                         }
                     }
@@ -1397,7 +1397,7 @@ private struct DeliveryTicks: View {
                 Image(systemName: "checkmark")
             }
         }
-        .font(.system(size: 10, weight: .bold))
+        .font(.piks(11.5, weight: .bold))
         .foregroundStyle(Color.white.opacity(status == .seen ? 1 : 0.6))
         .accessibilityLabel(status == .seen ? "Seen" : (status == .delivered ? "Delivered" : "Sent"))
     }
@@ -1447,7 +1447,7 @@ private struct TypingIndicatorView: View {
             .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.border, lineWidth: 1))
 
             Text(label)
-                .font(.piks(11))
+                .font(.piks(11.5))
                 .foregroundStyle(c.subtle)
                 .lineLimit(1)
         }

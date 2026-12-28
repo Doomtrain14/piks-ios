@@ -341,7 +341,7 @@ public struct InitialSetupWizardScreen: View {
                             Task { await vm.loadDeviceFolders() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.piks(14, weight: .semibold))
                                 .foregroundStyle(c.accent)
                         }
                         .disabled(vm.loadingFolders)
@@ -375,7 +375,7 @@ public struct InitialSetupWizardScreen: View {
                                 } label: {
                                     HStack(spacing: 10) {
                                         Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                                            .font(.system(size: 18))
+                                            .font(.piks(18))
                                             .foregroundStyle(isSelected ? c.accent : c.subtle)
                                         VStack(alignment: .leading, spacing: 1) {
                                             Text(folder.displayName)

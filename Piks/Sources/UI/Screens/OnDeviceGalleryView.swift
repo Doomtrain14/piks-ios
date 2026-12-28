@@ -3,421 +3,411 @@ import Photos
 import UIKit
 import PiksCore
 
-/// On-device folder & local photo browser with live Piks Cloud sync status badges
-/// and one-tap folder / single-item Sync to Piks.
-public struct OnDeviceGalleryView: View {
+private struct LocalDayGroup: Identifiable {
+    let id: String
+    let title: String
+    let items: [ScannedDeviceAsset]
+    let startFlatIndex: Int
+}
+
+/// Photos-tab-identical grid view for any On-Device folder opened from the Albums tab.
+/// Reuses the user's exact GridDensity, GridSpacing, GridAspect, rounded corners,
+/// Cloud Sync status badges, and a full-bleed swipeable local Lightbox.
+public struct OnDeviceFolderDetailView: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
+    let folder: DeviceMediaFolder
 
-    @State private var authStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-    @State private var previewAsset: ScannedDeviceAsset? = nil
+    @State private var gridWidth: CGFloat = 0
+    @State private var lightboxStartIndex: Int? = nil
 
     private var enabledBucketIds: Set<String> {
         Set(vm.savedBackupFolders.filter(\.enabled).map(\.bucketId))
     }
 
-    private var hasPermission: Bool {
-        authStatus == .authorized || authStatus == .limited
+    private var effectiveColumnCount: Int {
+        PiksAdaptiveGrid.columns(base: vm.settings.gridDensity.columns, width: gridWidth)
+    }
+
+    private var columns: [GridItem] {
+        Array(
+            repeating: GridItem(.flexible(), spacing: vm.settings.gridSpacing.points),
+            count: max(1, effectiveColumnCount)
+        )
+    }
+
+    private var groupedByDay: [LocalDayGroup] {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let yesterday = cal.date(byAdding: .day, value: -1, to: today) ?? today
+        var order: [Date] = []
+        var map: [Date: [ScannedDeviceAsset]] = [:]
+
+        for asset in vm.onDeviceFolderItems {
+            let dt = asset.dateModifiedSec > 0
+                ? Date(timeIntervalSince1970: TimeInterval(asset.dateModifiedSec))
+                : Date()
+            let day = cal.startOfDay(for: dt)
+            if map[day] == nil {
+                order.append(day)
+                map[day] = []
+            }
+            map[day]?.append(asset)
+        }
+
+        let fmt = DateFormatter()
+        fmt.dateFormat = "EEE, MMM d, yyyy"
+
+        var out: [LocalDayGroup] = []
+        var flatOffset = 0
+        for day in order {
+            guard let list = map[day] else { continue }
+            let title: String
+            if cal.isDate(day, inSameDayAs: today) {
+                title = "Today"
+            } else if cal.isDate(day, inSameDayAs: yesterday) {
+                title = "Yesterday"
+            } else {
+                title = fmt.string(from: day)
+            }
+            out.append(LocalDayGroup(
+                id: "\(day.timeIntervalSince1970)",
+                title: title,
+                items: list,
+                startFlatIndex: flatOffset
+            ))
+            flatOffset += list.count
+        }
+        return out
     }
 
     public var body: some View {
-        Group {
-            if !hasPermission {
-                permissionGate
-            } else if let folder = vm.selectedOnDeviceFolder {
-                folderDetailView(folder)
-            } else {
-                foldersOverview
-            }
-        }
-        .onAppear {
-            authStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-            if hasPermission && vm.deviceFolders.isEmpty && !vm.loadingFolders {
-                Task { await vm.loadDeviceFolders() }
-            }
-        }
-        .sheet(item: $previewAsset) { asset in
-            localAssetPreviewSheet(asset)
-                .environment(\.piksColors, c)
-        }
-    }
-
-    // MARK: - Permission Gate
-
-    private var permissionGate: some View {
-        VStack {
-            Spacer()
-            PiksCard {
-                VStack(spacing: 12) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 36))
-                        .foregroundStyle(c.accent)
-                    Text("Browse On-Device Folders")
-                        .font(.piks(16, weight: .bold))
-                        .foregroundStyle(c.ink)
-                    Text("Allow photo library access to browse your local folders and Favorites, view Piks Cloud sync status, and sync directly to Piks.")
-                        .font(.piks(13))
-                        .foregroundStyle(c.muted)
-                        .multilineTextAlignment(.center)
-                    PiksPrimaryButton(title: "Grant Photo Access", icon: "checkmark.shield") {
-                        Task {
-                            vm.container.appLockManager.suppressNextLockOnce()
-                            let next = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-                            authStatus = next
-                            if next == .authorized || next == .limited {
-                                await vm.loadDeviceFolders()
-                            }
-                        }
-                    }
-                }
-                .padding(.vertical, 8)
-            }
-            .padding(.horizontal, 20)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - Folders Overview
-
-    private var foldersOverview: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Device Folders")
-                            .font(.piks(16, weight: .bold))
-                            .foregroundStyle(c.ink)
-                        Text("Tap a folder to browse or toggle Sync to back up to Piks")
-                            .font(.piks(12))
-                            .foregroundStyle(c.muted)
-                    }
-                    Spacer()
-                    Button {
-                        PiksHaptics.tap()
-                        Task { await vm.loadDeviceFolders() }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(c.accent)
-                            .frame(width: 34, height: 34)
-                    }
-                    .disabled(vm.loadingFolders)
-                }
-                .padding(.horizontal, 4)
-
-                if vm.loadingFolders && vm.deviceFolders.isEmpty {
-                    HStack {
-                        Spacer()
-                        ProgressView().tint(c.accent)
-                        Spacer()
-                    }
-                    .padding(.vertical, 40)
-                } else if vm.deviceFolders.isEmpty {
-                    Text("No device folders found.")
-                        .font(.piks(13.5))
-                        .foregroundStyle(c.muted)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 40)
-                } else {
-                    LazyVStack(spacing: 8) {
-                        ForEach(vm.deviceFolders) { folder in
-                            folderRow(folder)
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .refreshable {
-            await vm.loadDeviceFolders()
-        }
-    }
-
-    private func folderRow(_ folder: DeviceMediaFolder) -> some View {
-        let isAutoSynced = enabledBucketIds.contains(folder.bucketId)
-        let folderIds = vm.onDeviceFolderAssetIds[folder.bucketId] ?? []
-        let syncedCount = folderIds.intersection(vm.backedUpLocalIds).count
-        let allSynced = folder.itemCount > 0 && syncedCount >= folder.itemCount
-        let isFavorites = folder.displayName.caseInsensitiveCompare("Favorites") == .orderedSame
-
-        return PiksCard {
-            HStack(spacing: 12) {
-                Button {
-                    PiksHaptics.tap()
-                    Task { await vm.openOnDeviceFolder(folder) }
-                } label: {
-                    HStack(spacing: 12) {
-                        ZStack(alignment: .topTrailing) {
-                            LocalPhotoAssetThumb(localIdentifier: folder.coverAssetLocalId, size: CGSize(width: 120, height: 120))
-                                .frame(width: 56, height: 56)
-                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                            if isFavorites {
-                                Image(systemName: "heart.fill")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(Color(hex: 0xFF4D6D))
-                                    .padding(4)
-                                    .background(.black.opacity(0.55))
-                                    .clipShape(Circle())
-                                    .padding(3)
-                            }
-                        }
-
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(folder.displayName)
-                                .font(.piks(14.5, weight: .semibold))
-                                .foregroundStyle(c.ink)
-                                .lineLimit(1)
-                            Text("\(folder.itemCount) item\(folder.itemCount == 1 ? "" : "s") · \(folder.relativePath)")
-                                .font(.piks(11.5))
-                                .foregroundStyle(c.subtle)
-                                .lineLimit(1)
-                            HStack(spacing: 4) {
-                                Image(systemName: allSynced ? "checkmark.icloud.fill" : (syncedCount > 0 ? "icloud.and.arrow.up" : "icloud.slash"))
-                                    .font(.system(size: 11, weight: .semibold))
-                                Text(
-                                    folder.itemCount == 0
-                                        ? "Empty"
-                                        : allSynced
-                                            ? "Synced to Piks"
-                                            : syncedCount > 0
-                                                ? "\(syncedCount) / \(folder.itemCount) synced"
-                                                : "On device only"
-                                )
-                                .font(.piks(11, weight: .medium))
-                            }
-                            .foregroundStyle(allSynced ? c.success : (syncedCount > 0 ? c.accent : c.subtle))
-                        }
-                        Spacer(minLength: 4)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                VStack(spacing: 2) {
-                    Toggle("", isOn: Binding(
-                        get: { isAutoSynced },
-                        set: { enabled in vm.setOnDeviceFolderAutoSync(folder, enabled: enabled) }
-                    ))
-                    .labelsHidden()
-                    .tint(c.accent)
-                    Text(isAutoSynced ? "Synced" : "Sync")
-                        .font(.piks(10.5, weight: .medium))
-                        .foregroundStyle(isAutoSynced ? c.accent : c.subtle)
-                }
-            }
-        }
-    }
-
-    // MARK: - Folder Detail View
-
-    private func folderDetailView(_ folder: DeviceMediaFolder) -> some View {
         let items = vm.onDeviceFolderItems
         let syncedCount = items.filter { vm.backedUpLocalIds.contains($0.localIdentifier) }.count
         let unsyncedCount = max(0, items.count - syncedCount)
         let isAutoSynced = enabledBucketIds.contains(folder.bucketId)
-        let cols = [GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4), GridItem(.flexible(), spacing: 4)]
+        let spacing = vm.settings.gridSpacing.points
+        let hPad: CGFloat = vm.settings.gridSpacing == .none ? 0 : spacing
+        let aspectRatio: CGFloat = vm.settings.gridAspect == .portrait ? 0.75 : 1.0
+        let colsCount = max(1, effectiveColumnCount)
+        let availW = gridWidth > 0 ? gridWidth : 390
+        let tileW = max(1, (availW - 2 * hPad - CGFloat(colsCount - 1) * spacing) / CGFloat(colsCount))
+        let ultraCompact = tileW < 74
+        let cornerRadius: CGFloat = vm.settings.roundedGridCorners ? (tileW < 58 ? 6 : 10) : 0
 
-        return VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Button {
-                    PiksHaptics.tap()
-                    vm.closeOnDeviceFolder()
-                } label: {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(c.ink)
-                        .frame(width: 34, height: 34)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(folder.displayName)
-                        .font(.piks(15.5, weight: .bold))
-                        .foregroundStyle(c.ink)
-                        .lineLimit(1)
-                    Text("\(syncedCount) of \(items.count) synced to Piks")
-                        .font(.piks(12))
-                        .foregroundStyle(unsyncedCount == 0 && !items.isEmpty ? c.success : c.muted)
-                }
-                Spacer()
-                if unsyncedCount > 0 {
-                    Button {
-                        PiksHaptics.tap()
-                        vm.syncOnDeviceFolderToPiks(folder)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "icloud.and.arrow.up")
-                                .font(.system(size: 12, weight: .semibold))
-                            Text("Sync (\(unsyncedCount))")
-                                .font(.piks(12.5, weight: .semibold))
+        ZStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Full-width edge-to-edge header matching GalleryScreen albumDetailHeader
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Button {
+                                PiksHaptics.tap()
+                                vm.closeOnDeviceFolder()
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.piks(.headline, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                    .frame(width: 34, height: 34)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(folder.displayName)
+                                    .font(.piks(.title3, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                    .lineLimit(1)
+                                Text("\(syncedCount) of \(items.count) synced to Piks")
+                                    .font(.piks(.caption, weight: .medium))
+                                    .foregroundStyle(unsyncedCount == 0 && !items.isEmpty ? c.success : c.muted)
+                            }
+                            Spacer()
+                            if unsyncedCount > 0 {
+                                Button {
+                                    PiksHaptics.tap()
+                                    vm.syncOnDeviceFolderToPiks(folder)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "icloud.and.arrow.up")
+                                            .font(.piks(.caption, weight: .semibold))
+                                        Text("Sync (\(unsyncedCount))")
+                                            .font(.piks(.footnote, weight: .semibold))
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(c.accent)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                        .foregroundStyle(.white)
+
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Auto-sync to Piks")
+                                    .font(.piks(.subheadline, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                Text(isAutoSynced ? "New items sync automatically" : "Automatically upload new items to Piks Cloud")
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                            }
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { isAutoSynced },
+                                set: { enabled in vm.setOnDeviceFolderAutoSync(folder, enabled: enabled) }
+                            ))
+                            .labelsHidden()
+                            .tint(c.accent)
+                        }
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(c.accent)
-                        .clipShape(Capsule())
+                        .padding(.vertical, 8)
+                        .background(c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
                     }
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(c.surface)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(c.border).frame(height: 1)
+                    }
 
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Auto-sync folder to Piks")
-                        .font(.piks(13.5, weight: .medium))
-                        .foregroundStyle(c.ink)
-                    Text(isAutoSynced ? "New items sync automatically" : "Keep this folder backed up to Piks Cloud")
-                        .font(.piks(11.5))
-                        .foregroundStyle(c.subtle)
-                }
-                Spacer()
-                Toggle("", isOn: Binding(
-                    get: { isAutoSynced },
-                    set: { enabled in vm.setOnDeviceFolderAutoSync(folder, enabled: enabled) }
-                ))
-                .labelsHidden()
-                .tint(c.accent)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(c.surfaceRaised)
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-
-            if vm.loadingOnDeviceFolderItems {
-                Spacer()
-                ProgressView().tint(c.accent)
-                Spacer()
-            } else if items.isEmpty {
-                Spacer()
-                Text("This folder is empty.")
-                    .font(.piks(13.5))
-                    .foregroundStyle(c.muted)
-                Spacer()
-            } else {
-                ScrollView {
-                    LazyVGrid(columns: cols, spacing: 4) {
-                        ForEach(items) { asset in
-                            let isSynced = vm.backedUpLocalIds.contains(asset.localIdentifier)
-                            let isSyncing = !isSynced && vm.activeUploadLocalIds.contains(asset.localIdentifier)
-                            localMediaTile(asset: asset, isSynced: isSynced, isSyncing: isSyncing)
+                    if vm.loadingOnDeviceFolderItems && items.isEmpty {
+                        HStack {
+                            Spacer()
+                            ProgressView().tint(c.accent)
+                            Spacer()
                         }
+                        .padding(.vertical, 64)
+                    } else if items.isEmpty {
+                        Text("This folder is empty.")
+                            .font(.piks(.subheadline))
+                            .foregroundStyle(c.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 64)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(groupedByDay) { group in
+                                HStack {
+                                    Text(group.title)
+                                        .font(.piks(.footnote, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Spacer()
+                                    Text("\(group.items.count)")
+                                        .font(.piks(.caption, weight: .medium))
+                                        .foregroundStyle(c.subtle)
+                                        .monospacedDigit()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.top, 14)
+                                .padding(.bottom, 6)
+
+                                LazyVGrid(columns: columns, spacing: spacing) {
+                                    ForEach(Array(group.items.enumerated()), id: \.element.id) { localIdx, asset in
+                                        let flatIdx = group.startFlatIndex + localIdx
+                                        let isSynced = vm.backedUpLocalIds.contains(asset.localIdentifier)
+                                        let isSyncing = !isSynced && vm.activeUploadLocalIds.contains(asset.localIdentifier)
+                                        localMediaTile(
+                                            asset: asset,
+                                            isSynced: isSynced,
+                                            isSyncing: isSyncing,
+                                            aspectRatio: aspectRatio,
+                                            cornerRadius: cornerRadius,
+                                            ultraCompact: ultraCompact,
+                                            showCloud: tileW >= 64
+                                        ) {
+                                            PiksHaptics.tick()
+                                            lightboxStartIndex = flatIdx
+                                        }
+                                    }
+                                }
+                                .padding(.horizontal, hPad)
+                            }
+                        }
+                        .padding(.bottom, 24)
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.bottom, 20)
                 }
+            }
+            .background(c.canvas)
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { width in
+                gridWidth = width
+            }
+
+            // Full-bleed swipeable local Lightbox matching Piks Lightbox look & feel
+            if let startIdx = lightboxStartIndex, !items.isEmpty {
+                LocalDeviceLightboxOverlay(
+                    vm: vm,
+                    items: items,
+                    startIndex: min(max(0, startIdx), items.count - 1),
+                    onClose: { lightboxStartIndex = nil }
+                )
+                .transition(.opacity)
+                .zIndex(50)
             }
         }
     }
 
-    private func localMediaTile(asset: ScannedDeviceAsset, isSynced: Bool, isSyncing: Bool) -> some View {
-        Button {
-            PiksHaptics.tick()
-            previewAsset = asset
-        } label: {
+    private func localMediaTile(
+        asset: ScannedDeviceAsset,
+        isSynced: Bool,
+        isSyncing: Bool,
+        aspectRatio: CGFloat,
+        cornerRadius: CGFloat,
+        ultraCompact: Bool,
+        showCloud: Bool,
+        onTap: @escaping () -> Void
+    ) -> some View {
+        Button(action: onTap) {
             Color.clear
-                .aspectRatio(1, contentMode: .fit)
+                .aspectRatio(aspectRatio, contentMode: .fit)
                 .overlay {
                     LocalPhotoAssetThumb(localIdentifier: asset.localIdentifier, size: CGSize(width: 260, height: 260))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .overlay(alignment: .topLeading) {
-                    Image(systemName: isSynced ? "checkmark.icloud.fill" : (isSyncing ? "icloud.and.arrow.up" : "icloud.slash"))
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 20, height: 20)
-                        .background(
-                            isSynced
-                                ? Color(hex: 0x0D9488).opacity(0.85)
-                                : (isSyncing ? c.accent.opacity(0.85) : Color.black.opacity(0.45))
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 5))
-                        .padding(5)
+                    if showCloud {
+                        Image(systemName: isSynced ? "checkmark.icloud.fill" : (isSyncing ? "icloud.and.arrow.up" : "icloud.slash"))
+                            .font(.piks(ultraCompact ? 10 : 11.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: ultraCompact ? 16 : 19, height: ultraCompact ? 16 : 19)
+                            .background(
+                                isSynced
+                                    ? Color(hex: 0x0D9488).opacity(0.85)
+                                    : (isSyncing ? c.accent.opacity(0.85) : Color.black.opacity(0.36))
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .padding(ultraCompact ? 3 : 5)
+                    }
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if asset.mediaType == "video" {
                         HStack(spacing: 2) {
-                            Image(systemName: "play.fill").font(.system(size: 8.5))
-                            Text(FormatUtils.formatDuration(asset.durationSec)).font(.piks(10, weight: .semibold))
+                            Image(systemName: "play.fill").font(.piks(9.5, weight: .semibold))
+                            Text(FormatUtils.formatDuration(asset.durationSec))
+                                .font(.piks(ultraCompact ? 10 : 11.5, weight: .semibold))
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(.black.opacity(0.6))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
-                        .padding(4)
+                        .padding(ultraCompact ? 3 : 5)
                     }
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         }
         .buttonStyle(.plain)
     }
+}
 
-    // MARK: - Single-Item Local Preview Sheet
+private struct LocalDeviceLightboxOverlay: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+    let items: [ScannedDeviceAsset]
+    @State var currentIndex: Int
+    let onClose: () -> Void
 
-    private func localAssetPreviewSheet(_ asset: ScannedDeviceAsset) -> some View {
-        let isSynced = vm.backedUpLocalIds.contains(asset.localIdentifier)
-        let isSyncing = !isSynced && vm.activeUploadLocalIds.contains(asset.localIdentifier)
-        return NavigationStack {
-            VStack(spacing: 14) {
-                LocalPhotoAssetThumb(localIdentifier: asset.localIdentifier, size: CGSize(width: 900, height: 900), contentMode: .fit)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 280)
-                    .background(c.surfaceSubtle)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+    init(vm: PiksViewModel, items: [ScannedDeviceAsset], startIndex: Int, onClose: @escaping () -> Void) {
+        self.vm = vm
+        self.items = items
+        self._currentIndex = State(initialValue: startIndex)
+        self.onClose = onClose
+    }
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(asset.displayName)
-                        .font(.piks(14.5, weight: .semibold))
-                        .foregroundStyle(c.ink)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        Image(systemName: isSynced ? "checkmark.icloud.fill" : (isSyncing ? "icloud.and.arrow.up" : "icloud.slash"))
-                            .foregroundStyle(isSynced ? c.success : (isSyncing ? c.accent : c.muted))
-                        Text(
-                            isSynced
-                                ? "Synced to Piks Cloud"
-                                : isSyncing
-                                    ? "Syncing to Piks Cloud…"
-                                    : "On device only"
-                        )
-                        .font(.piks(13, weight: .medium))
-                        .foregroundStyle(isSynced ? c.success : (isSyncing ? c.accent : c.muted))
-                    }
+    var body: some View {
+        let current = items.indices.contains(currentIndex) ? items[currentIndex] : nil
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            TabView(selection: $currentIndex) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { idx, asset in
+                    LocalPhotoAssetThumb(
+                        localIdentifier: asset.localIdentifier,
+                        size: CGSize(width: 1400, height: 1400),
+                        contentMode: .fit
+                    )
+                    .tag(idx)
+                    .ignoresSafeArea()
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-                if !isSynced && !isSyncing {
-                    PiksPrimaryButton(title: "Sync to Piks", icon: "icloud.and.arrow.up") {
-                        vm.syncOnDeviceAssetsToPiks([asset])
-                        previewAsset = nil
-                    }
-                } else {
-                    PiksSecondaryButton(title: "Close", icon: "xmark") {
-                        previewAsset = nil
-                    }
-                }
-                Spacer()
             }
-            .padding(20)
-            .background(c.surface)
-            .navigationTitle("On Device Item")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { previewAsset = nil }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+
+            VStack {
+                HStack(spacing: 10) {
+                    Button {
+                        PiksHaptics.tap()
+                        onClose()
+                    } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.piks(.headline, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(.black.opacity(0.45))
+                            .clipShape(Circle())
+                    }
+                    if let current {
+                        Text(current.displayName)
+                            .font(.piks(.footnote, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 12)
+                .background(LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom))
+
+                Spacer()
+
+                if let current {
+                    let isSynced = vm.backedUpLocalIds.contains(current.localIdentifier)
+                    let isSyncing = !isSynced && vm.activeUploadLocalIds.contains(current.localIdentifier)
+                    HStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: isSynced ? "checkmark.icloud.fill" : (isSyncing ? "icloud.and.arrow.up" : "icloud.slash"))
+                                .font(.piks(.subheadline, weight: .semibold))
+                            Text(isSynced ? "Synced to Piks" : (isSyncing ? "Syncing…" : "On device only"))
+                                .font(.piks(.footnote, weight: .semibold))
+                        }
+                        .foregroundStyle(isSynced ? c.success : (isSyncing ? c.accent : .white.opacity(0.85)))
+
+                        Spacer()
+
+                        if !isSynced && !isSyncing {
+                            Button {
+                                PiksHaptics.tap()
+                                vm.syncOnDeviceAssetsToPiks([current])
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "icloud.and.arrow.up")
+                                        .font(.piks(.footnote, weight: .semibold))
+                                    Text("Sync to Piks")
+                                        .font(.piks(.footnote, weight: .semibold))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 9)
+                                .background(c.accent)
+                                .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom))
                 }
             }
         }
-        .presentationDetents([.medium, .large])
     }
 }
 
-/// Fast PhotoKit thumbnail loader for On-Device folders and grid items.
-private struct LocalPhotoAssetThumb: View {
+/// Fast PhotoKit thumbnail loader shared by AlbumsScreen (Device Folders) and OnDeviceFolderDetailView.
+struct LocalPhotoAssetThumb: View {
     @Environment(\.piksColors) private var c
     let localIdentifier: String?
     let size: CGSize
@@ -434,7 +424,7 @@ private struct LocalPhotoAssetThumb: View {
                     .aspectRatio(contentMode: contentMode)
             } else {
                 Image(systemName: "photo")
-                    .font(.system(size: 18))
+                    .font(.piks(.title3))
                     .foregroundStyle(c.subtle)
             }
         }
@@ -462,3 +452,4 @@ private struct LocalPhotoAssetThumb: View {
         }
     }
 }
+

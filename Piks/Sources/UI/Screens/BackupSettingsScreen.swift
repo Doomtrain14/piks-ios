@@ -45,7 +45,7 @@ public struct BackupSettingsScreen: View {
                             .font(.piks(12))
                             .foregroundStyle(c.muted)
                         Text(lastScanText)
-                            .font(.piks(11))
+                            .font(.piks(11.5))
                             .foregroundStyle(c.subtle)
                     }
                 }
@@ -124,19 +124,6 @@ public struct BackupSettingsScreen: View {
                             }
                         )).tint(c.accent)
                     }
-
-                    Toggle("Store Vault key in Keychain for background backups", isOn: Binding(
-                        get: { vm.vault.backgroundKeyPersisted },
-                        set: { enable in
-                            if enable {
-                                if !vm.vault.enableBackgroundKeyPersistence() {
-                                    vm.showToast("Unlock Vault first")
-                                }
-                            } else {
-                                vm.vault.disableBackgroundKeyPersistence()
-                            }
-                        }
-                    )).tint(c.accent)
                 }
             }
 
@@ -267,7 +254,7 @@ private struct PhotoKitFolderThumbView: View {
                         .scaledToFill()
                 } else {
                     Image(systemName: "photo.on.rectangle")
-                        .font(.system(size: 16))
+                        .font(.piks(16))
                         .foregroundStyle(c.subtle)
                 }
             }

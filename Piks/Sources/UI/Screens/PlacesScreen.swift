@@ -118,7 +118,7 @@ public struct PlacesScreen: View {
                             Task { await vm.loadPlaces() }
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.piks(13, weight: .semibold))
                                 .foregroundStyle(c.muted)
                                 .frame(width: 26, height: 26)
                                 .contentShape(Rectangle())
@@ -145,7 +145,7 @@ public struct PlacesScreen: View {
                 Spacer()
                 HStack(alignment: .bottom) {
                     Text("© OpenFreeMap · © OpenStreetMap")
-                        .font(.piks(10.5, weight: .medium))
+                        .font(.piks(11.5, weight: .medium))
                         .foregroundStyle(c.subtle)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
@@ -165,7 +165,7 @@ public struct PlacesScreen: View {
                             Task { await vm.syncProfilePreferences() }
                         } label: {
                             Image(systemName: useDarkTiles ? "sun.max" : "moon")
-                                .font(.system(size: 16, weight: .semibold))
+                                .font(.piks(16, weight: .semibold))
                                 .foregroundStyle(c.accent)
                                 .frame(width: 40, height: 40)
                                 .contentShape(Rectangle())
@@ -184,7 +184,7 @@ public struct PlacesScreen: View {
                                 mapCommand = .zoomIn(UUID())
                             } label: {
                                 Image(systemName: "plus")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.piks(16, weight: .semibold))
                                     .foregroundStyle(c.ink)
                                     .frame(width: 40, height: 40)
                                     .contentShape(Rectangle())
@@ -199,7 +199,7 @@ public struct PlacesScreen: View {
                                 mapCommand = .zoomOut(UUID())
                             } label: {
                                 Image(systemName: "minus")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.piks(16, weight: .semibold))
                                     .foregroundStyle(c.ink)
                                     .frame(width: 40, height: 40)
                                     .contentShape(Rectangle())
@@ -215,7 +215,7 @@ public struct PlacesScreen: View {
                                     mapCommand = .fitAll(UUID())
                                 } label: {
                                     Image(systemName: "viewfinder")
-                                        .font(.system(size: 16, weight: .semibold))
+                                        .font(.piks(16, weight: .semibold))
                                         .foregroundStyle(c.accent)
                                         .frame(width: 40, height: 40)
                                         .contentShape(Rectangle())
@@ -238,7 +238,7 @@ public struct PlacesScreen: View {
             if !vm.placesLoading && geotagged.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: lockedEncryptedCount > 0 ? "lock" : "location.circle")
-                        .font(.system(size: 28, weight: .medium))
+                        .font(.piks(28, weight: .medium))
                         .foregroundStyle(c.accent)
                     Text(lockedEncryptedCount > 0 ? "Unlock Vault to map encrypted photos" : "No location data found")
                         .font(.piks(15.5, weight: .bold))
@@ -310,7 +310,7 @@ public struct PlacesScreen: View {
                                     mapCommand = .zoomToCluster(id: UUID(), lat: target.latitude, lng: target.longitude, nextZoom: nextZ)
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Image(systemName: "plus").font(.system(size: 11, weight: .bold))
+                                        Image(systemName: "plus").font(.piks(11, weight: .bold))
                                         Text("Zoom in").font(.piks(12, weight: .semibold))
                                     }
                                     .foregroundStyle(c.accentInk)
@@ -343,9 +343,9 @@ public struct PlacesScreen: View {
                                                 )
                                                 if geo.item.isVideo {
                                                     HStack(spacing: 2) {
-                                                        Image(systemName: "play.fill").font(.system(size: 8))
+                                                        Image(systemName: "play.fill").font(.piks(8))
                                                         Text(FormatUtils.formatDuration(geo.item.durationSec))
-                                                            .font(.piks(9.5, weight: .semibold))
+                                                            .font(.piks(11.5, weight: .semibold))
                                                     }
                                                     .foregroundStyle(.white)
                                                     .padding(.horizontal, 5)

@@ -80,7 +80,7 @@ public struct AppLockScreen: View {
                                     Task { await triggerBiometrics() }
                                 } label: {
                                     Image(systemName: vm.container.appLockManager.biometryDisplayName() == "Face ID" ? "faceid" : "touchid")
-                                        .font(.system(size: 24, weight: .medium))
+                                        .font(.piks(24, weight: .medium))
                                         .foregroundStyle(c.accent)
                                         .frame(width: 72, height: 72)
                                         .background(c.accentSoft)
@@ -102,7 +102,7 @@ public struct AppLockScreen: View {
                                 }
                             } label: {
                                 Image(systemName: "delete.left")
-                                    .font(.system(size: 22, weight: .medium))
+                                    .font(.piks(22, weight: .medium))
                                     .foregroundStyle(c.ink)
                                     .frame(width: 72, height: 72)
                             }

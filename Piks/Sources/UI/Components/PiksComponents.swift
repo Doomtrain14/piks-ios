@@ -366,7 +366,7 @@ public struct PiksTextField: View {
         HStack(spacing: 8) {
             if let icon = leadingIcon {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.piks(14, weight: .medium))
                     .foregroundStyle(c.muted)
             }
             TextField(placeholder, text: $text)
@@ -423,7 +423,7 @@ public struct PiksPasswordField: View {
                 revealed.toggle()
             } label: {
                 Image(systemName: revealed ? "eye.slash" : "eye")
-                    .font(.system(size: 14))
+                    .font(.piks(14))
                     .foregroundStyle(c.muted)
             }
             .buttonStyle(.plain)
@@ -464,7 +464,7 @@ public struct PiksPinField: View {
         HStack(spacing: 8) {
             if let icon = leadingIcon {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.piks(14, weight: .medium))
                     .foregroundStyle(c.muted)
             }
             if revealed {
@@ -490,7 +490,7 @@ public struct PiksPinField: View {
                 revealed.toggle()
             } label: {
                 Image(systemName: revealed ? "eye.slash" : "eye")
-                    .font(.system(size: 14))
+                    .font(.piks(14))
                     .foregroundStyle(c.muted)
             }
             .buttonStyle(.plain)
@@ -618,7 +618,7 @@ public struct PiksPrimaryButton: View {
                         .scaleEffect(0.8)
                 } else if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.piks(14, weight: .semibold))
                 }
                 Text(title)
                     .font(.piks(14, weight: .semibold))
@@ -647,7 +647,7 @@ public struct PiksSecondaryButton: View {
             HStack(spacing: 6) {
                 if let icon {
                     Image(systemName: icon)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.piks(13, weight: .semibold))
                 }
                 Text(title)
                     .font(.piks(13.5, weight: .semibold))
@@ -778,7 +778,7 @@ public struct PiksMediaThumbView: View {
             .overlay {
                 if isLocked {
                     Image(systemName: "lock")
-                        .font(.system(size: 22, weight: .medium))
+                        .font(.piks(22, weight: .medium))
                         .foregroundStyle(c.warning)
                         .accessibilityLabel("Locked encrypted item")
                 } else if let resolvedImage {
@@ -787,7 +787,7 @@ public struct PiksMediaThumbView: View {
                         .scaledToFill()
                 } else if loaded {
                     Image(systemName: item.isVideo ? "video.fill" : "photo")
-                        .font(.system(size: 20))
+                        .font(.piks(20))
                         .foregroundStyle(c.subtle)
                 }
             }
@@ -836,7 +836,7 @@ public struct PiksAlbumCoverView: View {
             .overlay {
                 if isLocked {
                     Image(systemName: "lock")
-                        .font(.system(size: 24, weight: .medium))
+                        .font(.piks(24, weight: .medium))
                         .foregroundStyle(c.warning)
                         .accessibilityLabel("Locked encrypted album cover")
                 } else if let resolvedImage {
@@ -845,7 +845,7 @@ public struct PiksAlbumCoverView: View {
                         .scaledToFill()
                 } else if loaded {
                     Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 24))
+                        .font(.piks(24))
                         .foregroundStyle(c.subtle)
                 }
             }
@@ -955,7 +955,7 @@ public struct PiksToastBanner: View {
                     onDismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.piks(13, weight: .semibold))
                         .foregroundStyle(c.subtle)
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
@@ -1150,7 +1150,7 @@ public struct PiksTagEditorSection: View {
                                 onRemoveTag(tag)
                             } label: {
                                 Image(systemName: "xmark")
-                                    .font(.system(size: 10.5, weight: .bold))
+                                    .font(.piks(10.5, weight: .bold))
                             }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Remove \(tag)")
@@ -1173,7 +1173,7 @@ public struct PiksTagEditorSection: View {
                     submitInput()
                 } label: {
                     Image(systemName: "plus")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.piks(16, weight: .bold))
                         .foregroundStyle(canAdd ? .white : c.subtle)
                         .frame(width: 42, height: 42)
                         .background(canAdd ? c.accent : c.surfaceSubtle)
@@ -1188,7 +1188,7 @@ public struct PiksTagEditorSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 5) {
                         Image(systemName: "clock.arrow.circlepath")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.piks(12, weight: .semibold))
                             .foregroundStyle(c.muted)
                         Text("Recently used")
                             .font(.piks(11.5, weight: .semibold))
@@ -1204,7 +1204,7 @@ public struct PiksTagEditorSection: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 5) {
                         Image(systemName: "tag")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.piks(12, weight: .semibold))
                             .foregroundStyle(c.muted)
                         Text("Suggested")
                             .font(.piks(11.5, weight: .semibold))
@@ -1226,7 +1226,7 @@ public struct PiksTagEditorSection: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "plus")
-                    .font(.system(size: 10.5, weight: .bold))
+                    .font(.piks(10.5, weight: .bold))
                     .foregroundStyle(highlighted ? c.accent : c.muted)
                 Text(label)
                     .font(.piks(12, weight: .medium))

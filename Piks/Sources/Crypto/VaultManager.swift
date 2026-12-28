@@ -749,22 +749,14 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     private func scheduleAutoLock() {
-        let mins: Int = lock.withLock {
+        // Standalone Vault auto-lock timer is retired on mobile — App & Vault Lock governs locking.
+        lock.withLock {
             autoLockTask?.cancel()
             autoLockTask = nil
-            if autoLockMinutes <= 0 {
-                autoLockDeadlineMono = nil
-                autoLockDeadlineWallMs = nil
-            }
-            return autoLockMinutes
+            autoLockDeadlineMono = nil
+            autoLockDeadlineWallMs = nil
         }
-        if mins <= 0 {
-            Task { @MainActor in self.autoLockDeadlineEpochMs = nil }
-            return
-        }
-        let deadlineMono = ContinuousClock.now.advanced(by: .seconds(mins * 60))
-        let deadlineWallMs = Int64(Date().timeIntervalSince1970 * 1000) + Int64(mins) * 60_000
-        armAutoLockTask(deadlineMono: deadlineMono, deadlineWallMs: deadlineWallMs)
+        Task { @MainActor in self.autoLockDeadlineEpochMs = nil }
     }
 
     private func armAutoLockTask(deadlineMono: ContinuousClock.Instant, deadlineWallMs: Int64) {

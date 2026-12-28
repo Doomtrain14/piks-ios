@@ -109,6 +109,11 @@ public enum PhotosSourceTab: String, Equatable, Hashable, Sendable {
     case onDevice
 }
 
+public enum SmartAlbumKind: String, Equatable, Hashable, Sendable {
+    case recentlyUploaded
+    case favorites
+}
+
 public struct InitialSetupConfig: Sendable {
     public let encryptByDefault: Bool
     public let autoBackupEnabled: Bool
@@ -633,8 +638,13 @@ public final class PiksViewModel {
     public var passwordPromptError: String? = nil
     public var passwordPromptSubmitting = false
 
-    // Upload Queue, On Device browser & Backup
+    // Upload Queue, Smart Albums, On Device folder albums & Backup
     public var photosTab: PhotosSourceTab = .piksCloud
+    public var activeSmartAlbum: SmartAlbumKind? = nil
+    public var recentlyUploadedCover: MediaItem? = nil
+    public var recentlyUploadedCount: Int = 0
+    public var favoritesCover: MediaItem? = nil
+    public var favoritesCount: Int = 0
     public var uploadQueue: [UploadTaskEntity] = []
     public var pendingUploadCount: Int = 0
     public var backedUpCount: Int = 0
@@ -1621,13 +1631,17 @@ public final class PiksViewModel {
         if sectionChanged {
             selectedIds = []
             deletingIds = []
-            if target != .albums { selectedAlbumId = nil }
+            if target != .albums {
+                selectedAlbumId = nil
+                activeSmartAlbum = nil
+                selectedOnDeviceFolder = nil
+            }
             if target == .photos || target == .favorites || target == .trash || target == .albums {
                 mediaLoadGeneration += 1
                 items = []
                 nextCursor = nil
                 totalCount = 0
-                loadingMedia = (target != .albums || selectedAlbumId != nil)
+                loadingMedia = (target != .albums || selectedAlbumId != nil || activeSmartAlbum != nil)
             }
         }
         section = target
@@ -1637,7 +1651,10 @@ public final class PiksViewModel {
         case .albums:
             Task {
                 await loadAlbums()
-                if selectedAlbumId != nil { await loadMedia(reset: true) }
+                await loadDeviceFolders()
+                if selectedAlbumId != nil || activeSmartAlbum != nil {
+                    await loadMedia(reset: true)
+                }
             }
         case .places:
             Task { await loadPlaces() }
@@ -1654,6 +1671,8 @@ public final class PiksViewModel {
         updateNavTransition(fromSection: section, toSection: .albums, fromAlbumId: selectedAlbumId, toAlbumId: album.id)
         mediaLoadGeneration += 1
         selectedAlbumId = album.id
+        activeSmartAlbum = nil
+        selectedOnDeviceFolder = nil
         section = .albums
         selectedIds = []
         deletingIds = []
@@ -1671,10 +1690,27 @@ public final class PiksViewModel {
         }
     }
 
+    public func openSmartAlbum(_ kind: SmartAlbumKind) {
+        mediaLoadGeneration += 1
+        selectedAlbumId = nil
+        selectedOnDeviceFolder = nil
+        activeSmartAlbum = kind
+        section = .albums
+        selectedIds = []
+        deletingIds = []
+        items = []
+        nextCursor = nil
+        totalCount = 0
+        loadingMedia = true
+        Task { await loadMedia(reset: true) }
+    }
+
     public func closeAlbumDetail() {
         updateNavTransition(fromSection: section, toSection: section, fromAlbumId: selectedAlbumId, toAlbumId: nil)
         mediaLoadGeneration += 1
         selectedAlbumId = nil
+        activeSmartAlbum = nil
+        selectedOnDeviceFolder = nil
         selectedIds = []
         deletingIds = []
         items = []
@@ -1753,6 +1789,7 @@ public final class PiksViewModel {
         let gen = mediaLoadGeneration
         let targetSection = section
         let targetAlbumId = selectedAlbumId
+        let targetSmartAlbum = activeSmartAlbum
 
         loadingMedia = true
         defer {
@@ -1764,6 +1801,8 @@ public final class PiksViewModel {
 
         do {
             let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let isFavQuery = targetSection == .favorites || (targetSection == .albums && targetSmartAlbum == .favorites)
+            let isRecentQuery = targetSection == .albums && targetSmartAlbum == .recentlyUploaded
             // When searching with an unlocked vault, avoid sending `q` only if server drops encrypted items;
             // send server query as normal (Piks server returns matching unencrypted + encrypted candidates)
             let resp = try await container.api.listMedia(
@@ -1771,12 +1810,13 @@ public final class PiksViewModel {
                 limit: 120,
                 type: typeFilter == "all" ? nil : typeFilter,
                 encrypted: encFilter == "all" ? nil : encFilter,
-                favorite: targetSection == .favorites,
+                favorite: isFavQuery,
                 trash: targetSection == .trash,
-                albumId: targetSection == .albums ? targetAlbumId : nil,
+                albumId: (targetSection == .albums && targetSmartAlbum == nil) ? targetAlbumId : nil,
                 query: trimmedQuery.isEmpty ? nil : trimmedQuery,
                 from: DateRangeFilterFormatter.isoStartOfDay(dateFrom),
-                to: DateRangeFilterFormatter.isoEndOfDay(dateTo)
+                to: DateRangeFilterFormatter.isoEndOfDay(dateTo),
+                sort: isRecentQuery ? "uploaded" : nil
             )
             // Drop stale responses if user navigated to another album or tab while in flight
             guard mediaLoadGeneration == gen else { return }
@@ -2384,6 +2424,14 @@ public final class PiksViewModel {
             albums = resp.albums
             sharedAlbums = resp.sharedAlbums
             settings.saveCachedAlbumChoices(resp.albums)
+            if let recent = try? await container.api.listMedia(limit: 1, sort: "uploaded") {
+                recentlyUploadedCover = recent.items.first ?? recentlyUploadedCover
+                recentlyUploadedCount = recent.totalCount
+            }
+            if let favs = try? await container.api.listMedia(limit: 1, favorite: true) {
+                favoritesCover = favs.items.first
+                favoritesCount = favs.totalCount
+            }
             if vault.isUnlocked() {
                 let allAlbums = resp.albums + resp.sharedAlbums
                 let withAsk = allAlbums.filter {

@@ -380,7 +380,8 @@ public final class PiksApiClient: @unchecked Sendable {
         albumId: String? = nil,
         query: String? = nil,
         from: String? = nil,
-        to: String? = nil
+        to: String? = nil,
+        sort: String? = nil
     ) async throws -> MediaListResponse {
         var items: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
         if let v = cursor, !v.isEmpty { items.append(URLQueryItem(name: "cursor", value: v)) }
@@ -392,6 +393,7 @@ public final class PiksApiClient: @unchecked Sendable {
         if let v = query, !v.isEmpty { items.append(URLQueryItem(name: "q", value: v)) }
         if let v = from, !v.isEmpty { items.append(URLQueryItem(name: "from", value: v)) }
         if let v = to, !v.isEmpty { items.append(URLQueryItem(name: "to", value: v)) }
+        if let v = sort, !v.isEmpty { items.append(URLQueryItem(name: "sort", value: v)) }
         return try await requestJSON(method: "GET", path: "/api/media", queryItems: items)
     }
 

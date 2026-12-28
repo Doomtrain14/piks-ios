@@ -191,7 +191,6 @@ public struct GalleryScreen: View {
     }
 
     public var body: some View {
-        let showSourceTabs = vm.section == .photos && vm.selectedAlbumId == nil
         let (dayGroups, flatIds) = timelineCache.resolve(for: visibleItems)
         let layoutConfig = GalleryGridLayoutConfig(
             columns: effectiveColumnCount,
@@ -199,26 +198,15 @@ public struct GalleryScreen: View {
             aspectRatio: (vm.settings.gridAspect == .portrait) ? 0.75 : 1.0
         )
 
-        VStack(spacing: 0) {
-            if showSourceTabs {
-                PiksSegmentedBar(
-                    options: [(.piksCloud, "Piks Cloud"), (.onDevice, "On Device")],
-                    selected: vm.photosTab
-                ) { tab in
-                    PiksHaptics.tick()
-                    vm.selectPhotosTab(tab)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-            }
-
-            if showSourceTabs && vm.photosTab == .onDevice {
-                OnDeviceGalleryView(vm: vm)
-            } else {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .trailing) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
+                        // Smart Album Header (Recently Uploaded / Favorites opened from Albums tab)
+                        if vm.selectedAlbum == nil, let smart = vm.activeSmartAlbum {
+                            smartAlbumHeader(smart)
+                        }
+
                         // Album Detail Header (when viewing inside an album)
                         if let album = vm.selectedAlbum {
                             albumDetailHeader(album)
@@ -419,7 +407,39 @@ public struct GalleryScreen: View {
         .onDisappear {
             scrubberModel.cancelTimers()
         }
+    }
+
+    private func smartAlbumHeader(_ kind: SmartAlbumKind) -> some View {
+        let title = kind == .recentlyUploaded ? "Recently Uploaded" : "Favorites"
+        return HStack(spacing: 10) {
+            Button {
+                PiksHaptics.tap()
+                vm.closeAlbumDetail()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.piks(.headline, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                    .font(.piks(.title3, weight: .bold))
+                    .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                Text("\(vm.totalCount) \(vm.totalCount == 1 ? "item" : "items")")
+                    .font(.piks(.caption, weight: .medium))
+                    .foregroundStyle(c.muted)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(c.surface)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(c.border).frame(height: 1)
         }
     }
 
@@ -437,7 +457,7 @@ public struct GalleryScreen: View {
                 .frame(height: 1)
 
             Text("\(count) \(count == 1 ? "item" : "items")")
-                .font(.piks(11, weight: .medium))
+                .font(.piks(11.5, weight: .medium))
                 .foregroundStyle(c.subtle)
                 .monospacedDigit()
                 .fixedSize()
@@ -459,7 +479,7 @@ public struct GalleryScreen: View {
                 vm.toggleSelectDay(itemIds: groupIds)
             } label: {
                 Image(systemName: allSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.piks(18, weight: .semibold))
                     .foregroundStyle(allSelected ? c.accent : c.subtle)
             }
             .buttonStyle(.plain)
@@ -469,7 +489,7 @@ public struct GalleryScreen: View {
                 .foregroundStyle(c.ink)
 
             Text("\(group.items.count)")
-                .font(.piks(11, weight: .semibold))
+                .font(.piks(11.5, weight: .semibold))
                 .foregroundStyle(c.muted)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
@@ -549,7 +569,7 @@ public struct GalleryScreen: View {
                                                 let cloudIcon = isSynced ? "checkmark.icloud" : (isPending ? "icloud.and.arrow.up" : "exclamationmark.icloud")
                                                 let cloudTint: Color = isSynced ? .white.opacity(0.85) : (isPending ? c.accent : c.warning)
                                                 Image(systemName: cloudIcon)
-                                                    .font(.system(size: ultraCompact ? 9.5 : 11, weight: .semibold))
+                                                    .font(.piks(ultraCompact ? 9.5 : 11, weight: .semibold))
                                                     .foregroundStyle(cloudTint)
                                                     .frame(width: ultraCompact ? 15 : 18, height: ultraCompact ? 15 : 18)
                                                     .background(.black.opacity(0.28))
@@ -567,7 +587,7 @@ public struct GalleryScreen: View {
                                     Spacer(minLength: 0)
                                     if showHeart {
                                         Image(systemName: "heart.fill")
-                                            .font(.system(size: ultraCompact ? 12 : 15))
+                                            .font(.piks(ultraCompact ? 12 : 15))
                                             .foregroundStyle(Color(hex: 0xFF4D6D))
                                             .shadow(color: .black.opacity(0.35), radius: 2)
                                             .padding(ultraCompact ? 3 : 5)
@@ -603,9 +623,9 @@ public struct GalleryScreen: View {
                                         if showDurationText {
                                             HStack(spacing: compactDuration ? 1.5 : 2) {
                                                 Image(systemName: "play.fill")
-                                                    .font(.system(size: ultraCompact ? 7 : (compactDuration ? 8 : 9)))
+                                                    .font(.piks(ultraCompact ? 7 : (compactDuration ? 8 : 9)))
                                                 Text(FormatUtils.formatDuration(item.durationSec))
-                                                    .font(.piks(ultraCompact ? 8 : (compactDuration ? 9 : 10.5), weight: .semibold))
+                                                    .font(.piks(ultraCompact ? 10 : (compactDuration ? 10.5 : 11.5), weight: .semibold))
                                                     .lineLimit(1)
                                             }
                                             .foregroundStyle(.white)
@@ -617,7 +637,7 @@ public struct GalleryScreen: View {
                                             .padding(.bottom, ultraCompact ? 3 : (compactDuration ? 4 : 5))
                                         } else {
                                             Image(systemName: "play.fill")
-                                                .font(.system(size: 8.5, weight: .bold))
+                                                .font(.piks(8.5, weight: .bold))
                                                 .foregroundStyle(.white)
                                                 .padding(3)
                                                 .background(.black.opacity(0.6))
@@ -648,7 +668,7 @@ public struct GalleryScreen: View {
                             )
                         if selected {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: checkSize))
+                                .font(.piks(checkSize))
                                 .foregroundStyle(c.accent)
                         }
                     }
@@ -716,7 +736,7 @@ public struct GalleryScreen: View {
                                             .font(.piks(13.5, weight: .bold))
                                             .foregroundStyle(.white)
                                         Text("\(group.year) · \(group.items.count) item\(group.items.count == 1 ? "" : "s")")
-                                            .font(.piks(11, weight: .medium))
+                                            .font(.piks(11.5, weight: .medium))
                                             .foregroundStyle(.white.opacity(0.85))
                                     }
                                     .padding(10)
@@ -783,7 +803,7 @@ public struct GalleryScreen: View {
                     ProgressView(value: Double(job.progressPct), total: 100)
                         .tint(c.danger)
                     if let cur = job.currentItemName, !cur.isEmpty {
-                        Text(cur).font(.piks(11)).foregroundStyle(c.subtle).lineLimit(1)
+                        Text(cur).font(.piks(11.5)).foregroundStyle(c.subtle).lineLimit(1)
                     }
                 }
             }
@@ -912,7 +932,7 @@ public struct GalleryScreen: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.piks(15, weight: .semibold))
                 .foregroundStyle(c.ink)
                 .frame(width: 34, height: 34)
                 .background(c.surfaceSubtle)
@@ -933,7 +953,7 @@ public struct GalleryScreen: View {
             action()
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: systemImage).font(.system(size: 12, weight: .semibold))
+                Image(systemName: systemImage).font(.piks(12, weight: .semibold))
                 Text(title).font(.piks(12.5, weight: .semibold)).lineLimit(1)
             }
             .foregroundStyle(enabled ? (highlighted ? c.accentInk : c.ink) : c.subtle)
@@ -956,7 +976,7 @@ public struct GalleryScreen: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "bubble.left.and.bubble.right.fill")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.piks(12, weight: .semibold))
                 Text(unread > 0 ? "Chat (\(unread))" : "Chat")
                     .font(.piks(12.5, weight: .semibold))
             }
@@ -984,13 +1004,13 @@ public struct GalleryScreen: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "rectangle.stack.fill")
-                                    .font(.system(size: 12))
+                                    .font(.piks(12))
                                     .foregroundStyle(c.accent)
                                 Text(alb.name)
                                     .font(.piks(12.5, weight: .semibold))
                                     .foregroundStyle(c.accentInk)
                                 Text("\(alb.itemCount)")
-                                    .font(.piks(11, weight: .medium))
+                                    .font(.piks(11.5, weight: .medium))
                                     .foregroundStyle(c.accentInk.opacity(0.75))
                             }
                             .padding(.horizontal, 12)
@@ -1027,7 +1047,7 @@ public struct GalleryScreen: View {
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "line.3.horizontal.decrease.circle")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.piks(13, weight: .semibold))
                     Text(vm.activeFilterCount > 0 ? "Filters (\(vm.activeFilterCount))" : "Filter")
                         .font(.piks(12, weight: .semibold))
                 }
@@ -1051,7 +1071,7 @@ public struct GalleryScreen: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: densityIconName)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.piks(12.5, weight: .semibold))
                     Text("\(effectiveColumnCount)")
                         .font(.piks(11.5, weight: .bold))
                 }
@@ -1111,7 +1131,7 @@ public struct GalleryScreen: View {
         HStack(spacing: 5) {
             Text(label).font(.piks(12, weight: .semibold))
             Button(action: onClear) {
-                Image(systemName: "xmark.circle.fill").font(.system(size: 13))
+                Image(systemName: "xmark.circle.fill").font(.piks(13))
             }
             .buttonStyle(.plain)
         }
@@ -1138,7 +1158,7 @@ public struct GalleryScreen: View {
                     vm.clearSelection()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.piks(13, weight: .bold))
                         .foregroundStyle(c.ink)
                         .frame(width: 30, height: 30)
                         .background(c.surfaceSubtle)
@@ -1247,10 +1267,10 @@ public struct GalleryScreen: View {
         } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.piks(16, weight: .semibold))
                     .foregroundStyle(iconTint ?? c.ink)
                 Text(label)
-                    .font(.piks(10.5, weight: .semibold))
+                    .font(.piks(11.5, weight: .semibold))
                     .foregroundStyle(c.ink)
             }
             .frame(maxWidth: .infinity)
@@ -1926,7 +1946,7 @@ private struct SimpleTimelineScrollerView: View {
                         .shadow(color: Color.black.opacity(c.isDark ? 0.42 : 0.16), radius: 6, y: 2)
 
                     Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 10, weight: .bold))
+                        .font(.piks(10, weight: .bold))
                         .foregroundStyle(model.isScrubbing ? .white : c.muted)
                 }
                 .padding(.trailing, 4)

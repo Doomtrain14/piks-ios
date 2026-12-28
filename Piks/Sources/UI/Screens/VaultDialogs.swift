@@ -165,7 +165,7 @@ public struct VaultUnlockSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill")
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.piks(16, weight: .semibold))
                         .foregroundStyle(c.warning)
                     Text("Unlock Encryption Vault")
                         .font(.piks(17, weight: .bold))
@@ -175,7 +175,7 @@ public struct VaultUnlockSheet: View {
                         vm.cancelVaultUnlock()
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 13, weight: .bold))
+                            .font(.piks(13, weight: .bold))
                             .foregroundStyle(c.muted)
                             .frame(width: 28, height: 28)
                             .background(c.surfaceSubtle)

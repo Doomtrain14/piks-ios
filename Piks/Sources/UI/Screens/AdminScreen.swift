@@ -95,7 +95,7 @@ public struct AdminScreen: View {
                         Task { await vm.loadAdminDashboard() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.piks(14, weight: .semibold))
                             .foregroundStyle(c.ink)
                             .frame(width: 34, height: 34)
                             .background(c.surfaceSubtle)
@@ -160,7 +160,7 @@ public struct AdminScreen: View {
         PiksCard {
             Text(title).font(.piks(12, weight: .semibold)).foregroundStyle(c.muted)
             Text(value).font(.piks(22, weight: .bold)).foregroundStyle(tint)
-            Text(sub).font(.piks(11)).foregroundStyle(c.subtle).lineLimit(1)
+            Text(sub).font(.piks(11.5)).foregroundStyle(c.subtle).lineLimit(1)
         }
     }
 
@@ -231,7 +231,7 @@ public struct AdminScreen: View {
                         legendDot(color: ADMIN_VIDEO_COLOR, label: "Videos")
                         Spacer()
                         Text("Tap a bar for details")
-                            .font(.piks(11))
+                            .font(.piks(11.5))
                             .foregroundStyle(c.subtle)
                     }
                 }
@@ -289,15 +289,15 @@ public struct AdminScreen: View {
 
                 HStack {
                     if let first = sliced.first {
-                        Text(formatShortDate(first.date)).font(.piks(10.5)).foregroundStyle(c.subtle)
+                        Text(formatShortDate(first.date)).font(.piks(11.5)).foregroundStyle(c.subtle)
                     }
                     Spacer()
                     if sliced.count >= 3 {
-                        Text(formatShortDate(sliced[sliced.count / 2].date)).font(.piks(10.5)).foregroundStyle(c.subtle)
+                        Text(formatShortDate(sliced[sliced.count / 2].date)).font(.piks(11.5)).foregroundStyle(c.subtle)
                     }
                     Spacer()
                     if let last = sliced.last {
-                        Text(formatShortDate(last.date)).font(.piks(10.5)).foregroundStyle(c.subtle)
+                        Text(formatShortDate(last.date)).font(.piks(11.5)).foregroundStyle(c.subtle)
                     }
                 }
             }
@@ -353,7 +353,7 @@ public struct AdminScreen: View {
                     .foregroundStyle(c.ink)
                 Spacer()
                 Text("Tap to manage")
-                    .font(.piks(11))
+                    .font(.piks(11.5))
                     .foregroundStyle(c.subtle)
             }
 
@@ -403,9 +403,9 @@ public struct AdminScreen: View {
                 if let st = vm.adminStorage {
                     HStack(spacing: 4) {
                         Image(systemName: st.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .font(.system(size: 12))
+                            .font(.piks(12))
                         Text(st.ok ? "Connected" : "Error")
-                            .font(.piks(11, weight: .bold))
+                            .font(.piks(11.5, weight: .bold))
                     }
                     .foregroundStyle(st.ok ? c.success : c.danger)
                     .padding(.horizontal, 8)
@@ -477,7 +477,7 @@ public struct AdminScreen: View {
 
     private func miniRuntimeBox(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.piks(10.5)).foregroundStyle(c.subtle)
+            Text(title).font(.piks(11.5)).foregroundStyle(c.subtle)
             Text(value).font(.piks(12.5, weight: .semibold)).foregroundStyle(c.ink).lineLimit(1)
         }
         .padding(9)
@@ -609,7 +609,7 @@ public struct AdminScreen: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "slider.horizontal.3").font(.system(size: 13))
+                        Image(systemName: "slider.horizontal.3").font(.piks(13))
                         Text(userSort.rawValue).font(.piks(12, weight: .semibold)).lineLimit(1)
                     }
                     .foregroundStyle(c.ink)
@@ -659,17 +659,17 @@ public struct AdminScreen: View {
                                 HStack(spacing: 6) {
                                     Text(u.displayName).font(.piks(13.5, weight: .semibold)).foregroundStyle(c.ink).lineLimit(1)
                                     if u.role == "admin" {
-                                        Text("ADMIN").font(.piks(9.5, weight: .bold)).foregroundStyle(c.accent)
+                                        Text("ADMIN").font(.piks(11.5, weight: .bold)).foregroundStyle(c.accent)
                                             .padding(.horizontal, 6).padding(.vertical, 2)
                                             .background(c.accentSoft).clipShape(Capsule())
                                     }
                                     if u.hasVault {
                                         Image(systemName: "shield.fill")
-                                            .font(.system(size: 10))
+                                            .font(.piks(10))
                                             .foregroundStyle(c.success)
                                     }
                                     if u.isDisabled {
-                                        Text("DISABLED").font(.piks(9.5, weight: .bold)).foregroundStyle(c.danger)
+                                        Text("DISABLED").font(.piks(11.5, weight: .bold)).foregroundStyle(c.danger)
                                             .padding(.horizontal, 6).padding(.vertical, 2)
                                             .background(c.dangerSoft).clipShape(Capsule())
                                     }
@@ -679,7 +679,7 @@ public struct AdminScreen: View {
                                     .foregroundStyle(c.muted)
                                     .lineLimit(1)
                                 Text("Last active: \(formatRelativeActive(u.lastActiveAt))\(u.activeSessionCount > 0 ? " · \(u.activeSessionCount) active" : "")")
-                                    .font(.piks(10.5))
+                                    .font(.piks(11.5))
                                     .foregroundStyle(c.subtle)
                                     .lineLimit(1)
                             }

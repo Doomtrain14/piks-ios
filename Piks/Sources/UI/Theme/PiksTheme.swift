@@ -166,9 +166,54 @@ public extension Color {
 }
 
 public extension Font {
-    static func piks(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
-        // Outfit variable font registered in Info.plist; gracefully uses weight
-        Font.custom("Outfit", size: size).weight(weight)
+    /// Maps a base point size to its Apple HIG TextStyle so Outfit scales along the right
+    /// Dynamic Type curve (headlines don't blow up like body text; captions stay crisp & readable).
+    static func piksTextStyle(for size: CGFloat) -> Font.TextStyle {
+        switch size {
+        case 30...: return .largeTitle
+        case 24..<30: return .title
+        case 20..<24: return .title2
+        case 17..<20: return .title3
+        case 15.5..<17: return .headline
+        case 14.5..<15.5: return .body
+        case 13.5..<14.5: return .subheadline
+        case 12.5..<13.5: return .footnote
+        case 11.5..<12.5: return .caption
+        default: return .caption2
+        }
+    }
+
+    static func piks(
+        _ size: CGFloat,
+        weight: Font.Weight = .regular,
+        relativeTo style: Font.TextStyle? = nil
+    ) -> Font {
+        Font.custom("Outfit", size: size, relativeTo: style ?? piksTextStyle(for: size)).weight(weight)
+    }
+
+    /// Semantic Outfit text styles preserving Piks' clean visual proportions while scaling natively with Dynamic Type.
+    static func piks(_ style: Font.TextStyle, weight: Font.Weight = .regular) -> Font {
+        let baseSize: CGFloat
+        switch style {
+        case .largeTitle: baseSize = 32
+        case .title: baseSize = 26
+        case .title2: baseSize = 22
+        case .title3: baseSize = 18
+        case .headline: baseSize = 16
+        case .callout: baseSize = 15.5
+        case .body: baseSize = 15
+        case .subheadline: baseSize = 14
+        case .footnote: baseSize = 13
+        case .caption: baseSize = 12
+        case .caption2: baseSize = 11.5
+        @unknown default: baseSize = 15
+        }
+        return Font.custom("Outfit", size: baseSize, relativeTo: style).weight(weight)
+    }
+
+    /// Dynamic-Type-scaling monospaced font for recovery keys, diagnostics, and technical labels.
+    static func piksMono(_ style: Font.TextStyle = .caption, weight: Font.Weight = .regular) -> Font {
+        Font.system(style, design: .monospaced, weight: weight)
     }
 }
 

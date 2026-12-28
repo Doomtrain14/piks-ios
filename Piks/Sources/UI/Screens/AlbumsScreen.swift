@@ -1,9 +1,20 @@
 import SwiftUI
+import Photos
 import PiksCore
 
 public struct AlbumsScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
+
+    @State private var photoAuthStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+
+    private var hasPhotoPermission: Bool {
+        photoAuthStatus == .authorized || photoAuthStatus == .limited
+    }
+
+    private var enabledBucketIds: Set<String> {
+        Set(vm.savedBackupFolders.filter(\.enabled).map(\.bucketId))
+    }
 
     private enum AlbumConfirmAction: Identifiable {
         case delete(AlbumSummary)
@@ -38,7 +49,9 @@ public struct AlbumsScreen: View {
 
     public var body: some View {
         Group {
-            if vm.selectedAlbumId != nil {
+            if let deviceFolder = vm.selectedOnDeviceFolder {
+                OnDeviceFolderDetailView(vm: vm, folder: deviceFolder)
+            } else if vm.selectedAlbumId != nil || vm.activeSmartAlbum != nil {
                 GalleryScreen(vm: vm)
             } else {
                 ScrollView {
@@ -65,7 +78,7 @@ public struct AlbumsScreen: View {
                                     }
                                 } label: {
                                     HStack(spacing: 5) {
-                                        Image(systemName: "arrow.up.arrow.down").font(.system(size: 12))
+                                        Image(systemName: "arrow.up.arrow.down").font(.piks(12))
                                         Text(shortSortLabel(vm.settings.albumSortMode)).font(.piks(12, weight: .semibold))
                                     }
                                     .foregroundStyle(c.ink)
@@ -99,7 +112,7 @@ public struct AlbumsScreen: View {
                                     Task { await vm.syncProfilePreferences() }
                                 } label: {
                                     HStack(spacing: 4) {
-                                        Image(systemName: colIconName).font(.system(size: 12))
+                                        Image(systemName: colIconName).font(.piks(12))
                                         Text("\(currentShown)").font(.piks(12, weight: .semibold))
                                     }
                                     .foregroundStyle(c.ink)
@@ -119,7 +132,7 @@ public struct AlbumsScreen: View {
                                 showCreateAlbum = true
                             } label: {
                                 HStack(spacing: 4) {
-                                    Image(systemName: "plus").font(.system(size: 12, weight: .bold))
+                                    Image(systemName: "plus").font(.piks(12, weight: .bold))
                                     Text("New Album").font(.piks(12.5, weight: .semibold))
                                 }
                                 .foregroundStyle(.white)
@@ -133,53 +146,150 @@ public struct AlbumsScreen: View {
                         }
                         .zIndex(2)
 
-                        if vm.sortedAlbums.isEmpty && vm.sortedSharedAlbums.isEmpty {
-                            VStack(spacing: 12) {
-                                EmptyStateArtwork(kind: .albums)
-                                Text("No albums yet")
-                                    .font(.piks(17, weight: .bold))
-                                    .foregroundStyle(c.ink)
-                                Text("Create albums to organize trips, events, or encrypted collections.")
-                                    .font(.piks(13))
+                        // Smart Cloud Albums: Recently Uploaded & Favorites (exact same 4:3 card style)
+                        LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
+                            smartCloudAlbumCard(
+                                title: "Recently Uploaded",
+                                count: vm.recentlyUploadedCount,
+                                coverItem: vm.recentlyUploadedCover,
+                                icon: "clock",
+                                tint: c.accent
+                            ) {
+                                PiksHaptics.tap()
+                                vm.openSmartAlbum(.recentlyUploaded)
+                            }
+                            smartCloudAlbumCard(
+                                title: "Favorites",
+                                count: vm.favoritesCount,
+                                coverItem: vm.favoritesCover,
+                                icon: "heart.fill",
+                                tint: Color(hex: 0xF43F5E)
+                            ) {
+                                PiksHaptics.tap()
+                                vm.openSmartAlbum(.favorites)
+                            }
+                        }
+
+                        if !vm.sortedAlbums.isEmpty {
+                            Text("Your Albums")
+                                .font(.piks(.headline, weight: .bold))
+                                .foregroundStyle(c.ink)
+                                .padding(.top, 6)
+
+                            LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
+                                ForEach(Array(vm.sortedAlbums.enumerated()), id: \.element.id) { idx, album in
+                                    albumCard(album)
+                                        .piksBubbleReveal(
+                                            itemKey: album.id,
+                                            revealKey: albumsRevealKey,
+                                            staggerIndex: idx < 10 ? idx : 0
+                                        )
+                                }
+                            }
+                        } else if vm.sortedSharedAlbums.isEmpty {
+                            HStack(spacing: 12) {
+                                Image(systemName: "photo.on.rectangle.angled")
+                                    .font(.piks(.title3))
                                     .foregroundStyle(c.muted)
-                                    .multilineTextAlignment(.center)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 64)
-                        } else {
-                            if !vm.sortedAlbums.isEmpty {
-                                LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
-                                    ForEach(Array(vm.sortedAlbums.enumerated()), id: \.element.id) { idx, album in
-                                        albumCard(album)
-                                            .piksBubbleReveal(
-                                                itemKey: album.id,
-                                                revealKey: albumsRevealKey,
-                                                staggerIndex: idx < 10 ? idx : 0
-                                            )
-                                    }
-                                }
-                            }
-
-                            if !vm.sortedSharedAlbums.isEmpty {
-                                HStack(spacing: 8) {
-                                    Image(systemName: "person.2")
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundStyle(c.accent)
-                                    Text("Shared with me (\(vm.sortedSharedAlbums.count))")
-                                        .font(.piks(16, weight: .bold))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("No custom albums yet")
+                                        .font(.piks(.subheadline, weight: .semibold))
                                         .foregroundStyle(c.ink)
+                                    Text("Tap New Album to organize trips, events, or shared collections.")
+                                        .font(.piks(.caption))
+                                        .foregroundStyle(c.muted)
                                 }
-                                .padding(.top, 10)
+                                Spacer()
+                            }
+                            .padding(14)
+                            .background(c.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                        }
 
-                                LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
-                                    ForEach(Array(vm.sortedSharedAlbums.enumerated()), id: \.element.id) { idx, album in
-                                        albumCard(album)
-                                            .piksBubbleReveal(
-                                                itemKey: "shared_\(album.id)",
-                                                revealKey: albumsRevealKey,
-                                                staggerIndex: idx < 8 ? idx : 0
-                                            )
+                        if !vm.sortedSharedAlbums.isEmpty {
+                            HStack(spacing: 8) {
+                                Image(systemName: "person.2")
+                                    .font(.piks(.body, weight: .semibold))
+                                    .foregroundStyle(c.accent)
+                                Text("Shared with me (\(vm.sortedSharedAlbums.count))")
+                                    .font(.piks(.headline, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                            }
+                            .padding(.top, 8)
+
+                            LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
+                                ForEach(Array(vm.sortedSharedAlbums.enumerated()), id: \.element.id) { idx, album in
+                                    albumCard(album)
+                                        .piksBubbleReveal(
+                                            itemKey: "shared_\(album.id)",
+                                            revealKey: albumsRevealKey,
+                                            staggerIndex: idx < 8 ? idx : 0
+                                        )
+                                }
+                            }
+                        }
+
+                        // On Device Folders section (unified 4:3 album cards matching Piks Cloud albums)
+                        HStack(spacing: 8) {
+                            Image(systemName: "iphone")
+                                .font(.piks(.body, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                            Text("On Device Folders")
+                                .font(.piks(.headline, weight: .bold))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            if hasPhotoPermission && !vm.deviceFolders.isEmpty {
+                                Text("\(vm.deviceFolders.count)")
+                                    .font(.piks(.caption, weight: .medium))
+                                    .foregroundStyle(c.subtle)
+                                    .monospacedDigit()
+                            }
+                        }
+                        .padding(.top, 10)
+
+                        if !hasPhotoPermission {
+                            HStack(spacing: 12) {
+                                Image(systemName: "photo.on.rectangle")
+                                    .font(.piks(.title3))
+                                    .foregroundStyle(c.accent)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Allow photo access")
+                                        .font(.piks(.subheadline, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Text("Browse local folders & sync them to Piks.")
+                                        .font(.piks(.caption))
+                                        .foregroundStyle(c.muted)
+                                }
+                                Spacer()
+                                Button {
+                                    Task {
+                                        vm.container.appLockManager.suppressNextLockOnce()
+                                        let next = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                                        photoAuthStatus = next
+                                        if next == .authorized || next == .limited {
+                                            await vm.loadDeviceFolders()
+                                        }
                                     }
+                                } label: {
+                                    Text("Allow")
+                                        .font(.piks(.footnote, weight: .semibold))
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 8)
+                                        .background(c.accent)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(14)
+                            .background(c.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                        } else {
+                            LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
+                                ForEach(vm.deviceFolders) { folder in
+                                    deviceFolderCard(folder)
                                 }
                             }
                         }
@@ -188,6 +298,13 @@ public struct AlbumsScreen: View {
                 }
                 .refreshable {
                     await vm.loadAlbums()
+                    await vm.loadDeviceFolders()
+                }
+                .onAppear {
+                    photoAuthStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                    if hasPhotoPermission && vm.deviceFolders.isEmpty && !vm.loadingFolders {
+                        Task { await vm.loadDeviceFolders() }
+                    }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.width
@@ -271,6 +388,172 @@ public struct AlbumsScreen: View {
         }
     }
 
+    private func smartCloudAlbumCard(
+        title: String,
+        count: Int,
+        coverItem: MediaItem?,
+        icon: String,
+        tint: Color,
+        onTap: @escaping () -> Void
+    ) -> some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                        .overlay {
+                            if let cover = coverItem {
+                                PiksAlbumCoverView(
+                                    coverMediaId: cover.id,
+                                    isEncrypted: cover.isEncrypted,
+                                    prefetcher: vm.container.prefetcher,
+                                    vaultUnlocked: vm.vault.isUnlocked(),
+                                    shareKeyVersion: vm.vault.shareKeyVersion,
+                                    maxPixelSize: 420
+                                )
+                            } else {
+                                ZStack {
+                                    c.surfaceSubtle
+                                    Image(systemName: icon)
+                                        .font(.piks(.title2))
+                                        .foregroundStyle(tint.opacity(0.75))
+                                }
+                            }
+                        }
+                        .clipped()
+
+                    Image(systemName: icon)
+                        .font(.piks(.caption, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .frame(width: 22, height: 22)
+                        .background(.black.opacity(0.55))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .padding(6)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.piks(.footnote, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                    Text("\(count) \(count == 1 ? "item" : "items")")
+                        .font(.piks(.caption))
+                        .foregroundStyle(c.subtle)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+            }
+            .background(c.surface)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func deviceFolderCard(_ folder: DeviceMediaFolder) -> some View {
+        let isAutoSynced = enabledBucketIds.contains(folder.bucketId)
+        let folderIds = vm.onDeviceFolderAssetIds[folder.bucketId] ?? []
+        let syncedCount = folderIds.intersection(vm.backedUpLocalIds).count
+        let allSynced = folder.itemCount > 0 && syncedCount >= folder.itemCount
+        let isFavorites = folder.displayName.caseInsensitiveCompare("Favorites") == .orderedSame
+
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                PiksHaptics.tap()
+                Task { await vm.openOnDeviceFolder(folder) }
+            } label: {
+                ZStack(alignment: .topLeading) {
+                    Color.clear
+                        .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                        .overlay {
+                            LocalPhotoAssetThumb(localIdentifier: folder.coverAssetLocalId, size: CGSize(width: 320, height: 240))
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .clipped()
+
+                    Image(systemName: allSynced ? "checkmark.icloud.fill" : ((isAutoSynced || syncedCount > 0) ? "icloud.and.arrow.up" : "icloud.slash"))
+                        .font(.piks(.caption, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 22, height: 22)
+                        .background(
+                            allSynced
+                                ? Color(hex: 0x0D9488).opacity(0.85)
+                                : ((isAutoSynced || syncedCount > 0) ? c.accent.opacity(0.85) : Color.black.opacity(0.48))
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .padding(6)
+
+                    if isFavorites {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                Image(systemName: "heart.fill")
+                                    .font(.piks(.caption2))
+                                    .foregroundStyle(Color(hex: 0xFF4D6D))
+                                    .frame(width: 22, height: 22)
+                                    .background(.black.opacity(0.55))
+                                    .clipShape(Circle())
+                                    .padding(6)
+                            }
+                            Spacer()
+                        }
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(folder.displayName)
+                        .font(.piks(.footnote, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                    Text(
+                        folder.itemCount == 0
+                            ? "0 items"
+                            : allSynced
+                                ? "\(folder.itemCount) · Synced"
+                                : syncedCount > 0
+                                    ? "\(syncedCount)/\(folder.itemCount) synced"
+                                    : "\(folder.itemCount) \(folder.itemCount == 1 ? "item" : "items")"
+                    )
+                    .font(.piks(.caption))
+                    .foregroundStyle(allSynced ? c.success : c.subtle)
+                    .lineLimit(1)
+                }
+                Spacer(minLength: 2)
+                Menu {
+                    Button {
+                        vm.syncOnDeviceFolderToPiks(folder)
+                    } label: {
+                        Label("Sync to Piks now", systemImage: "icloud.and.arrow.up")
+                    }
+                    Button {
+                        vm.setOnDeviceFolderAutoSync(folder, enabled: !isAutoSynced)
+                    } label: {
+                        Label(
+                            isAutoSynced ? "Turn off Auto-sync" : "Turn on Auto-sync",
+                            systemImage: isAutoSynced ? "icloud.slash" : "checkmark.icloud"
+                        )
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.piks(.footnote, weight: .semibold))
+                        .foregroundStyle(c.muted)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, 4)
+            .padding(.vertical, 8)
+        }
+        .background(c.surface)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+    }
+
     private func albumCard(_ album: AlbumSummary) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             // 4:3 Cover with Android-matching text pills ("Shared" / "Can upload" / "View only")
@@ -295,7 +578,7 @@ public struct AlbumsScreen: View {
                                 ZStack {
                                     c.surfaceSubtle
                                     Image(systemName: "photo.on.rectangle.angled")
-                                        .font(.system(size: 28))
+                                        .font(.piks(28))
                                         .foregroundStyle(c.subtle)
                                 }
                             }
@@ -305,7 +588,7 @@ public struct AlbumsScreen: View {
 
                     if album.isSharedWithMe {
                         Text(album.canUpload ? "Can upload" : "View only")
-                            .font(.piks(10.5, weight: .semibold))
+                            .font(.piks(11.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
@@ -315,9 +598,9 @@ public struct AlbumsScreen: View {
                     } else if album.isShared || album.hasPublicLink {
                         HStack(spacing: 3) {
                             Image(systemName: album.hasPublicLink ? "globe" : "person.2")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.piks(10, weight: .semibold))
                             Text("Shared")
-                                .font(.piks(10.5, weight: .semibold))
+                                .font(.piks(11.5, weight: .semibold))
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 7)
@@ -391,7 +674,7 @@ public struct AlbumsScreen: View {
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.piks(15, weight: .semibold))
                         .foregroundStyle(c.muted)
                         .rotationEffect(.degrees(90))
                         .frame(width: 30, height: 32)
@@ -531,7 +814,7 @@ private struct CreateAlbumSheet: View {
                                                                 HStack {
                                                                     Spacer()
                                                                     Text(FormatUtils.formatDuration(item.durationSec))
-                                                                        .font(.piks(9.5, weight: .semibold))
+                                                                        .font(.piks(11.5, weight: .semibold))
                                                                         .foregroundStyle(.white)
                                                                         .padding(.horizontal, 5)
                                                                         .padding(.vertical, 2)
@@ -552,7 +835,7 @@ private struct CreateAlbumSheet: View {
                                                                         )
                                                                     if isSelected {
                                                                         Image(systemName: "checkmark.circle.fill")
-                                                                            .font(.system(size: 20))
+                                                                            .font(.piks(20))
                                                                             .foregroundStyle(c.accent)
                                                                     }
                                                                 }
@@ -774,7 +1057,7 @@ public struct AlbumPickerSheet: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(album.name).font(.piks(14, weight: .semibold)).foregroundStyle(c.ink)
                     if album.isSharedWithMe, let owner = album.ownerDisplayName ?? album.ownerUsername {
-                        Text("Shared by \(owner)").font(.piks(11)).foregroundStyle(c.muted)
+                        Text("Shared by \(owner)").font(.piks(11.5)).foregroundStyle(c.muted)
                     }
                 }
                 Spacer()

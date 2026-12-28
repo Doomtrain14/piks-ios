@@ -177,7 +177,7 @@ public struct UploadQueueSheet: View {
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: vm.vault.status == .notSetup ? "key.fill" : "lock.open.fill")
-                                .font(.system(size: 14, weight: .semibold))
+                                .font(.piks(14, weight: .semibold))
                             Text(vm.vault.status == .notSetup ? "Set Up Vault to Upload Encrypted" : "Unlock Vault to Upload Encrypted")
                                 .font(.piks(14, weight: .semibold))
                         }
@@ -199,7 +199,7 @@ public struct UploadQueueSheet: View {
                             if importingPicker {
                                 ProgressView().tint(.white).scaleEffect(0.8)
                             } else {
-                                Image(systemName: "photo.badge.plus").font(.system(size: 14, weight: .semibold))
+                                Image(systemName: "photo.badge.plus").font(.piks(14, weight: .semibold))
                             }
                             Text(importingPicker ? "Preparing selected media..." : "Choose from Photo Library")
                                 .font(.piks(14, weight: .semibold))
@@ -297,7 +297,7 @@ public struct UploadQueueSheet: View {
         if vm.downloadQueue.isEmpty {
             VStack(spacing: 8) {
                 Image(systemName: "arrow.down.circle")
-                    .font(.system(size: 32))
+                    .font(.piks(32))
                     .foregroundStyle(c.subtle)
                 Text("No active or recent downloads.")
                     .font(.piks(13.5, weight: .semibold))
@@ -384,7 +384,7 @@ public struct UploadQueueSheet: View {
             }
             if let err = task.errorMessage, !err.isEmpty, task.status == .failed {
                 Text(err)
-                    .font(.piks(11))
+                    .font(.piks(11.5))
                     .foregroundStyle(c.danger)
             }
         }
@@ -467,7 +467,7 @@ public struct UploadQueueSheet: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: encryptUploads ? "lock.shield.fill" : "lock.shield")
-                            .font(.system(size: 12.5, weight: .semibold))
+                            .font(.piks(12.5, weight: .semibold))
                         Text(encryptUploads ? (vm.vault.isUnlocked() ? "Encrypted" : "Encrypt (Locked)") : "Standard")
                             .font(.piks(12, weight: .semibold))
                             .lineLimit(1)
@@ -506,9 +506,9 @@ public struct UploadQueueSheet: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "slider.horizontal.3").font(.system(size: 12))
+                        Image(systemName: "slider.horizontal.3").font(.piks(12))
                         Text(qualityChipLabel).font(.piks(12, weight: .semibold)).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
+                        Image(systemName: "chevron.down").font(.piks(9.5, weight: .bold))
                     }
                     .foregroundStyle(c.ink)
                     .padding(.horizontal, 10)
@@ -529,9 +529,9 @@ public struct UploadQueueSheet: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "rectangle.stack").font(.system(size: 12))
+                            Image(systemName: "rectangle.stack").font(.piks(12))
                             Text(selectedAlbumChipLabel).font(.piks(12, weight: .semibold)).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.system(size: 9.5, weight: .bold))
+                            Image(systemName: "chevron.down").font(.piks(9.5, weight: .bold))
                         }
                         .foregroundStyle(selectedAlbumId.isEmpty ? c.muted : c.accentInk)
                         .padding(.horizontal, 10)
@@ -634,7 +634,7 @@ public struct UploadQueueSheet: View {
                     .tint(c.accent)
             }
             if let err = task.errorMessage, !err.isEmpty, task.status == UploadTaskStatus.failed {
-                Text(err).font(.piks(11)).foregroundStyle(c.danger)
+                Text(err).font(.piks(11.5)).foregroundStyle(c.danger)
             }
         }
         .padding(12)
@@ -787,7 +787,7 @@ private struct UploadTaskThumbnailView: View {
                             .scaledToFill()
                     } else {
                         Image(systemName: task.mediaType == "video" ? "video.fill" : "photo.fill")
-                            .font(.system(size: 16))
+                            .font(.piks(16))
                             .foregroundStyle(c.accent)
                     }
                 }
@@ -795,7 +795,7 @@ private struct UploadTaskThumbnailView: View {
 
             if task.mediaType == "video" && image != nil {
                 Image(systemName: "play.fill")
-                    .font(.system(size: 8, weight: .bold))
+                    .font(.piks(8, weight: .bold))
                     .foregroundStyle(.white)
                     .padding(3)
                     .background(.black.opacity(0.65))

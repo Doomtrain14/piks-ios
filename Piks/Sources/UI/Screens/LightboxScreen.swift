@@ -219,7 +219,7 @@ public struct LightboxScreen: View {
                 HStack(spacing: 5) {
                     if item.isEncrypted {
                         Image(systemName: "lock.shield.fill")
-                            .font(.system(size: 12))
+                            .font(.piks(12))
                             .foregroundStyle(c.accent)
                     }
                     Text(FormatUtils.formatDateTime(item.takenAt))
@@ -229,7 +229,7 @@ public struct LightboxScreen: View {
                 }
                 if !subMeta.isEmpty {
                     Text(subMeta)
-                        .font(.piks(11))
+                        .font(.piks(11.5))
                         .foregroundStyle(.white.opacity(0.72))
                         .lineLimit(1)
                 }
@@ -271,7 +271,7 @@ public struct LightboxScreen: View {
     private func lightboxTopCircleButton(icon: String, label: String, tint: Color = .white, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.piks(16, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 38, height: 38)
                 .background(Circle().fill(Color.black.opacity(0.45)))
@@ -303,7 +303,7 @@ public struct LightboxScreen: View {
                     .font(.piks(12.5, weight: .semibold))
                     .foregroundStyle(.white)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.piks(11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.75))
             }
             .padding(.horizontal, 14)
@@ -339,7 +339,7 @@ public struct LightboxScreen: View {
                                         )
                                         if m.isVideo {
                                             Image(systemName: "play.fill")
-                                                .font(.system(size: 8, weight: .bold))
+                                                .font(.piks(8, weight: .bold))
                                                 .foregroundStyle(.white)
                                                 .padding(2.5)
                                                 .background(Color.black.opacity(0.65))
@@ -457,8 +457,8 @@ public struct LightboxScreen: View {
             action()
         } label: {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 18, weight: .semibold))
-                Text(label).font(.piks(10.5, weight: .medium))
+                Image(systemName: icon).font(.piks(18, weight: .semibold))
+                Text(label).font(.piks(11.5, weight: .medium))
             }
             .foregroundStyle(tint)
             .frame(maxWidth: .infinity)
@@ -522,7 +522,7 @@ private struct LightboxPageContent: View {
             if item.isEncrypted && !vm.vault.isUnlocked() && vm.vault.unwrapItemFileKey(item) == nil {
                 VStack(spacing: 14) {
                     Image(systemName: "lock.shield.fill")
-                        .font(.system(size: 44))
+                        .font(.piks(44))
                         .foregroundStyle(.white.opacity(0.75))
                     Text("Encrypted Vault Item")
                         .font(.piks(17, weight: .bold))
@@ -666,7 +666,7 @@ private struct LightboxPageContent: View {
                         } else if fullLoadFailed {
                             VStack(spacing: 12) {
                                 Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 32))
+                                    .font(.piks(32))
                                     .foregroundStyle(Color(hex: 0xFB7185))
                                 Text("Failed to load full-resolution photo")
                                     .font(.piks(14, weight: .semibold))
@@ -914,14 +914,14 @@ private struct PiksVideoPlaybackSurface: View {
                         HStack(spacing: 6) {
                             Button { togglePlayPause() } label: {
                                 Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 16, weight: .semibold))
+                                    .font(.piks(16, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 34, height: 34)
                             }
                             .buttonStyle(.plain)
 
                             Text(LightboxScreen.formatDuration(shownTime))
-                                .font(.piks(11, weight: .medium))
+                                .font(.piks(11.5, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.9))
                                 .monospacedDigit()
 
@@ -944,13 +944,13 @@ private struct PiksVideoPlaybackSurface: View {
                             .tint(c.accent)
 
                             Text(LightboxScreen.formatDuration(safeDuration))
-                                .font(.piks(11, weight: .medium))
+                                .font(.piks(11.5, weight: .medium))
                                 .foregroundStyle(.white.opacity(0.7))
                                 .monospacedDigit()
 
                             Button { toggleMute() } label: {
                                 Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.piks(14, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 30, height: 30)
                             }
@@ -961,7 +961,7 @@ private struct PiksVideoPlaybackSurface: View {
                                 isFullscreen = true
                             } label: {
                                 Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.piks(14, weight: .semibold))
                                     .foregroundStyle(.white)
                                     .frame(width: 32, height: 32)
                             }
@@ -987,7 +987,7 @@ private struct PiksVideoPlaybackSurface: View {
                             HStack(spacing: 30) {
                                 Button { seek(by: -10) } label: {
                                     Image(systemName: "gobackward.10")
-                                        .font(.system(size: 22, weight: .semibold))
+                                        .font(.piks(22, weight: .semibold))
                                         .foregroundStyle(.white)
                                         .frame(width: 48, height: 48)
                                         .background(Circle().fill(Color.black.opacity(0.52)))
@@ -997,7 +997,7 @@ private struct PiksVideoPlaybackSurface: View {
 
                                 Button { togglePlayPause() } label: {
                                     Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.system(size: 28, weight: .bold))
+                                        .font(.piks(28, weight: .bold))
                                         .foregroundStyle(.white)
                                         .frame(width: 64, height: 64)
                                         .background(Circle().fill(Color.black.opacity(0.62)))
@@ -1007,7 +1007,7 @@ private struct PiksVideoPlaybackSurface: View {
 
                                 Button { seek(by: 10) } label: {
                                     Image(systemName: "goforward.10")
-                                        .font(.system(size: 22, weight: .semibold))
+                                        .font(.piks(22, weight: .semibold))
                                         .foregroundStyle(.white)
                                         .frame(width: 48, height: 48)
                                         .background(Circle().fill(Color.black.opacity(0.52)))
@@ -1025,7 +1025,7 @@ private struct PiksVideoPlaybackSurface: View {
                                     isFullscreen = false
                                 } label: {
                                     Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                        .font(.system(size: 15, weight: .semibold))
+                                        .font(.piks(15, weight: .semibold))
                                         .foregroundStyle(.white)
                                         .frame(width: 38, height: 38)
                                         .background(Circle().fill(Color.black.opacity(0.5)))
@@ -1060,7 +1060,7 @@ private struct PiksVideoPlaybackSurface: View {
                                     fillScreen.toggle()
                                 } label: {
                                     Image(systemName: fillScreen ? "arrow.down.right.and.arrow.up.left.square" : "aspectratio")
-                                        .font(.system(size: 16, weight: .semibold))
+                                        .font(.piks(16, weight: .semibold))
                                         .foregroundStyle(fillScreen ? c.accent : .white)
                                         .frame(width: 38, height: 38)
                                         .background(Circle().fill(Color.black.opacity(0.5)))
@@ -1110,7 +1110,7 @@ private struct PiksVideoPlaybackSurface: View {
 
                                 Button { toggleMute() } label: {
                                     Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                        .font(.system(size: 16, weight: .semibold))
+                                        .font(.piks(16, weight: .semibold))
                                         .foregroundStyle(.white)
                                         .frame(width: 34, height: 34)
                                 }
@@ -1121,7 +1121,7 @@ private struct PiksVideoPlaybackSurface: View {
                                     isFullscreen = false
                                 } label: {
                                     Image(systemName: "arrow.down.right.and.arrow.up.left")
-                                        .font(.system(size: 16, weight: .semibold))
+                                        .font(.piks(16, weight: .semibold))
                                         .foregroundStyle(.white)
                                         .frame(width: 34, height: 34)
                                 }

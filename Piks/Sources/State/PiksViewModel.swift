@@ -542,6 +542,19 @@ public final class PiksViewModel {
         try? await container.api.markNotificationsRead(albumId: albumId)
     }
 
+    public var pendingRecoveryKey: String? = nil
+    private var pendingLegacyMigrationPassword: String? = nil
+
+    public var isMandatoryVaultSetupActive: Bool {
+        if pendingRecoveryKey != nil { return true }
+        guard let u = user, u.requireEncryption else { return false }
+        return vault.status == .notSetup
+    }
+
+    public func dismissPendingRecoveryKey() {
+        pendingRecoveryKey = nil
+    }
+
     // Convenience bridges backed by activeSheet
     public var showUploadSheet: Bool {
         get { if case .upload = activeSheet { return true }; return false }
@@ -1215,9 +1228,90 @@ public final class PiksViewModel {
             }
         }
         do {
-            let profile = try await container.api.login(username: username.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
-            serverConnected = true
-            await onAuthenticated(profile)
+            let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let params = try? await container.api.getLoginParams(username: cleanUsername)
+
+            if let params, params.authKeyVersion == 1, let saltB64 = params.authKdfSaltB64, !saltB64.isEmpty {
+                let salt = try PiksCryptoEngine.fromBase64(saltB64)
+                var derived = try await Task.detached(priority: .userInitiated) {
+                    try PiksCryptoEngine.deriveSplitKeys(password: password, salt: salt, params: params.kdfParams)
+                }.value
+                defer { derived.wipe() }
+
+                let profile = try await container.api.login(username: cleanUsername, password: derived.authKeyB64)
+                if let bundle = try? await container.api.getVaultKeyBundle() {
+                    let kek = derived.vaultKek
+                    if let mk = try? await Task.detached(priority: .userInitiated) {
+                        try PiksCryptoEngine.unwrapMasterKeyWithKek(bundle: bundle, vaultKek: kek)
+                    }.value {
+                        await vault.unlockWithDerivedMasterKey(mk, bundle: bundle)
+                    }
+                }
+                serverConnected = true
+                await onAuthenticated(profile)
+            } else {
+                // Legacy v0 login -> seamless auto-migration to Split-Key v1
+                var profile = try await container.api.login(username: cleanUsername, password: password)
+                pendingLegacyMigrationPassword = nil
+
+                if profile.hasPassword && profile.authKeyVersion == 0 {
+                    if !profile.hasVault {
+                        do {
+                            let newSalt = PiksCryptoEngine.randomBytes(16)
+                            var derived = try await Task.detached(priority: .userInitiated) {
+                                try PiksCryptoEngine.deriveSplitKeys(password: password, salt: newSalt)
+                            }.value
+                            defer { derived.wipe() }
+                            let kek = derived.vaultKek
+                            let created = try await Task.detached(priority: .userInitiated) {
+                                try PiksCryptoEngine.createVaultBundleWithKek(vaultKek: kek, kdfSalt: newSalt)
+                            }.value
+                            profile = try await container.api.migrateSplitKey(
+                                currentPassword: password,
+                                newPassword: derived.authKeyB64,
+                                authKdfSaltB64: PiksCryptoEngine.toBase64(newSalt),
+                                vaultSetup: created.setupPayload
+                            )
+                            await vault.unlockWithDerivedMasterKey(created.masterKey)
+                            pendingRecoveryKey = created.recoveryKeyText
+                        } catch {
+                            // Non-fatal: login still succeeds and retries next login
+                        }
+                    } else if let bundle = try? await container.api.getVaultKeyBundle() {
+                        let unwrappedMk = try? await Task.detached(priority: .userInitiated) {
+                            try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: bundle, passphrase: password)
+                        }.value
+                        if let mk = unwrappedMk {
+                            do {
+                                let newSalt = PiksCryptoEngine.randomBytes(16)
+                                var derived = try await Task.detached(priority: .userInitiated) {
+                                    try PiksCryptoEngine.deriveSplitKeys(password: password, salt: newSalt)
+                                }.value
+                                defer { derived.wipe() }
+                                let kek = derived.vaultKek
+                                let rotate = try await Task.detached(priority: .userInitiated) {
+                                    try PiksCryptoEngine.rewrapMasterKeyWithKek(masterKey: mk, vaultKek: kek, kdfSalt: newSalt)
+                                }.value
+                                profile = try await container.api.migrateSplitKey(
+                                    currentPassword: password,
+                                    newPassword: derived.authKeyB64,
+                                    authKdfSaltB64: PiksCryptoEngine.toBase64(newSalt),
+                                    vaultRotate: rotate
+                                )
+                                await vault.unlockWithDerivedMasterKey(mk)
+                            } catch {
+                                // Non-fatal
+                            }
+                        } else {
+                            // Existing Vault used a separate passphrase: finish migration once unlocked
+                            pendingLegacyMigrationPassword = password
+                        }
+                    }
+                }
+
+                serverConnected = true
+                await onAuthenticated(profile)
+            }
         } catch {
             authError = error.localizedDescription
         }
@@ -1239,11 +1333,28 @@ public final class PiksViewModel {
             }
         }
         do {
+            let cleanUsername = username.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanDisplayName = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let salt = PiksCryptoEngine.randomBytes(16)
+            var derived = try await Task.detached(priority: .userInitiated) {
+                try PiksCryptoEngine.deriveSplitKeys(password: password, salt: salt)
+            }.value
+            defer { derived.wipe() }
+            let kek = derived.vaultKek
+            let created = try await Task.detached(priority: .userInitiated) {
+                try PiksCryptoEngine.createVaultBundleWithKek(vaultKek: kek, kdfSalt: salt)
+            }.value
+
             let profile = try await container.api.register(
-                username: username.trimmingCharacters(in: .whitespacesAndNewlines),
-                displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: password
+                username: cleanUsername,
+                displayName: cleanDisplayName,
+                password: derived.authKeyB64,
+                authKeyVersion: 1,
+                authKdfSaltB64: PiksCryptoEngine.toBase64(salt),
+                vaultSetup: created.setupPayload
             )
+            await vault.unlockWithDerivedMasterKey(created.masterKey)
+            pendingRecoveryKey = created.recoveryKeyText
             serverConnected = true
             await onAuthenticated(profile)
         } catch {
@@ -1278,6 +1389,8 @@ public final class PiksViewModel {
         selectedAlbumId = nil
         section = .photos
         showInitialSetupWizard = false
+        pendingRecoveryKey = nil
+        pendingLegacyMigrationPassword = nil
         isAppLocked = false
         stopRealtimeStream()
         notificationPollTask?.cancel()
@@ -1335,6 +1448,9 @@ public final class PiksViewModel {
         }
 
         await vault.refreshFromServer(autoLockMins: profile.autoLockMinutes)
+        if pendingRecoveryKey != nil || (profile.requireEncryption && vault.status == .notSetup && !showInitialSetupWizard) {
+            showVaultSetup = true
+        }
         await loadAlbums()
         await loadMedia(reset: true)
         await loadMemories()
@@ -2603,8 +2719,79 @@ public final class PiksViewModel {
 
     public func changePassword(current: String, newPassword: String) async -> String? {
         do {
-            try await container.api.changePassword(currentPassword: current, newPassword: newPassword)
-            showToast("Password changed")
+            if let currentUser = user, currentUser.authKeyVersion == 1,
+               let currentSaltB64 = currentUser.authKdfSaltB64, !currentSaltB64.isEmpty {
+                let currentSalt = try PiksCryptoEngine.fromBase64(currentSaltB64)
+                var currentDerived = try await Task.detached(priority: .userInitiated) {
+                    try PiksCryptoEngine.deriveSplitKeys(password: current, salt: currentSalt)
+                }.value
+                defer { currentDerived.wipe() }
+
+                let newSalt = PiksCryptoEngine.randomBytes(16)
+                var nextDerived = try await Task.detached(priority: .userInitiated) {
+                    try PiksCryptoEngine.deriveSplitKeys(password: newPassword, salt: newSalt)
+                }.value
+                defer { nextDerived.wipe() }
+
+                var mk = vault.getMasterKeyCopy()
+                if mk == nil {
+                    let currentBundle: VaultKeyBundle?
+                    if let cached = vault.bundle {
+                        currentBundle = cached
+                    } else {
+                        currentBundle = try await container.api.getVaultKeyBundle()
+                    }
+                    if let bundle = currentBundle {
+                        let curKek = currentDerived.vaultKek
+                        mk = try await Task.detached(priority: .userInitiated) {
+                            try PiksCryptoEngine.unwrapMasterKeyWithKek(bundle: bundle, vaultKek: curKek)
+                        }.value
+                    }
+                }
+                let vaultRotate: VaultRotatePassphrasePayload?
+                if let masterKey = mk {
+                    let nextKek = nextDerived.vaultKek
+                    vaultRotate = try await Task.detached(priority: .userInitiated) {
+                        try PiksCryptoEngine.rewrapMasterKeyWithKek(masterKey: masterKey, vaultKek: nextKek, kdfSalt: newSalt)
+                    }.value
+                } else {
+                    vaultRotate = nil
+                }
+
+                if let updated = try await container.api.changePassword(
+                    currentPassword: currentDerived.authKeyB64,
+                    newPassword: nextDerived.authKeyB64,
+                    authKeyVersion: 1,
+                    authKdfSaltB64: PiksCryptoEngine.toBase64(newSalt),
+                    vaultRotate: vaultRotate
+                ) {
+                    user = updated
+                    await vault.refreshFromServer(autoLockMins: updated.autoLockMinutes)
+                }
+            } else if let masterKey = vault.getMasterKeyCopy() {
+                let newSalt = PiksCryptoEngine.randomBytes(16)
+                var nextDerived = try await Task.detached(priority: .userInitiated) {
+                    try PiksCryptoEngine.deriveSplitKeys(password: newPassword, salt: newSalt)
+                }.value
+                defer { nextDerived.wipe() }
+                let nextKek = nextDerived.vaultKek
+                let vaultRotate = try await Task.detached(priority: .userInitiated) {
+                    try PiksCryptoEngine.rewrapMasterKeyWithKek(masterKey: masterKey, vaultKek: nextKek, kdfSalt: newSalt)
+                }.value
+                if let updated = try await container.api.changePassword(
+                    currentPassword: current,
+                    newPassword: nextDerived.authKeyB64,
+                    authKeyVersion: 1,
+                    authKdfSaltB64: PiksCryptoEngine.toBase64(newSalt),
+                    vaultRotate: vaultRotate
+                ) {
+                    user = updated
+                    await vault.refreshFromServer(autoLockMins: updated.autoLockMinutes)
+                }
+            } else {
+                try await container.api.changePassword(currentPassword: current, newPassword: newPassword)
+            }
+            showToast("Password & Vault key updated")
             return nil
         } catch {
             return error.localizedDescription
@@ -2815,6 +3002,39 @@ public final class PiksViewModel {
     }
 
     public func onVaultUnlocked(enableBiometrics: Bool = false) {
+        // Finish deferred v0 -> v1 Split-Key migration if legacy account had a separate Vault passphrase
+        if let legacyPw = pendingLegacyMigrationPassword,
+           let currentUser = user,
+           currentUser.hasPassword,
+           currentUser.authKeyVersion == 0,
+           let mk = vault.getMasterKeyCopy() {
+            pendingLegacyMigrationPassword = nil
+            Task { [weak self] in
+                guard let self else { return }
+                do {
+                    let newSalt = PiksCryptoEngine.randomBytes(16)
+                    var derived = try await Task.detached(priority: .userInitiated) {
+                        try PiksCryptoEngine.deriveSplitKeys(password: legacyPw, salt: newSalt)
+                    }.value
+                    defer { derived.wipe() }
+                    let kek = derived.vaultKek
+                    let rotate = try await Task.detached(priority: .userInitiated) {
+                        try PiksCryptoEngine.rewrapMasterKeyWithKek(masterKey: mk, vaultKek: kek, kdfSalt: newSalt)
+                    }.value
+                    let updated = try await self.container.api.migrateSplitKey(
+                        currentPassword: legacyPw,
+                        newPassword: derived.authKeyB64,
+                        authKdfSaltB64: PiksCryptoEngine.toBase64(newSalt),
+                        vaultRotate: rotate
+                    )
+                    self.user = updated
+                    await self.vault.refreshFromServer(autoLockMins: updated.autoLockMinutes)
+                } catch {
+                    // Non-fatal; retries next login
+                }
+            }
+        }
+
         if enableBiometrics || pendingEnableBiometricVault {
             pendingEnableBiometricVault = false
             _ = vault.enableBiometricVaultUnlock()

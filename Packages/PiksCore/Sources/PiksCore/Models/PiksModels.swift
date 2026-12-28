@@ -22,6 +22,10 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
     public let hasAvatar: Bool
     public let avatarUpdatedAt: String?
     public let hasVault: Bool
+    public let authKeyVersion: Int
+    public let authKdfSaltB64: String?
+    public let hasPassword: Bool
+    public let requireEncryption: Bool
     public let isDisabled: Bool
     public let hideFromShareSearch: Bool
     public let setupWizardCompleted: Bool?
@@ -53,6 +57,10 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         hasAvatar: Bool = false,
         avatarUpdatedAt: String? = nil,
         hasVault: Bool = false,
+        authKeyVersion: Int = 0,
+        authKdfSaltB64: String? = nil,
+        hasPassword: Bool = true,
+        requireEncryption: Bool = true,
         isDisabled: Bool = false,
         hideFromShareSearch: Bool = false,
         setupWizardCompleted: Bool? = nil,
@@ -81,6 +89,10 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         self.hasAvatar = hasAvatar
         self.avatarUpdatedAt = avatarUpdatedAt
         self.hasVault = hasVault
+        self.authKeyVersion = authKeyVersion
+        self.authKdfSaltB64 = authKdfSaltB64
+        self.hasPassword = hasPassword
+        self.requireEncryption = requireEncryption
         self.isDisabled = isDisabled
         self.hideFromShareSearch = hideFromShareSearch
         self.setupWizardCompleted = setupWizardCompleted
@@ -95,7 +107,8 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         case id, username, displayName, role, quotaBytes, usedBytes, encryptByDefault
         case autoLockMinutes, themePreference, accentColor, gridDensity, albumGridColumns, gridAspect
         case gridSpacing, roundedGridCorners, mapTheme, hasAvatar, avatarUpdatedAt
-        case hasVault, isDisabled, hideFromShareSearch, setupWizardCompleted, subscriptionTier, createdAt
+        case hasVault, authKeyVersion, authKdfSaltB64, hasPassword, requireEncryption
+        case isDisabled, hideFromShareSearch, setupWizardCompleted, subscriptionTier, createdAt
         case trashCount, trashSizeBytes, trashRetentionDays
     }
 
@@ -121,6 +134,10 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         hasAvatar = try c.decodeIfPresent(Bool.self, forKey: .hasAvatar) ?? false
         avatarUpdatedAt = try c.decodeIfPresent(String.self, forKey: .avatarUpdatedAt)
         hasVault = try c.decodeIfPresent(Bool.self, forKey: .hasVault) ?? false
+        authKeyVersion = try c.decodeIfPresent(Int.self, forKey: .authKeyVersion) ?? 0
+        authKdfSaltB64 = try c.decodeIfPresent(String.self, forKey: .authKdfSaltB64)
+        hasPassword = try c.decodeIfPresent(Bool.self, forKey: .hasPassword) ?? true
+        requireEncryption = try c.decodeIfPresent(Bool.self, forKey: .requireEncryption) ?? true
         isDisabled = try c.decodeIfPresent(Bool.self, forKey: .isDisabled) ?? false
         hideFromShareSearch = try c.decodeIfPresent(Bool.self, forKey: .hideFromShareSearch) ?? false
         setupWizardCompleted = try c.decodeIfPresent(Bool.self, forKey: .setupWizardCompleted)
@@ -1312,20 +1329,47 @@ public struct SystemSettings: Codable, Equatable, Sendable {
     public let allowRegistration: Bool
     public let defaultUserQuotaBytes: Int64
     public let trashRetentionDays: Int
+    public let requireEncryption: Bool
 
-    public init(allowRegistration: Bool = false, defaultUserQuotaBytes: Int64 = 0, trashRetentionDays: Int = 30) {
+    public init(
+        allowRegistration: Bool = false,
+        defaultUserQuotaBytes: Int64 = 0,
+        trashRetentionDays: Int = 30,
+        requireEncryption: Bool = true
+    ) {
         self.allowRegistration = allowRegistration
         self.defaultUserQuotaBytes = defaultUserQuotaBytes
         self.trashRetentionDays = trashRetentionDays
+        self.requireEncryption = requireEncryption
     }
 
-    enum CodingKeys: String, CodingKey { case allowRegistration, defaultUserQuotaBytes, trashRetentionDays }
+    enum CodingKeys: String, CodingKey { case allowRegistration, defaultUserQuotaBytes, trashRetentionDays, requireEncryption }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         allowRegistration = try c.decodeIfPresent(Bool.self, forKey: .allowRegistration) ?? false
         defaultUserQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .defaultUserQuotaBytes) ?? 0
         trashRetentionDays = try c.decodeIfPresent(Int.self, forKey: .trashRetentionDays) ?? 30
+        requireEncryption = try c.decodeIfPresent(Bool.self, forKey: .requireEncryption) ?? true
     }
+}
+
+public struct LoginParamsResponse: Codable, Equatable, Sendable {
+    public let authKeyVersion: Int
+    public let authKdfSaltB64: String?
+    public let kdfParams: VaultKdfParams
+
+    enum CodingKeys: String, CodingKey { case authKeyVersion, authKdfSaltB64, kdfParams }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        authKeyVersion = try c.decodeIfPresent(Int.self, forKey: .authKeyVersion) ?? 0
+        authKdfSaltB64 = try c.decodeIfPresent(String.self, forKey: .authKdfSaltB64)
+        kdfParams = try c.decodeIfPresent(VaultKdfParams.self, forKey: .kdfParams) ?? VaultKdfParams()
+    }
+}
+
+public struct ChangePasswordResponse: Codable, Sendable {
+    public let ok: Bool
+    public let user: UserProfile?
 }
 
 public struct CloudSubscriptionPlan: Codable, Equatable, Sendable, Identifiable {
@@ -1367,6 +1411,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     public let appleServiceId: String?
     public let freeQuotaBytes: Int64
     public let defaultUserQuotaBytes: Int64
+    public let requireEncryption: Bool
     public let plans: [CloudSubscriptionPlan]
 
     public var effectiveFreeQuotaBytes: Int64 {
@@ -1403,7 +1448,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, freeQuotaBytes, defaultUserQuotaBytes, plans
+        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, freeQuotaBytes, defaultUserQuotaBytes, requireEncryption, plans
     }
 
     public init(
@@ -1414,6 +1459,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         appleServiceId: String? = nil,
         freeQuotaBytes: Int64 = 0,
         defaultUserQuotaBytes: Int64 = 0,
+        requireEncryption: Bool = true,
         plans: [CloudSubscriptionPlan] = []
     ) {
         self.needsSetup = needsSetup
@@ -1423,6 +1469,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         self.appleServiceId = appleServiceId
         self.freeQuotaBytes = freeQuotaBytes
         self.defaultUserQuotaBytes = defaultUserQuotaBytes
+        self.requireEncryption = requireEncryption
         self.plans = plans
     }
 
@@ -1435,6 +1482,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         appleServiceId = try c.decodeIfPresent(String.self, forKey: .appleServiceId)
         freeQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .freeQuotaBytes) ?? 0
         defaultUserQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .defaultUserQuotaBytes) ?? 0
+        requireEncryption = try c.decodeIfPresent(Bool.self, forKey: .requireEncryption) ?? true
         plans = try c.decodeIfPresent([CloudSubscriptionPlan].self, forKey: .plans) ?? []
     }
 }

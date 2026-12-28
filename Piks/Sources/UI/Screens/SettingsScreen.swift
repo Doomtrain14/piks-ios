@@ -1284,11 +1284,19 @@ public struct SettingsScreen: View {
                                 vm.lockVault()
                                 showVaultSheet = false
                             }
-                            PiksSecondaryButton(title: "Change Passphrase", icon: "key.horizontal") {
-                                showVaultSheet = false
-                                vm.showRotatePassphrase = true
+                            if !(vm.user?.authKeyVersion == 1 && (vm.user?.hasPassword ?? true)) {
+                                PiksSecondaryButton(title: "Change Passphrase", icon: "key.horizontal") {
+                                    showVaultSheet = false
+                                    vm.showRotatePassphrase = true
+                                }
                             }
                         }
+                    }
+
+                    if vm.vault.status == .unlocked && vm.user?.authKeyVersion == 1 && (vm.user?.hasPassword ?? true) {
+                        Text("Your Vault key is automatically synced with your account password.")
+                            .font(.piks(12))
+                            .foregroundStyle(c.muted)
                     }
 
                     Rectangle().fill(c.border).frame(height: 1)
@@ -1308,16 +1316,30 @@ public struct SettingsScreen: View {
                         Rectangle().fill(c.border).frame(height: 1)
                     }
 
-                    Toggle(isOn: Binding(
-                        get: { vm.user?.encryptByDefault ?? false },
-                        set: { v in Task { await vm.updateEncryptByDefault(v) } }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Encrypt uploads by default").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
-                            Text("Use PIKS1 encryption for manual uploads").font(.piks(11.5)).foregroundStyle(c.subtle)
+                    if vm.user?.requireEncryption ?? true {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("End-to-End Encryption").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                                Text("Always on for all uploads (managed by server admin)")
+                                    .font(.piks(11.5)).foregroundStyle(c.subtle)
+                            }
+                            Spacer()
+                            Text("Enforced")
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(c.success)
                         }
+                    } else {
+                        Toggle(isOn: Binding(
+                            get: { vm.user?.encryptByDefault ?? false },
+                            set: { v in Task { await vm.updateEncryptByDefault(v) } }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Encrypt uploads by default").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                                Text("Use PIKS1 encryption for manual uploads").font(.piks(11.5)).foregroundStyle(c.subtle)
+                            }
+                        }
+                        .tint(c.accent)
                     }
-                    .tint(c.accent)
 
                     Rectangle().fill(c.border).frame(height: 1)
 

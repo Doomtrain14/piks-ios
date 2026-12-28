@@ -261,9 +261,26 @@ public struct InitialSetupWizardScreen: View {
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
 
-            Toggle("Encrypt new uploads by default", isOn: $encryptByDefault)
-                .font(.piks(14, weight: .medium))
-                .tint(c.accent)
+            if vm.user?.requireEncryption ?? true {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("End-to-End Encryption")
+                            .font(.piks(14, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                        Text("Always enabled on this server.")
+                            .font(.piks(12))
+                            .foregroundStyle(c.muted)
+                    }
+                    Spacer()
+                    Text("Enforced")
+                        .font(.piks(12, weight: .semibold))
+                        .foregroundStyle(c.success)
+                }
+            } else {
+                Toggle("Encrypt new uploads by default", isOn: $encryptByDefault)
+                    .font(.piks(14, weight: .medium))
+                    .tint(c.accent)
+            }
 
             if vm.vault.status == .notSetup {
                 if encryptByDefault {
@@ -390,7 +407,7 @@ public struct InitialSetupWizardScreen: View {
                 Divider().background(c.border)
                 Toggle("Wi-Fi only", isOn: $wifiOnly).font(.piks(13.5)).tint(c.accent)
                 Toggle("Include videos", isOn: $includeVideos).font(.piks(13.5)).tint(c.accent)
-                if vaultRelevant {
+                if vaultRelevant && !(vm.user?.requireEncryption ?? true) {
                     Toggle("Encrypt backed-up media", isOn: Binding(
                         get: { encryptAutoBackup },
                         set: { v in

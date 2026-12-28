@@ -104,7 +104,7 @@ public struct UploadQueueSheet: View {
             }
             .onAppear {
                 // Always default per-upload encryption to the user's main app setting (session-only override)
-                encryptUploads = (vm.user?.encryptByDefault == true)
+                encryptUploads = (vm.user?.requireEncryption ?? true) ? true : (vm.user?.encryptByDefault == true)
                 uploadQuality = vm.settings.backupSettings.uploadQuality
                 saverTarget = vm.settings.backupSettings.storageSaverTarget
                 selectedAlbumId = vm.selectedAlbumId ?? ""
@@ -448,13 +448,21 @@ public struct UploadQueueSheet: View {
     private var uploadOptionsForm: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                // Session-only Encrypt toggle chip (defaults to user's main encryptByDefault setting)
+                // Session-only Encrypt toggle chip (locked ON when admin requires encryption)
+                let encryptionRequired = vm.user?.requireEncryption ?? true
                 Button {
                     PiksHaptics.tick()
-                    let next = !encryptUploads
-                    encryptUploads = next
-                    if next && !vm.vault.isUnlocked() {
-                        showVaultPromptAlert = true
+                    if encryptionRequired {
+                        encryptUploads = true
+                        if !vm.vault.isUnlocked() {
+                            showVaultPromptAlert = true
+                        }
+                    } else {
+                        let next = !encryptUploads
+                        encryptUploads = next
+                        if next && !vm.vault.isUnlocked() {
+                            showVaultPromptAlert = true
+                        }
                     }
                 } label: {
                     HStack(spacing: 5) {

@@ -170,6 +170,28 @@ public final class VaultManager: @unchecked Sendable {
         return created.recoveryKeyText
     }
 
+    public func unlockWithDerivedMasterKey(_ derivedMasterKey: Data, bundle providedBundle: VaultKeyBundle? = nil) async {
+        var resolved = providedBundle
+        if resolved == nil {
+            resolved = try? await api.getVaultKeyBundle()
+        }
+        setRamKeys(derivedMasterKey, notifyMeta: false)
+        if let resolved {
+            lock.lock()
+            hasKnownVault = true
+            lock.unlock()
+            tryUnwrapLocalShareKeypair(mk: derivedMasterKey, currentBundle: resolved)
+            await MainActor.run {
+                self.bundle = resolved
+                self.status = .unlocked
+            }
+            scheduleShareKeypairBackfillIfNeeded(mk: derivedMasterKey, currentBundle: resolved)
+        } else {
+            await MainActor.run { self.status = .unlocked }
+        }
+        scheduleAutoLock()
+    }
+
     public func unlockWithPassphrase(_ passphrase: String, deferStatusBroadcast: Bool = false) async throws {
         let t0 = Date()
         var currentBundle = await MainActor.run { self.bundle }

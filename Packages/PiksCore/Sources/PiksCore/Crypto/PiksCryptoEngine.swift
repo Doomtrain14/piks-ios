@@ -232,6 +232,41 @@ public enum PiksCryptoEngine {
         return hkdfSha256(ikm: masterKey, salt: zeroSalt, info: Data("piks-dedup-v1".utf8))
     }
 
+    public struct SplitKeyDerivation: Sendable {
+        public var mpk: Data
+        public var authKey: Data
+        public let authKeyB64: String
+        public var vaultKek: Data
+
+        public mutating func wipe() {
+            mpk.zeroOut()
+            authKey.zeroOut()
+            vaultKek.zeroOut()
+        }
+    }
+
+    public static func deriveVaultKekFromMpk(_ mpk: Data) -> Data {
+        let zeroSalt = Data(repeating: 0, count: 32)
+        return hkdfSha256(ikm: mpk, salt: zeroSalt, info: Data("piks-vault-kek-v1".utf8))
+    }
+
+    public static func deriveSplitKeys(
+        password: String,
+        salt: Data,
+        params: VaultKdfParams = defaultKdfParams
+    ) throws -> SplitKeyDerivation {
+        let mpk = try deriveKekFromPassphrase(password, salt: salt, params: params)
+        let zeroSalt = Data(repeating: 0, count: 32)
+        let authKey = hkdfSha256(ikm: mpk, salt: zeroSalt, info: Data("piks-auth-login-v1".utf8))
+        let vaultKek = deriveVaultKekFromMpk(mpk)
+        return SplitKeyDerivation(
+            mpk: mpk,
+            authKey: authKey,
+            authKeyB64: toBase64(authKey),
+            vaultKek: vaultKek
+        )
+    }
+
     public static func computeBlindDedupHash(dedupKey: Data, plaintextSha256Hex: String) -> String {
         let mac = hmacSha256(key: dedupKey, message: Data(plaintextSha256Hex.utf8))
         return "blind:\(bytesToHex(mac))"
@@ -293,18 +328,15 @@ public enum PiksCryptoEngine {
         public let setupPayload: VaultSetupPayload
     }
 
-    public static func createVaultBundle(
-        passphrase: String,
+    public static func createVaultBundleWithKek(
+        vaultKek: Data,
+        kdfSalt: Data,
         kdfParams: VaultKdfParams = defaultKdfParams
     ) throws -> CreatedVault {
         let masterKey = randomBytes(32)
-        let kdfSalt = randomBytes(16)
-        var kek = try deriveKekFromPassphrase(passphrase, salt: kdfSalt, params: kdfParams)
-        defer { kek.zeroOut() }
-
         let wrapIv = randomBytes(12)
         let wrappedMk = try aesGcmEncrypt(
-            keyBytes: kek,
+            keyBytes: vaultKek,
             nonce: wrapIv,
             plaintext: masterKey,
             aad: Data("piks-mk-wrap-v1".utf8)
@@ -345,16 +377,23 @@ public enum PiksCryptoEngine {
         )
     }
 
-    public static func unwrapMasterKeyWithPassphrase(
-        bundle: VaultKeyBundle,
-        passphrase: String
-    ) throws -> Data {
-        let salt = try fromBase64(bundle.kdfSaltB64)
-        var kek = try deriveKekFromPassphrase(passphrase, salt: salt, params: bundle.kdfParams)
+    public static func createVaultBundle(
+        passphrase: String,
+        kdfParams: VaultKdfParams = defaultKdfParams
+    ) throws -> CreatedVault {
+        let kdfSalt = randomBytes(16)
+        var kek = try deriveKekFromPassphrase(passphrase, salt: kdfSalt, params: kdfParams)
         defer { kek.zeroOut() }
+        return try createVaultBundleWithKek(vaultKek: kek, kdfSalt: kdfSalt, kdfParams: kdfParams)
+    }
+
+    public static func unwrapMasterKeyWithKek(
+        bundle: VaultKeyBundle,
+        vaultKek: Data
+    ) throws -> Data {
         do {
             return try aesGcmDecrypt(
-                keyBytes: kek,
+                keyBytes: vaultKek,
                 nonce: try fromBase64(bundle.wrapIvB64),
                 ciphertextAndTag: try fromBase64(bundle.wrappedMasterKeyB64),
                 aad: Data("piks-mk-wrap-v1".utf8)
@@ -362,6 +401,51 @@ public enum PiksCryptoEngine {
         } catch {
             throw PiksCryptoError.incorrectPassphrase
         }
+    }
+
+    public static func unwrapMasterKeyWithPassphrase(
+        bundle: VaultKeyBundle,
+        passphrase: String
+    ) throws -> Data {
+        let salt = try fromBase64(bundle.kdfSaltB64)
+        var mpk = try deriveKekFromPassphrase(passphrase, salt: salt, params: bundle.kdfParams)
+        defer { mpk.zeroOut() }
+        var splitKek = deriveVaultKekFromMpk(mpk)
+        defer { splitKek.zeroOut() }
+
+        let nonce = try fromBase64(bundle.wrapIvB64)
+        let ct = try fromBase64(bundle.wrappedMasterKeyB64)
+        let aad = Data("piks-mk-wrap-v1".utf8)
+        // Dual-unwrap: try v1 Split-Key HKDF KEK first, then fall back to legacy/Option-1 raw MPK
+        if let mk = try? aesGcmDecrypt(keyBytes: splitKek, nonce: nonce, ciphertextAndTag: ct, aad: aad) {
+            return mk
+        }
+        do {
+            return try aesGcmDecrypt(keyBytes: mpk, nonce: nonce, ciphertextAndTag: ct, aad: aad)
+        } catch {
+            throw PiksCryptoError.incorrectPassphrase
+        }
+    }
+
+    public static func rewrapMasterKeyWithKek(
+        masterKey: Data,
+        vaultKek: Data,
+        kdfSalt: Data,
+        kdfParams: VaultKdfParams = defaultKdfParams
+    ) throws -> VaultRotatePassphrasePayload {
+        let wrapIv = randomBytes(12)
+        let wrappedMk = try aesGcmEncrypt(
+            keyBytes: vaultKek,
+            nonce: wrapIv,
+            plaintext: masterKey,
+            aad: Data("piks-mk-wrap-v1".utf8)
+        )
+        return VaultRotatePassphrasePayload(
+            kdfParams: kdfParams,
+            kdfSaltB64: toBase64(kdfSalt),
+            wrappedMasterKeyB64: toBase64(wrappedMk),
+            wrapIvB64: toBase64(wrapIv)
+        )
     }
 
     public static func unwrapMasterKeyWithRecovery(

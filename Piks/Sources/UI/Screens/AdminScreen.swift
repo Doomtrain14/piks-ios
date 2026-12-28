@@ -49,6 +49,7 @@ public struct AdminScreen: View {
 
     // Policy form
     @State private var allowRegistration = false
+    @State private var requireEncryption = true
     @State private var defaultQuotaGb = ""
     @State private var trashRetentionDays = ""
     @State private var savingPolicies = false
@@ -137,6 +138,7 @@ public struct AdminScreen: View {
     private func syncPolicyInputs(_ st: SystemSettings?) {
         guard let st else { return }
         allowRegistration = st.allowRegistration
+        requireEncryption = st.requireEncryption
         defaultQuotaGb = st.defaultUserQuotaBytes > 0
             ? String(format: "%.0f", Double(st.defaultUserQuotaBytes) / 1_073_741_824.0)
             : "0"
@@ -496,6 +498,18 @@ public struct AdminScreen: View {
                 .font(.piks(13.5))
                 .tint(c.accent)
 
+            Toggle(isOn: $requireEncryption) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Require end-to-end encryption")
+                        .font(.piks(13.5))
+                        .foregroundStyle(c.ink)
+                    Text("Enforces zero-knowledge encryption for all uploads. Users cannot disable it.")
+                        .font(.piks(11.5))
+                        .foregroundStyle(c.subtle)
+                }
+            }
+            .tint(c.accent)
+
             VStack(alignment: .leading, spacing: 6) {
                 Text("Default User Quota (GB, 0 = Unlimited)").font(.piks(11.5)).foregroundStyle(c.muted)
                 PiksTextField("0", text: $defaultQuotaGb, keyboard: .numberPad)
@@ -536,8 +550,12 @@ public struct AdminScreen: View {
                         vm.adminSettings = try await vm.container.api.adminUpdateSettings(
                             allowRegistration: allowRegistration,
                             defaultUserQuotaBytes: qBytes,
-                            trashRetentionDays: ret
+                            trashRetentionDays: ret,
+                            requireEncryption: requireEncryption
                         )
+                        if let me = try? await vm.container.api.me() {
+                            vm.user = me
+                        }
                         vm.showToast("System policies saved")
                     } catch {
                         vm.showToast("Save failed: \(error.localizedDescription)")

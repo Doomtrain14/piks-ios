@@ -98,15 +98,32 @@ public struct BackupSettingsScreen: View {
                 )).tint(c.accent)
 
                 if vm.vault.status != .notSetup {
-                    Toggle("Encrypt backed-up items (PIKS1)", isOn: Binding(
-                        get: { cfg.encryptAutoBackup },
-                        set: { v in
-                            vm.settings.updateBackupSettings { $0.encryptAutoBackup = v }
-                            if v && vm.vault.isUnlocked() {
-                                vm.vault.enableBackgroundKeyPersistence()
+                    if vm.user?.requireEncryption ?? true {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Encrypt backed-up items (PIKS1)")
+                                    .font(.piks(14, weight: .medium))
+                                    .foregroundStyle(c.ink)
+                                Text("Always on for all backups (managed by server admin)")
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.subtle)
                             }
+                            Spacer()
+                            Text("Enforced")
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(c.success)
                         }
-                    )).tint(c.accent)
+                    } else {
+                        Toggle("Encrypt backed-up items (PIKS1)", isOn: Binding(
+                            get: { cfg.encryptAutoBackup },
+                            set: { v in
+                                vm.settings.updateBackupSettings { $0.encryptAutoBackup = v }
+                                if v && vm.vault.isUnlocked() {
+                                    vm.vault.enableBackgroundKeyPersistence()
+                                }
+                            }
+                        )).tint(c.accent)
+                    }
 
                     Toggle("Store Vault key in Keychain for background backups", isOn: Binding(
                         get: { vm.vault.backgroundKeyPersisted },

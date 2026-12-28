@@ -194,4 +194,69 @@ final class PiksCryptoEngineTests: XCTestCase {
         )
         XCTAssertEqual(unwrappedAlbumFek, fek)
     }
+
+    func testSplitKeyDerivationAndDualUnwrapWorkAcrossV1AndLegacy() throws {
+        let fastKdf = VaultKdfParams(algorithm: "argon2id", timeCost: 1, memoryKiB: 1024, parallelism: 1)
+        let salt = PiksCryptoEngine.randomBytes(16)
+        var derived = try PiksCryptoEngine.deriveSplitKeys(password: "single-password-123", salt: salt, params: fastKdf)
+        defer { derived.wipe() }
+
+        XCTAssertEqual(derived.authKey.count, 32)
+        XCTAssertEqual(derived.vaultKek.count, 32)
+        XCTAssertNotEqual(derived.authKey, derived.vaultKek)
+        XCTAssertNotEqual(derived.authKey, derived.mpk)
+
+        let created = try PiksCryptoEngine.createVaultBundleWithKek(
+            vaultKek: derived.vaultKek,
+            kdfSalt: salt,
+            kdfParams: fastKdf
+        )
+        let bundle = VaultKeyBundle(
+            keyVersion: 1,
+            kdfParams: created.setupPayload.kdfParams,
+            kdfSaltB64: created.setupPayload.kdfSaltB64,
+            wrappedMasterKeyB64: created.setupPayload.wrappedMasterKeyB64,
+            wrapIvB64: created.setupPayload.wrapIvB64,
+            recoveryWrappedMkB64: created.setupPayload.recoveryWrappedMkB64,
+            recoveryWrapIvB64: created.setupPayload.recoveryWrapIvB64,
+            sharePublicKeyB64: created.setupPayload.sharePublicKeyB64,
+            wrappedSharePrivateKeyB64: created.setupPayload.wrappedSharePrivateKeyB64,
+            sharePrivateKeyIvB64: created.setupPayload.sharePrivateKeyIvB64
+        )
+
+        XCTAssertEqual(try PiksCryptoEngine.unwrapMasterKeyWithKek(bundle: bundle, vaultKek: derived.vaultKek), created.masterKey)
+        XCTAssertEqual(try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: bundle, passphrase: "single-password-123"), created.masterKey)
+        XCTAssertEqual(try PiksCryptoEngine.unwrapMasterKeyWithRecovery(bundle: bundle, recoveryKeyText: created.recoveryKeyText), created.masterKey)
+
+        // Atomic password rotation preserves MK
+        let nextSalt = PiksCryptoEngine.randomBytes(16)
+        var nextDerived = try PiksCryptoEngine.deriveSplitKeys(password: "rotated-password-456", salt: nextSalt, params: fastKdf)
+        defer { nextDerived.wipe() }
+        let rotated = try PiksCryptoEngine.rewrapMasterKeyWithKek(
+            masterKey: created.masterKey,
+            vaultKek: nextDerived.vaultKek,
+            kdfSalt: nextSalt,
+            kdfParams: fastKdf
+        )
+        let rotatedBundle = VaultKeyBundle(
+            keyVersion: 1,
+            kdfParams: rotated.kdfParams,
+            kdfSaltB64: rotated.kdfSaltB64,
+            wrappedMasterKeyB64: rotated.wrappedMasterKeyB64,
+            wrapIvB64: rotated.wrapIvB64
+        )
+        XCTAssertEqual(try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: rotatedBundle, passphrase: "rotated-password-456"), created.masterKey)
+
+        // Legacy v0 / Option-1 raw MPK bundle still unwraps cleanly
+        let legacy = try PiksCryptoEngine.createVaultBundle(passphrase: "legacy-vault-pass", kdfParams: fastKdf)
+        let legacyBundle = VaultKeyBundle(
+            keyVersion: 1,
+            kdfParams: legacy.setupPayload.kdfParams,
+            kdfSaltB64: legacy.setupPayload.kdfSaltB64,
+            wrappedMasterKeyB64: legacy.setupPayload.wrappedMasterKeyB64,
+            wrapIvB64: legacy.setupPayload.wrapIvB64
+        )
+        XCTAssertEqual(try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: legacyBundle, passphrase: "legacy-vault-pass"), legacy.masterKey)
+    }
 }
+

@@ -17,11 +17,19 @@ public struct VaultSetupSheet: View {
     @State private var copied = false
     @State private var savedConfirmed = false
 
+    private var effectiveRecoveryKey: String? {
+        recoveryKey ?? vm.pendingRecoveryKey
+    }
+
+    private var isMandatory: Bool {
+        effectiveRecoveryKey != nil || vm.isMandatoryVaultSetupActive
+    }
+
     public var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if let rec = recoveryKey {
+                    if let rec = effectiveRecoveryKey {
                         PiksCard {
                             HStack(spacing: 8) {
                                 Image(systemName: "checkmark.shield.fill")
@@ -53,6 +61,7 @@ public struct VaultSetupSheet: View {
                                 .tint(c.accent)
 
                             PiksPrimaryButton(title: "Done", icon: "checkmark.circle", disabled: !savedConfirmed) {
+                                vm.dismissPendingRecoveryKey()
                                 vm.showVaultSetup = false
                                 vm.onVaultUnlocked()
                                 dismiss()
@@ -92,11 +101,11 @@ public struct VaultSetupSheet: View {
                 .padding(16)
             }
             .background(c.canvas)
-            .navigationTitle("Set Up Vault")
+            .navigationTitle(effectiveRecoveryKey != nil ? "Recovery Key" : "Set Up Vault")
             .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(submitting || recoveryKey != nil)
+            .interactiveDismissDisabled(submitting || isMandatory)
             .toolbar {
-                if recoveryKey == nil {
+                if !isMandatory {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Cancel") { dismiss() }.disabled(submitting)
                     }

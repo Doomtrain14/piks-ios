@@ -111,18 +111,72 @@ public final class PiksApiClient: @unchecked Sendable {
         try await requestJSON(method: "GET", path: "/api/auth/setup-status", overrideBaseUrl: overrideBaseUrl)
     }
 
-    public func register(username: String, displayName: String?, password: String) async throws -> UserProfile {
-        var body: [String: Any] = ["username": username, "password": password]
-        if let dn = displayName, !dn.trimmingCharacters(in: .whitespaces).isEmpty {
-            body["displayName"] = dn
+    public func getLoginParams(username: String, overrideBaseUrl: String? = nil) async throws -> LoginParamsResponse {
+        try await requestJSON(
+            method: "GET",
+            path: "/api/auth/login-params",
+            queryItems: [URLQueryItem(name: "username", value: username)],
+            overrideBaseUrl: overrideBaseUrl
+        )
+    }
+
+    public func register(
+        username: String,
+        displayName: String?,
+        password: String,
+        authKeyVersion: Int? = nil,
+        authKdfSaltB64: String? = nil,
+        vaultSetup: VaultSetupPayload? = nil
+    ) async throws -> UserProfile {
+        struct RegisterBody: Encodable {
+            let username: String
+            let displayName: String?
+            let password: String
+            let authKeyVersion: Int?
+            let authKdfSaltB64: String?
+            let vaultSetup: VaultSetupPayload?
         }
-        let resp: UserResponse = try await requestJSONDict(method: "POST", path: "/api/auth/register", body: body)
+        let cleanName = displayName?.trimmingCharacters(in: .whitespaces)
+        let raw = try encoder.encode(RegisterBody(
+            username: username,
+            displayName: (cleanName?.isEmpty == false) ? cleanName : nil,
+            password: password,
+            authKeyVersion: authKeyVersion,
+            authKdfSaltB64: authKdfSaltB64,
+            vaultSetup: vaultSetup
+        ))
+        let resp: UserResponse = try await requestRawJSON(method: "POST", path: "/api/auth/register", rawBody: raw)
         return resp.user
     }
 
     public func login(username: String, password: String) async throws -> UserProfile {
         let body: [String: Any] = ["username": username, "password": password]
         let resp: UserResponse = try await requestJSONDict(method: "POST", path: "/api/auth/login", body: body)
+        return resp.user
+    }
+
+    public func migrateSplitKey(
+        currentPassword: String,
+        newPassword: String,
+        authKdfSaltB64: String,
+        vaultSetup: VaultSetupPayload? = nil,
+        vaultRotate: VaultRotatePassphrasePayload? = nil
+    ) async throws -> UserProfile {
+        struct MigrateBody: Encodable {
+            let currentPassword: String
+            let newPassword: String
+            let authKdfSaltB64: String
+            let vaultSetup: VaultSetupPayload?
+            let vaultRotate: VaultRotatePassphrasePayload?
+        }
+        let raw = try encoder.encode(MigrateBody(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            authKdfSaltB64: authKdfSaltB64,
+            vaultSetup: vaultSetup,
+            vaultRotate: vaultRotate
+        ))
+        let resp: UserResponse = try await requestRawJSON(method: "POST", path: "/api/auth/migrate-split-key", rawBody: raw)
         return resp.user
     }
 
@@ -191,12 +245,34 @@ public final class PiksApiClient: @unchecked Sendable {
         return resp.user
     }
 
-    public func changePassword(currentPassword: String, newPassword: String) async throws {
-        let _: OkResponse = try await requestJSONDict(
+    @discardableResult
+    public func changePassword(
+        currentPassword: String,
+        newPassword: String,
+        authKeyVersion: Int? = nil,
+        authKdfSaltB64: String? = nil,
+        vaultRotate: VaultRotatePassphrasePayload? = nil
+    ) async throws -> UserProfile? {
+        struct ChangePwBody: Encodable {
+            let currentPassword: String
+            let newPassword: String
+            let authKeyVersion: Int?
+            let authKdfSaltB64: String?
+            let vaultRotate: VaultRotatePassphrasePayload?
+        }
+        let raw = try encoder.encode(ChangePwBody(
+            currentPassword: currentPassword,
+            newPassword: newPassword,
+            authKeyVersion: authKeyVersion,
+            authKdfSaltB64: authKdfSaltB64,
+            vaultRotate: vaultRotate
+        ))
+        let resp: ChangePasswordResponse = try await requestRawJSON(
             method: "POST",
             path: "/api/auth/change-password",
-            body: ["currentPassword": currentPassword, "newPassword": newPassword]
+            rawBody: raw
         )
+        return resp.user
     }
 
     // MARK: - Vault
@@ -1209,12 +1285,14 @@ public final class PiksApiClient: @unchecked Sendable {
     public func adminUpdateSettings(
         allowRegistration: Bool? = nil,
         defaultUserQuotaBytes: Int64? = nil,
-        trashRetentionDays: Int? = nil
+        trashRetentionDays: Int? = nil,
+        requireEncryption: Bool? = nil
     ) async throws -> SystemSettings {
         var body: [String: Any] = [:]
         if let v = allowRegistration { body["allowRegistration"] = v }
         if let v = defaultUserQuotaBytes { body["defaultUserQuotaBytes"] = v }
         if let v = trashRetentionDays { body["trashRetentionDays"] = v }
+        if let v = requireEncryption { body["requireEncryption"] = v }
         let resp: AdminSettingsResponse = try await requestJSONDict(
             method: "PATCH",
             path: "/api/admin/settings",

@@ -312,7 +312,6 @@ public struct AlbumsScreen: View {
                         }
                     }
                     .padding(14)
-                    .background(PiksScrollBarObserver { y in vm.reportContentScroll(offsetY: y) })
                 }
                 .refreshable {
                     await vm.loadAlbums()

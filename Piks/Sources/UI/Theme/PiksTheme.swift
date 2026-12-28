@@ -227,3 +227,20 @@ public extension EnvironmentValues {
         set { self[PiksColorsKey.self] = newValue }
     }
 }
+
+public extension View {
+    /// Native iOS 26+ Liquid Glass collapsing tab bar (matching Sanka & Reddit):
+    /// minimizes smoothly on scroll down and expands back at top or on tap.
+    @ViewBuilder
+    func piksTabBarMinimizeOnScroll(enabled: Bool = true) -> some View {
+        if #available(iOS 26.0, *) {
+            if enabled {
+                self.tabBarMinimizeBehavior(.onScrollDown)
+            } else {
+                self.tabBarMinimizeBehavior(.never)
+            }
+        } else {
+            self
+        }
+    }
+}

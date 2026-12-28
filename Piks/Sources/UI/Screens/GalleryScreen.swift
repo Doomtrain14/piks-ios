@@ -207,11 +207,6 @@ public struct GalleryScreen: View {
                             smartAlbumHeader(smart)
                         }
 
-                        PiksScrollBarObserver { y in
-                            vm.reportContentScroll(offsetY: y)
-                        }
-                        .frame(width: 0, height: 0)
-
                         // Album Detail Header (when viewing inside an album)
                         if let album = vm.selectedAlbum {
                             albumDetailHeader(album)

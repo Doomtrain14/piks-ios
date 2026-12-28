@@ -237,7 +237,6 @@ public struct OnDeviceFolderDetailView: View {
                         .padding(.bottom, 24)
                     }
                 }
-                .background(PiksScrollBarObserver { y in vm.reportContentScroll(offsetY: y) })
             }
             .background(c.canvas)
             .onGeometryChange(for: CGFloat.self) { proxy in

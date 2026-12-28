@@ -86,102 +86,43 @@ public struct PiksAppShell: View {
         .tint(c.accent)
     }
 
-    // MARK: - iPhone Animated Bottom Tab Bar Shell (shrinks on scroll down, grows back at top or on any tab tap)
+    // MARK: - iPhone Native Liquid Glass Tab Bar Shell (collapses on scroll down on iOS 26+)
 
     private var tabShell: some View {
-        Group {
-            switch activeTab {
-            case .photos:
-                libraryTab(title: "Photos", section: .photos) {
-                    GalleryScreen(vm: vm)
-                }
-            case .albums:
-                libraryTab(
-                    title: isInAlbumsSubView ? "" : "Albums",
-                    section: .albums,
-                    showAlbumBackButton: vm.selectedAlbumId != nil
-                ) {
-                    AlbumsScreen(vm: vm)
-                }
-            case .places:
-                placesStack
-            case .settings:
-                settingsTabStack
+        TabView(selection: tabSelectionBinding) {
+            libraryTab(title: "Photos", section: .photos) {
+                GalleryScreen(vm: vm)
             }
-        }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            if vm.selectedIds.isEmpty {
-                animatedBottomTabBar
+            .tabItem {
+                Label("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle")
             }
-        }
-    }
+            .tag(RootTab.photos)
 
-    private var animatedBottomTabBar: some View {
-        let compact = vm.isBottomBarCompact
-        let tabs: [(RootTab, String, String, String)] = [
-            (.photos, "Photos", "photo.on.rectangle", "photo.fill.on.rectangle.fill"),
-            (.albums, "Albums", "rectangle.stack", "rectangle.stack.fill"),
-            (.places, "Places", "map", "map.fill"),
-            (.settings, "Settings", "gearshape", "gearshape.fill"),
-        ]
+            libraryTab(
+                title: isInAlbumsSubView ? "" : "Albums",
+                section: .albums,
+                showAlbumBackButton: vm.selectedAlbumId != nil
+            ) {
+                AlbumsScreen(vm: vm)
+            }
+            .tabItem {
+                Label("Albums", systemImage: activeTab == .albums ? "rectangle.stack.fill" : "rectangle.stack")
+            }
+            .tag(RootTab.albums)
 
-        return VStack(spacing: 0) {
-            Rectangle()
-                .fill(c.border)
-                .frame(height: 0.75)
-
-            HStack(spacing: 0) {
-                ForEach(tabs, id: \.0) { tab, title, icon, activeIcon in
-                    let isSelected = activeTab == tab
-                    Button {
-                        PiksHaptics.tick()
-                        withAnimation(.spring(response: 0.34, dampingFraction: 0.84)) {
-                            vm.expandBottomBar()
-                        }
-                        switch tab {
-                        case .photos:
-                            vm.navigate(to: .photos)
-                        case .albums:
-                            if vm.section == .albums && isInAlbumsSubView {
-                                vm.closeAlbumDetail()
-                            } else {
-                                vm.navigate(to: .albums)
-                            }
-                        case .places:
-                            vm.navigate(to: .places)
-                        case .settings:
-                            vm.navigate(to: .settings)
-                        }
-                    } label: {
-                        VStack(spacing: compact ? 0 : 3) {
-                            Image(systemName: isSelected ? activeIcon : icon)
-                                .font(.piks(compact ? 17 : 20, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? c.accent : c.subtle)
-                                .scaleEffect(compact ? 0.94 : 1.0)
-
-                            if !compact {
-                                Text(title)
-                                    .font(.piks(11.5, weight: isSelected ? .semibold : .medium))
-                                    .foregroundStyle(isSelected ? c.accent : c.subtle)
-                                    .lineLimit(1)
-                                    .transition(.opacity.combined(with: .scale(scale: 0.85, anchor: .top)))
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: compact ? 36 : 54)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(title)
+            placesStack
+                .tabItem {
+                    Label("Places", systemImage: activeTab == .places ? "map.fill" : "map")
                 }
-            }
-            .padding(.horizontal, 6)
-            .padding(.top, compact ? 2 : 4)
-            .padding(.bottom, compact ? 2 : 2)
+                .tag(RootTab.places)
+
+            settingsTabStack
+                .tabItem {
+                    Label("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape")
+                }
+                .tag(RootTab.settings)
         }
-        .background(c.surface.opacity(0.92))
-        .background(.ultraThinMaterial)
-        .animation(.spring(response: 0.34, dampingFraction: 0.84), value: compact)
+        .piksTabBarMinimizeOnScroll(enabled: activeTab != .places)
     }
 
     // MARK: - iPad Sidebar Shell
@@ -877,87 +818,6 @@ public struct PiksAppShell: View {
         case .locked: return "Vault locked — tap to unlock"
         case .notSetup: return "Set up Encryption Vault"
         case .loading: return "Checking Vault"
-        }
-    }
-}
-
-/// Lightweight UIKit KVO observer attached inside any SwiftUI `ScrollView` to report
-/// vertical scroll offset at 120fps on iOS 17+ for the animated shrink-on-scroll bottom tab bar.
-struct PiksScrollBarObserver: UIViewRepresentable {
-    let onOffsetChange: @MainActor (CGFloat) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onOffsetChange: onOffsetChange)
-    }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = ObserverAnchorView()
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        view.onAttached = { [weak coordinator = context.coordinator] sv in
-            coordinator?.attach(to: sv)
-        }
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.onOffsetChange = onOffsetChange
-        if let anchor = uiView as? ObserverAnchorView {
-            anchor.tryFindScrollView()
-        }
-    }
-
-    final class ObserverAnchorView: UIView {
-        var onAttached: ((UIScrollView) -> Void)?
-        private weak var attachedScrollView: UIScrollView?
-
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            tryFindScrollView()
-        }
-
-        override func didMoveToSuperview() {
-            super.didMoveToSuperview()
-            tryFindScrollView()
-        }
-
-        func tryFindScrollView() {
-            guard attachedScrollView == nil else { return }
-            var cur: UIView? = superview
-            while let parent = cur {
-                if let sv = parent as? UIScrollView {
-                    attachedScrollView = sv
-                    onAttached?(sv)
-                    return
-                }
-                cur = parent.superview
-            }
-        }
-    }
-
-    final class Coordinator: NSObject {
-        var onOffsetChange: @MainActor (CGFloat) -> Void
-        private var observation: NSKeyValueObservation?
-        private weak var scrollView: UIScrollView?
-
-        init(onOffsetChange: @escaping @MainActor (CGFloat) -> Void) {
-            self.onOffsetChange = onOffsetChange
-        }
-
-        deinit {
-            observation?.invalidate()
-        }
-
-        func attach(to sv: UIScrollView) {
-            guard scrollView !== sv else { return }
-            observation?.invalidate()
-            scrollView = sv
-            observation = sv.observe(\.contentOffset, options: [.new]) { [weak self] scrollView, _ in
-                let offsetY = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
-                Task { @MainActor [weak self] in
-                    self?.onOffsetChange(offsetY)
-                }
-            }
         }
     }
 }

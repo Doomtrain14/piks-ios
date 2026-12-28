@@ -207,6 +207,11 @@ public struct GalleryScreen: View {
                             smartAlbumHeader(smart)
                         }
 
+                        PiksScrollBarObserver { y in
+                            vm.reportContentScroll(offsetY: y)
+                        }
+                        .frame(width: 0, height: 0)
+
                         // Album Detail Header (when viewing inside an album)
                         if let album = vm.selectedAlbum {
                             albumDetailHeader(album)
@@ -812,64 +817,129 @@ public struct GalleryScreen: View {
         .padding(.top, 10)
     }
 
-    // MARK: - Album Detail Header (title on its own line; owner / count + actions below)
+    // MARK: - Album Detail Header (clean square Album Cover + Title + Shared Member Avatars)
 
     private func albumDetailHeader(_ album: AlbumSummary) -> some View {
         let ownerName = album.ownerDisplayName ?? album.ownerUsername ?? "Owner"
         let desc = album.description.trimmingCharacters(in: .whitespacesAndNewlines)
         let itemCountText = "\(album.itemCount) \(album.itemCount == 1 ? "item" : "items")"
+        let coverRadius: CGFloat = vm.settings.roundedGridCorners ? 10 : 0
 
         return VStack(alignment: .leading, spacing: 10) {
-            // Row 1: single-line title (shrinks slightly before truncating) + overflow menu
-            HStack(alignment: .center, spacing: 8) {
-                Text(album.name)
-                    .font(.piks(22, weight: .bold))
-                    .foregroundStyle(c.ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.72)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            // Row 1: 54pt Album Cover + Title & subtitle + overflow menu
+            HStack(alignment: .center, spacing: 12) {
+                Button {
+                    if !album.isSharedWithMe && !visibleItems.isEmpty {
+                        PiksHaptics.tap()
+                        showAlbumCoverPicker = true
+                    }
+                } label: {
+                    ZStack {
+                        c.surfaceSubtle
+                        if let coverId = album.coverMediaId {
+                            PiksAlbumCoverView(
+                                coverMediaId: coverId,
+                                isEncrypted: album.coverIsEncrypted,
+                                prefetcher: vm.container.prefetcher,
+                                vaultUnlocked: vm.vault.isUnlocked(),
+                                shareKeyVersion: vm.vault.shareKeyVersion,
+                                maxPixelSize: 200
+                            )
+                        } else {
+                            Image(systemName: "photo.on.rectangle.angled")
+                                .font(.piks(.title3))
+                                .foregroundStyle(c.subtle)
+                        }
+                    }
+                    .frame(width: 54, height: 54)
+                    .clipShape(RoundedRectangle(cornerRadius: coverRadius))
+                    .overlay(RoundedRectangle(cornerRadius: coverRadius).stroke(c.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(album.name)
+                        .font(.piks(20, weight: .bold))
+                        .foregroundStyle(c.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                        .truncationMode(.tail)
+
+                    if !desc.isEmpty {
+                        Text(desc)
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.muted)
+                            .lineLimit(1)
+                    } else {
+                        Text(album.isSharedWithMe ? "Shared by \(ownerName) · \(itemCountText)" : itemCountText)
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.muted)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 albumOptionsMenu(album)
             }
 
-            // Row 2: owner photo / item count on the left, compact actions on the right
-            HStack(spacing: 10) {
-                if album.isSharedWithMe {
-                    if let ownerId = album.ownerId, !ownerId.isEmpty {
+            // Row 2: Shared member profile photo stack on left, compact actions on right
+            HStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    if album.isSharedWithMe, let ownerId = album.ownerId, !ownerId.isEmpty {
                         PiksAvatarView(
                             userId: ownerId,
                             displayName: ownerName,
                             hasAvatar: album.ownerHasAvatar ?? true,
                             avatarVersion: album.ownerAvatarUpdatedAt,
                             prefetcher: vm.container.prefetcher,
-                            size: 30
+                            size: 26
                         )
+                        .overlay(Circle().stroke(c.surface, lineWidth: 1.5))
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Shared by \(ownerName)")
-                            .font(.piks(13, weight: .semibold))
-                            .foregroundStyle(c.ink)
-                            .lineLimit(1)
-                        HStack(spacing: 0) {
-                            Text(itemCountText)
-                                .foregroundStyle(c.muted)
-                            if !album.allowDownload {
-                                Text(" · Downloads off")
-                                    .foregroundStyle(c.warning)
+
+                    if !album.sharedMembers.isEmpty {
+                        let shown = Array(album.sharedMembers.prefix(4))
+                        let extra = max(0, album.sharedMembers.count - shown.count)
+                        Button {
+                            if !album.isSharedWithMe {
+                                PiksHaptics.tap()
+                                vm.shareAlbumTarget = album
+                            }
+                        } label: {
+                            HStack(spacing: -7) {
+                                ForEach(shown) { member in
+                                    PiksAvatarView(
+                                        userId: member.userId,
+                                        displayName: member.displayName.isEmpty ? member.username : member.displayName,
+                                        hasAvatar: member.hasAvatar,
+                                        avatarVersion: member.avatarUpdatedAt,
+                                        prefetcher: vm.container.prefetcher,
+                                        size: 26
+                                    )
+                                    .overlay(Circle().stroke(c.surface, lineWidth: 1.5))
+                                }
+                                if extra > 0 {
+                                    Text("+\(extra)")
+                                        .font(.piks(.caption2, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                        .frame(width: 26, height: 26)
+                                        .background(c.surfaceSubtle)
+                                        .clipShape(Circle())
+                                        .overlay(Circle().stroke(c.surface, lineWidth: 1.5))
+                                }
                             }
                         }
-                        .font(.piks(11.5))
-                        .lineLimit(1)
+                        .buttonStyle(.plain)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text(album.isShared ? "\(itemCountText) · Shared" : itemCountText)
-                        .font(.piks(13, weight: .medium))
-                        .foregroundStyle(c.muted)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !desc.isEmpty || (!album.isSharedWithMe && album.sharedMembers.isEmpty) {
+                        Text(album.isSharedWithMe && !album.allowDownload ? "\(itemCountText) · Downloads off" : itemCountText)
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.muted)
+                            .lineLimit(1)
+                    }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if album.isShared || album.isSharedWithMe {
                     albumChatButton(album)
@@ -893,13 +963,6 @@ public struct GalleryScreen: View {
                         vm.shareAlbumTarget = album
                     }
                 }
-            }
-
-            if !desc.isEmpty {
-                Text(desc)
-                    .font(.piks(13))
-                    .foregroundStyle(c.muted)
-                    .lineLimit(3)
             }
         }
         .padding(.horizontal, 14)

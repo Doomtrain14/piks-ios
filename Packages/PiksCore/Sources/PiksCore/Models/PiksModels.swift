@@ -621,6 +621,43 @@ public struct WrappedAlbumShareKey: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct AlbumMemberAvatar: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let userId: String
+    public let username: String
+    public let displayName: String
+    public let hasAvatar: Bool
+    public let avatarUpdatedAt: String?
+
+    public var id: String { userId }
+
+    public init(
+        userId: String,
+        username: String,
+        displayName: String,
+        hasAvatar: Bool = false,
+        avatarUpdatedAt: String? = nil
+    ) {
+        self.userId = userId
+        self.username = username
+        self.displayName = displayName
+        self.hasAvatar = hasAvatar
+        self.avatarUpdatedAt = avatarUpdatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case userId, username, displayName, hasAvatar, avatarUpdatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userId = try c.decode(String.self, forKey: .userId)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? username
+        hasAvatar = try c.decodeIfPresent(Bool.self, forKey: .hasAvatar) ?? false
+        avatarUpdatedAt = try c.decodeIfPresent(String.self, forKey: .avatarUpdatedAt)
+    }
+}
+
 public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let id: String
     public let name: String
@@ -647,6 +684,7 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
     public let askVersion: Int
     public let needsKeySync: Bool
     public let recipientWrappedAsk: WrappedAlbumShareKey?
+    public let sharedMembers: [AlbumMemberAvatar]
 
     public init(
         id: String,
@@ -673,7 +711,8 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         ownerAskIvB64: String? = nil,
         askVersion: Int = 0,
         needsKeySync: Bool = false,
-        recipientWrappedAsk: WrappedAlbumShareKey? = nil
+        recipientWrappedAsk: WrappedAlbumShareKey? = nil,
+        sharedMembers: [AlbumMemberAvatar] = []
     ) {
         self.id = id
         self.name = name
@@ -700,13 +739,14 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         self.askVersion = askVersion
         self.needsKeySync = needsKeySync
         self.recipientWrappedAsk = recipientWrappedAsk
+        self.sharedMembers = sharedMembers
     }
 
     enum CodingKeys: String, CodingKey {
         case id, name, description, coverMediaId, coverIsEncrypted, itemCount, createdAt, updatedAt
         case isShared, shareCount, hasPublicLink, isSharedWithMe, ownerId, ownerUsername
         case ownerDisplayName, ownerHasAvatar, ownerAvatarUpdatedAt, canUpload, allowDownload, includeEncrypted, ownerWrappedAskB64
-        case ownerAskIvB64, askVersion, needsKeySync, recipientWrappedAsk
+        case ownerAskIvB64, askVersion, needsKeySync, recipientWrappedAsk, sharedMembers
     }
 
     public init(from decoder: Decoder) throws {
@@ -736,6 +776,7 @@ public struct AlbumSummary: Codable, Equatable, Hashable, Sendable, Identifiable
         askVersion = try c.decodeIfPresent(Int.self, forKey: .askVersion) ?? 0
         needsKeySync = try c.decodeIfPresent(Bool.self, forKey: .needsKeySync) ?? false
         recipientWrappedAsk = try c.decodeIfPresent(WrappedAlbumShareKey.self, forKey: .recipientWrappedAsk)
+        sharedMembers = try c.decodeIfPresent([AlbumMemberAvatar].self, forKey: .sharedMembers) ?? []
     }
 }
 

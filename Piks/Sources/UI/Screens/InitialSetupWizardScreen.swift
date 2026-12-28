@@ -252,71 +252,128 @@ public struct InitialSetupWizardScreen: View {
         }
     }
 
-    private var vaultStep: some View {
-        PiksCard {
-            Label("Zero-Knowledge Encryption", systemImage: "lock.shield.fill")
-                .font(.piks(16, weight: .bold))
-                .foregroundStyle(c.ink)
-            Text("Encrypt photos and videos on-device with PIKS1 AES-256-GCM before uploading so even the server cannot read them.")
-                .font(.piks(13))
-                .foregroundStyle(c.muted)
+    private func wizardIllustration(
+        primary: String,
+        secondary: String,
+        accent: String,
+        tint: Color
+    ) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14)
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(c.isDark ? 0.2 : 0.12), c.surfaceRaised],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(tint.opacity(0.24), lineWidth: 1))
 
-            if vm.user?.requireEncryption ?? true {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("End-to-End Encryption")
-                            .font(.piks(14, weight: .semibold))
-                            .foregroundStyle(c.ink)
-                        Text("Always enabled on this server.")
-                            .font(.piks(12))
-                            .foregroundStyle(c.muted)
+            Circle()
+                .fill(tint.opacity(0.08))
+                .frame(width: 128, height: 128)
+
+            HStack(spacing: 18) {
+                Image(systemName: secondary)
+                    .font(.piks(.title3))
+                    .foregroundStyle(c.muted)
+                    .frame(width: 40, height: 40)
+                    .background(c.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(c.border, lineWidth: 1))
+
+                Image(systemName: primary)
+                    .font(.piks(28, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 58, height: 58)
+                    .background(tint)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.24), lineWidth: 2))
+
+                Image(systemName: accent)
+                    .font(.piks(.title3))
+                    .foregroundStyle(tint)
+                    .frame(width: 40, height: 40)
+                    .background(c.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(c.border, lineWidth: 1))
+            }
+        }
+        .frame(height: 108)
+    }
+
+    private var vaultStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            wizardIllustration(primary: "lock.shield.fill", secondary: "photo", accent: "lock.fill", tint: c.success)
+
+            PiksCard {
+                Text("Private by Default")
+                    .font(.piks(.title3, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Text("Your photos are scrambled on your iPhone before they ever leave — only you can view them.")
+                    .font(.piks(.subheadline))
+                    .foregroundStyle(c.muted)
+
+                if vm.user?.requireEncryption ?? true {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Automatic Privacy Lock")
+                                .font(.piks(.subheadline, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            Text("Always on. Not even Piks or your storage provider can peek at your memories.")
+                                .font(.piks(.caption))
+                                .foregroundStyle(c.muted)
+                        }
+                        Spacer()
+                        Text("Always On")
+                            .font(.piks(.caption, weight: .semibold))
+                            .foregroundStyle(c.success)
                     }
-                    Spacer()
-                    Text("Enforced")
-                        .font(.piks(12, weight: .semibold))
+                } else {
+                    Toggle("Keep uploads private", isOn: $encryptByDefault)
+                        .font(.piks(.subheadline, weight: .medium))
+                        .tint(c.accent)
+                }
+
+                if vm.vault.status == .notSetup {
+                    if encryptByDefault {
+                        Text("Create your private passphrase below before tapping Continue.")
+                            .font(.piks(.caption, weight: .medium))
+                            .foregroundStyle(c.warning)
+                    }
+                    PiksPrimaryButton(title: "Create Private Passphrase", icon: "key.fill") {
+                        PiksHaptics.tap()
+                        vm.showVaultSetup = true
+                    }
+                } else if vm.vault.status == .locked {
+                    PiksSecondaryButton(title: "Unlock Private Library", icon: "lock.open") {
+                        PiksHaptics.tap()
+                        vm.showVaultUnlock = true
+                    }
+                } else {
+                    Label("You're all set — your private key is ready", systemImage: "checkmark.circle.fill")
+                        .font(.piks(.footnote, weight: .semibold))
                         .foregroundStyle(c.success)
                 }
-            } else {
-                Toggle("Encrypt new uploads by default", isOn: $encryptByDefault)
-                    .font(.piks(14, weight: .medium))
-                    .tint(c.accent)
-            }
-
-            if vm.vault.status == .notSetup {
-                if encryptByDefault {
-                    Text("Set your Vault passphrase below before pressing Continue.")
-                        .font(.piks(12.5, weight: .medium))
-                        .foregroundStyle(c.warning)
-                }
-                PiksPrimaryButton(title: "Set Vault Passphrase", icon: "key.fill") {
-                    PiksHaptics.tap()
-                    vm.showVaultSetup = true
-                }
-            } else if vm.vault.status == .locked {
-                PiksSecondaryButton(title: "Unlock Existing Vault", icon: "lock.open") {
-                    PiksHaptics.tap()
-                    vm.showVaultUnlock = true
-                }
-            } else {
-                Label("Vault is unlocked and ready", systemImage: "checkmark.circle.fill")
-                    .font(.piks(13.5, weight: .semibold))
-                    .foregroundStyle(c.success)
             }
         }
     }
 
     private var backupStep: some View {
-        PiksCard {
-            Label("Automatic Photo Backup", systemImage: "icloud.and.arrow.up.fill")
-                .font(.piks(16, weight: .bold))
-                .foregroundStyle(c.ink)
-            Text("Keep your iPhone photo albums backed up privately. Choose which albums to watch.")
-                .font(.piks(13))
-                .foregroundStyle(c.muted)
+        VStack(alignment: .leading, spacing: 12) {
+            wizardIllustration(primary: "icloud.and.arrow.up.fill", secondary: "iphone", accent: "checkmark.icloud.fill", tint: c.accent)
 
-            Toggle("Enable Auto Backup", isOn: $autoBackupEnabled)
-                .font(.piks(14, weight: .semibold))
-                .tint(c.accent)
+            PiksCard {
+                Text("Automatic Backup")
+                    .font(.piks(.title3, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Text("Save new memories safely to Piks without lifting a finger. Pick which iPhone albums you'd like to watch.")
+                    .font(.piks(.subheadline))
+                    .foregroundStyle(c.muted)
+
+                Toggle("Back up automatically", isOn: $autoBackupEnabled)
+                    .font(.piks(.subheadline, weight: .semibold))
+                    .tint(c.accent)
 
             if autoBackupEnabled {
                 Divider().background(c.border)
@@ -420,121 +477,142 @@ public struct InitialSetupWizardScreen: View {
                 }
             }
         }
+        }
     }
 
     private var cacheStep: some View {
-        PiksCard {
-            Label("Local Cache", systemImage: "externaldrive.fill")
-                .font(.piks(16, weight: .bold))
-                .foregroundStyle(c.ink)
-            Text("Keep thumbnails and viewed media snappy on-device.")
-                .font(.piks(13))
-                .foregroundStyle(c.muted)
+        VStack(alignment: .leading, spacing: 12) {
+            wizardIllustration(primary: "bolt.fill", secondary: "iphone", accent: "photo.stack", tint: c.accent)
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("App Media Cache (default 2 GB)")
-                    .font(.piks(13.5, weight: .semibold))
+            PiksCard {
+                Text("Fast Browsing")
+                    .font(.piks(.title3, weight: .bold))
                     .foregroundStyle(c.ink)
-                Text("Caches viewed photos and video chunks so replays don't re-download or re-decrypt.")
-                    .font(.piks(12))
+                Text("Piks keeps small temporary copies on your iPhone so scrolling feels instant, even on slow internet.")
+                    .font(.piks(.subheadline))
                     .foregroundStyle(c.muted)
-                PiksSegmentedBar(
-                    options: [(0, "Off"), (512, "512M"), (1024, "1G"), (2048, "2G"), (5120, "5G")],
-                    selected: maxCacheSizeMb
-                ) { maxCacheSizeMb = $0 }
-            }
 
-            Divider().background(c.border)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Photos & Videos Space (Recommended: 2 GB)")
+                        .font(.piks(.footnote, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                    Text("Keeps photos and videos you recently opened ready to view again without re-downloading.")
+                        .font(.piks(.caption))
+                        .foregroundStyle(c.muted)
+                    PiksSegmentedBar(
+                        options: [(0, "Off"), (512, "512M"), (1024, "1G"), (2048, "2G"), (5120, "5G")],
+                        selected: maxCacheSizeMb
+                    ) { maxCacheSizeMb = $0 }
+                }
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Thumbnail Cache (default 500 MB)")
-                    .font(.piks(13.5, weight: .semibold))
-                    .foregroundStyle(c.ink)
-                Text("Dedicated cache for gallery thumbnails so streaming videos never evict them. Encrypted thumbnails stay cached safely as ciphertext across Vault locks.")
-                    .font(.piks(12))
-                    .foregroundStyle(c.muted)
-                PiksSegmentedBar(
-                    options: [(0, "Off"), (100, "100M"), (250, "250M"), (500, "500M"), (1024, "1G")],
-                    selected: maxThumbCacheSizeMb
-                ) { maxThumbCacheSizeMb = $0 }
+                Divider().background(c.border)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Preview Thumbnails (Recommended: 500 MB)")
+                        .font(.piks(.footnote, weight: .semibold))
+                        .foregroundStyle(c.ink)
+                    Text("Keeps tiny gallery previews stored safely on your iPhone so your timeline loads immediately.")
+                        .font(.piks(.caption))
+                        .foregroundStyle(c.muted)
+                    PiksSegmentedBar(
+                        options: [(0, "Off"), (100, "100M"), (250, "250M"), (500, "500M"), (1024, "1G")],
+                        selected: maxThumbCacheSizeMb
+                    ) { maxThumbCacheSizeMb = $0 }
+                }
             }
         }
     }
 
     private var qualityStep: some View {
-        PiksCard {
-            Label("Upload Quality", systemImage: "sparkles")
-                .font(.piks(16, weight: .bold))
-                .foregroundStyle(c.ink)
-            Text("Storage Saver caps photos at 16 MP (JPEG 82%) and videos at 1080p H.264 while preserving EXIF metadata.")
-                .font(.piks(13))
+        VStack(alignment: .leading, spacing: 12) {
+            wizardIllustration(primary: "sparkles", secondary: "photo", accent: "externaldrive.fill", tint: c.accent)
+
+            PiksCard {
+                Text("Photo Quality & Space")
+                    .font(.piks(.title3, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Text("Keep exact camera files or gently slim them down so much more fits in your cloud storage.")
+                    .font(.piks(.subheadline))
+                    .foregroundStyle(c.muted)
+
+                PiksSegmentedBar(
+                    options: [(UploadQuality.storageSaver, "Storage Saver"), (UploadQuality.original, "Original")],
+                    selected: uploadQuality
+                ) { uploadQuality = $0 }
+
+                Text(
+                    uploadQuality == .storageSaver
+                        ? "Great everyday quality (crisp up to 16 MP photos & 1080p video) while using far less storage space."
+                        : "Saves the exact, untouched file straight from your camera with zero size reduction."
+                )
+                .font(.piks(.caption))
                 .foregroundStyle(c.muted)
 
-            PiksSegmentedBar(
-                options: [(UploadQuality.storageSaver, "Storage Saver"), (UploadQuality.original, "Original")],
-                selected: uploadQuality
-            ) { uploadQuality = $0 }
-
-            if uploadQuality == .storageSaver {
-                PiksSegmentedBar(
-                    options: [
-                        (StorageSaverTarget.imagesOnly, "Photos only"),
-                        (StorageSaverTarget.videosOnly, "Videos only"),
-                        (StorageSaverTarget.both, "Both"),
-                    ],
-                    selected: storageSaverTarget
-                ) { storageSaverTarget = $0 }
+                if uploadQuality == .storageSaver {
+                    PiksSegmentedBar(
+                        options: [
+                            (StorageSaverTarget.imagesOnly, "Photos only"),
+                            (StorageSaverTarget.videosOnly, "Videos only"),
+                            (StorageSaverTarget.both, "Both"),
+                        ],
+                        selected: storageSaverTarget
+                    ) { storageSaverTarget = $0 }
+                }
             }
         }
     }
 
     private var appLockStep: some View {
-        PiksCard {
-            Label("App Lock & \(vm.container.appLockManager.biometryDisplayName())", systemImage: "faceid")
-                .font(.piks(16, weight: .bold))
-                .foregroundStyle(c.ink)
-            Text("One PIN or biometric unlock protects both Piks and your zero-knowledge Encryption Vault.")
-                .font(.piks(13))
-                .foregroundStyle(c.muted)
+        VStack(alignment: .leading, spacing: 12) {
+            wizardIllustration(primary: "faceid", secondary: "iphone", accent: "lock.shield.fill", tint: c.accent)
 
-            if hasActiveAppLock {
-                Text("App & Vault Lock is already enabled with a saved PIN. To change or disable your PIN, go to Settings → App & Vault Lock.")
-                    .font(.piks(12.5))
+            PiksCard {
+                Text("Quick Unlock")
+                    .font(.piks(.title3, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Text("Add a simple PIN or \(vm.container.appLockManager.biometryDisplayName()) lock so nobody picking up your iPhone can open your private gallery.")
+                    .font(.piks(.subheadline))
                     .foregroundStyle(c.muted)
-                if vm.container.appLockManager.canUseBiometrics() {
-                    Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)
-                        .font(.piks(13.5)).tint(c.accent)
-                }
-            } else {
-                Toggle("Enable App & Vault Lock", isOn: Binding(
-                    get: { appLockEnabled },
-                    set: { v in
-                        appLockEnabled = v
-                        stepError = nil
-                    }
-                ))
-                .font(.piks(14, weight: .semibold))
-                .tint(c.accent)
 
-                if appLockEnabled {
-                    if hasExistingPin {
-                        Label("Existing App Lock PIN will be reused", systemImage: "checkmark.circle.fill")
-                            .font(.piks(12.5, weight: .medium))
-                            .foregroundStyle(c.success)
-                    } else {
-                        PiksPinField("Choose 4–6 digit PIN", text: $appLockPin)
-                            .onChange(of: appLockPin) { _, _ in stepError = nil }
-                        PiksPinField("Confirm PIN", text: $confirmAppLockPin)
-                            .onChange(of: confirmAppLockPin) { _, _ in stepError = nil }
-                        if !confirmAppLockPin.isEmpty && appLockPin != confirmAppLockPin {
-                            Text("PINs do not match")
-                                .font(.piks(12))
-                                .foregroundStyle(c.danger)
-                        }
-                    }
+                if hasActiveAppLock {
+                    Text("Quick Unlock is already set up with your saved PIN. You can change or turn it off anytime in Settings.")
+                        .font(.piks(.caption))
+                        .foregroundStyle(c.muted)
                     if vm.container.appLockManager.canUseBiometrics() {
                         Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)
-                            .font(.piks(13.5)).tint(c.accent)
+                            .font(.piks(.subheadline)).tint(c.accent)
+                    }
+                } else {
+                    Toggle("Lock Piks with PIN or \(vm.container.appLockManager.biometryDisplayName())", isOn: Binding(
+                        get: { appLockEnabled },
+                        set: { v in
+                            appLockEnabled = v
+                            stepError = nil
+                        }
+                    ))
+                    .font(.piks(.subheadline, weight: .semibold))
+                    .tint(c.accent)
+
+                    if appLockEnabled {
+                        if hasExistingPin {
+                            Label("Existing App Lock PIN will be reused", systemImage: "checkmark.circle.fill")
+                                .font(.piks(.caption, weight: .medium))
+                                .foregroundStyle(c.success)
+                        } else {
+                            PiksPinField("Choose 4–6 digit PIN", text: $appLockPin)
+                                .onChange(of: appLockPin) { _, _ in stepError = nil }
+                            PiksPinField("Confirm PIN", text: $confirmAppLockPin)
+                                .onChange(of: confirmAppLockPin) { _, _ in stepError = nil }
+                            if !confirmAppLockPin.isEmpty && appLockPin != confirmAppLockPin {
+                                Text("PINs do not match")
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.danger)
+                            }
+                        }
+                        if vm.container.appLockManager.canUseBiometrics() {
+                            Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)
+                                .font(.piks(.subheadline)).tint(c.accent)
+                        }
                     }
                 }
             }

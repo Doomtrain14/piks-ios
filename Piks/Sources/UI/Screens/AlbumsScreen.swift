@@ -38,6 +38,10 @@ public struct AlbumsScreen: View {
         vm.settings.albumGridColumns >= 3 ? 8 : 12
     }
 
+    private var albumCornerRadius: CGFloat {
+        vm.settings.roundedGridCorners ? 10 : 0
+    }
+
     private var albumColumns: [GridItem] {
         let count = PiksAdaptiveGrid.columns(base: vm.settings.albumGridColumns, width: contentWidth)
         return Array(repeating: GridItem(.flexible(), spacing: albumGridGap), count: count)
@@ -241,11 +245,8 @@ public struct AlbumsScreen: View {
                             }
                         }
 
-                        // On Device Folders section (unified 4:3 album cards matching Piks Cloud albums)
+                        // On Device Folders section (clean label without icon, matching Your Albums)
                         HStack(spacing: 8) {
-                            Image(systemName: "iphone")
-                                .font(.piks(.body, weight: .semibold))
-                                .foregroundStyle(c.accent)
                             Text("On Device Folders")
                                 .font(.piks(.headline, weight: .bold))
                                 .foregroundStyle(c.ink)
@@ -311,6 +312,7 @@ public struct AlbumsScreen: View {
                         }
                     }
                     .padding(14)
+                    .background(PiksScrollBarObserver { y in vm.reportContentScroll(offsetY: y) })
                 }
                 .refreshable {
                     await vm.loadAlbums()
@@ -461,8 +463,8 @@ public struct AlbumsScreen: View {
                 .padding(.vertical, 8)
             }
             .background(c.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: albumCornerRadius))
+            .overlay(RoundedRectangle(cornerRadius: albumCornerRadius).stroke(c.border, lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -566,8 +568,8 @@ public struct AlbumsScreen: View {
             .padding(.vertical, 8)
         }
         .background(c.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: albumCornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: albumCornerRadius).stroke(c.border, lineWidth: 1))
     }
 
     private func albumCard(_ album: AlbumSummary) -> some View {
@@ -703,8 +705,8 @@ public struct AlbumsScreen: View {
             .padding(.vertical, 8)
         }
         .background(c.surface)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: albumCornerRadius))
+        .overlay(RoundedRectangle(cornerRadius: albumCornerRadius).stroke(c.border, lineWidth: 1))
         .contextMenu {
             if !album.isSharedWithMe {
                 Button("Share Album", systemImage: "person.2") {

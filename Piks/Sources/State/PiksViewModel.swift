@@ -555,6 +555,34 @@ public final class PiksViewModel {
     public var pendingRecoveryKey: String? = nil
     private var pendingLegacyMigrationPassword: String? = nil
 
+    // Animated bottom tab bar shrink-on-scroll state (iOS iPhone)
+    public var isBottomBarCompact: Bool = false
+    @ObservationIgnored private var lastReportedScrollY: CGFloat = 0
+
+    public func reportContentScroll(offsetY: CGFloat) {
+        let clamped = max(0, offsetY)
+        if clamped <= 16 {
+            if isBottomBarCompact {
+                isBottomBarCompact = false
+            }
+            lastReportedScrollY = clamped
+            return
+        }
+        if clamped > 48 && clamped > lastReportedScrollY + 8 {
+            if !isBottomBarCompact {
+                isBottomBarCompact = true
+            }
+        }
+        lastReportedScrollY = clamped
+    }
+
+    public func expandBottomBar() {
+        lastReportedScrollY = 0
+        if isBottomBarCompact {
+            isBottomBarCompact = false
+        }
+    }
+
     public var isMandatoryVaultSetupActive: Bool {
         if pendingRecoveryKey != nil { return true }
         guard let u = user, u.requireEncryption else { return false }

@@ -113,6 +113,14 @@ public struct OnDeviceFolderDetailView: View {
                             }
                             .buttonStyle(.plain)
 
+                            if let coverId = folder.coverAssetLocalId {
+                                let headerRadius: CGFloat = vm.settings.roundedGridCorners ? 8 : 0
+                                LocalPhotoAssetThumb(localIdentifier: coverId, size: CGSize(width: 120, height: 120))
+                                    .frame(width: 44, height: 44)
+                                    .clipShape(RoundedRectangle(cornerRadius: headerRadius))
+                                    .overlay(RoundedRectangle(cornerRadius: headerRadius).stroke(c.border, lineWidth: 1))
+                            }
+
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(folder.displayName)
                                     .font(.piks(.title3, weight: .bold))
@@ -229,6 +237,7 @@ public struct OnDeviceFolderDetailView: View {
                         .padding(.bottom, 24)
                     }
                 }
+                .background(PiksScrollBarObserver { y in vm.reportContentScroll(offsetY: y) })
             }
             .background(c.canvas)
             .onGeometryChange(for: CGFloat.self) { proxy in

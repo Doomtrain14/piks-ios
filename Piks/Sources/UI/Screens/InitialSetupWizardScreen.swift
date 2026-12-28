@@ -493,24 +493,20 @@ public struct InitialSetupWizardScreen: View {
             Label("App Lock & \(vm.container.appLockManager.biometryDisplayName())", systemImage: "faceid")
                 .font(.piks(16, weight: .bold))
                 .foregroundStyle(c.ink)
-            Text("Protect Piks with a 4–6 digit PIN and optional biometrics.")
+            Text("One PIN or biometric unlock protects both Piks and your zero-knowledge Encryption Vault.")
                 .font(.piks(13))
                 .foregroundStyle(c.muted)
 
             if hasActiveAppLock {
-                Text("App Lock is already enabled with a saved PIN. To change or disable your PIN, go to Settings → App Lock.")
+                Text("App & Vault Lock is already enabled with a saved PIN. To change or disable your PIN, go to Settings → App & Vault Lock.")
                     .font(.piks(12.5))
                     .foregroundStyle(c.muted)
                 if vm.container.appLockManager.canUseBiometrics() {
                     Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)
                         .font(.piks(13.5)).tint(c.accent)
                 }
-                if vm.vault.isUnlocked() {
-                    Toggle("Also unlock Vault on App Lock unlock", isOn: $linkVaultUnlock)
-                        .font(.piks(13.5)).tint(c.accent)
-                }
             } else {
-                Toggle("Enable App Lock", isOn: Binding(
+                Toggle("Enable App & Vault Lock", isOn: Binding(
                     get: { appLockEnabled },
                     set: { v in
                         appLockEnabled = v
@@ -540,17 +536,7 @@ public struct InitialSetupWizardScreen: View {
                         Toggle("Unlock with \(vm.container.appLockManager.biometryDisplayName())", isOn: $biometricEnabled)
                             .font(.piks(13.5)).tint(c.accent)
                     }
-                    if vm.vault.isUnlocked() {
-                        Toggle("Also unlock Vault on App Lock unlock", isOn: $linkVaultUnlock)
-                            .font(.piks(13.5)).tint(c.accent)
-                    }
                 }
-            }
-
-            if vm.vault.isUnlocked() && vm.container.appLockManager.canUseBiometrics() {
-                Divider().background(c.border)
-                Toggle("1-tap \(vm.container.appLockManager.biometryDisplayName()) Vault unlock", isOn: $biometricVaultUnlock)
-                    .font(.piks(13.5)).tint(c.accent)
             }
         }
     }

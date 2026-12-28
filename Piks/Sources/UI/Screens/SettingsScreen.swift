@@ -612,10 +612,10 @@ public struct SettingsScreen: View {
         }()
 
         let appLockSubtitle: String = {
-            if !lockCfg.enabled { return "PIN & biometric unlock" }
+            if !lockCfg.enabled { return "PIN & biometric unlock for App & Vault" }
             var parts = ["PIN"]
             if lockCfg.biometricEnabled && canBio { parts[0] += " & \(vm.container.appLockManager.biometryDisplayName())" }
-            if lockCfg.linkVaultUnlock && vm.vault.status != .notSetup { parts.append("Vault") }
+            parts.append("Unlocks App & Vault")
             switch lockCfg.timeoutSeconds {
             case 0: parts.append("Immediate")
             case 30: parts.append("After 30s")
@@ -641,7 +641,7 @@ public struct SettingsScreen: View {
 
             settingsNavRow(
                 icon: "iphone",
-                title: "App Lock",
+                title: "App & Vault Lock",
                 subtitle: appLockSubtitle,
                 badge: lockCfg.enabled ? ("ON", c.accentInk, c.accentSoft) : ("OFF", c.subtle, c.surfaceSubtle)
             ) {
@@ -1301,21 +1301,6 @@ public struct SettingsScreen: View {
 
                     Rectangle().fill(c.border).frame(height: 1)
 
-                    if vm.container.appLockManager.canUseBiometrics() && vm.vault.status != .notSetup {
-                        Toggle(isOn: Binding(
-                            get: { vm.vault.biometricVaultEnabled },
-                            set: { on in vm.requestEnableBiometricVaultUnlock(on) }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Biometric Vault Unlock").font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
-                                Text("1-tap unlock with \(vm.container.appLockManager.biometryDisplayName())")
-                                    .font(.piks(11.5)).foregroundStyle(c.subtle)
-                            }
-                        }
-                        .tint(c.accent)
-                        Rectangle().fill(c.border).frame(height: 1)
-                    }
-
                     if vm.user?.requireEncryption ?? true {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -1343,15 +1328,9 @@ public struct SettingsScreen: View {
 
                     Rectangle().fill(c.border).frame(height: 1)
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Auto-lock timeout").font(.piks(12, weight: .medium)).foregroundStyle(c.muted)
-                        PiksSegmentedBar(
-                            options: [(5, "5m"), (15, "15m"), (30, "30m"), (60, "60m"), (0, "Never")],
-                            selected: vm.user?.autoLockMinutes ?? 30
-                        ) { mins in
-                            Task { await vm.updateAutoLockMinutes(mins) }
-                        }
-                    }
+                    Text("Vault unlock is unified with App & Vault Lock. Enable PIN or \(vm.container.appLockManager.biometryDisplayName()) under App & Vault Lock to protect both Piks and your encrypted media.")
+                        .font(.piks(12))
+                        .foregroundStyle(c.muted)
                 }
                 .padding(20)
             }
@@ -1371,6 +1350,10 @@ public struct SettingsScreen: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    Text("One unlock secures both Piks and your zero-knowledge Encryption Vault.")
+                        .font(.piks(12.5))
+                        .foregroundStyle(c.muted)
+
                     Toggle(isOn: Binding(
                         get: { lockCfg.biometricEnabled && canBio },
                         set: { v in vm.settings.updateAppLockSettings { $0.biometricEnabled = v } }
@@ -1378,28 +1361,12 @@ public struct SettingsScreen: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Unlock with \(vm.container.appLockManager.biometryDisplayName())")
                                 .font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
-                            Text(canBio ? "Face ID or Touch ID unlock" : "No biometrics enrolled on device")
+                            Text(canBio ? "Face ID or Touch ID unlock for App & Vault" : "No biometrics enrolled on device")
                                 .font(.piks(11.5)).foregroundStyle(c.subtle)
                         }
                     }
                     .disabled(!canBio)
                     .tint(c.accent)
-
-                    if vm.vault.status != .notSetup {
-                        Rectangle().fill(c.border).frame(height: 1)
-                        Toggle(isOn: Binding(
-                            get: { lockCfg.linkVaultUnlock },
-                            set: { v in vm.requestLinkVaultToAppLock(v) }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Unlock Vault with App Lock")
-                                    .font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
-                                Text("Also unlock encrypted media when unlocking Piks with PIN or Biometrics")
-                                    .font(.piks(11.5)).foregroundStyle(c.subtle)
-                            }
-                        }
-                        .tint(c.accent)
-                    }
 
                     Rectangle().fill(c.border).frame(height: 1)
 
@@ -1435,14 +1402,13 @@ public struct SettingsScreen: View {
                                 $0.enabled = false
                                 $0.linkVaultUnlock = false
                             }
-                            vm.vault.disableAppLockVaultLink()
                         }
                     }
                 }
                 .padding(20)
             }
             .background(c.surface)
-            .navigationTitle("App Lock")
+            .navigationTitle("App & Vault Lock")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { showAppLockSheet = false } }
@@ -1709,7 +1675,6 @@ public struct SettingsScreen: View {
                                 $0.enabled = false
                                 $0.linkVaultUnlock = false
                             }
-                            vm.vault.disableAppLockVaultLink()
                             vm.container.appLockManager.clearPin()
                             vm.showToast("App Lock disabled")
                             pinSheetMode = nil

@@ -350,13 +350,21 @@ public final class VaultManager: @unchecked Sendable {
     }
 
     @discardableResult
+    public func hasPersistedDeviceVaultKey() -> Bool {
+        keychain.contains(key: Self.keyAppLockMk) ||
+            keychain.contains(key: Self.keyBiometricVaultMk) ||
+            keychain.contains(key: Self.keyBackgroundMk)
+    }
+
     public func unlockFromAppLockLink() -> Bool {
         if getMasterKeyCopy() != nil {
             Task { @MainActor in self.status = .unlocked }
             scheduleAutoLock()
             return true
         }
-        guard let persistedMk = keychain.getData(forKey: Self.keyAppLockMk) else { return false }
+        guard let persistedMk = keychain.getData(forKey: Self.keyAppLockMk)
+            ?? keychain.getData(forKey: Self.keyBiometricVaultMk)
+            ?? keychain.getData(forKey: Self.keyBackgroundMk) else { return false }
         setRamKeys(persistedMk)
         Task { @MainActor in self.status = .unlocked }
         scheduleAutoLock()
@@ -706,6 +714,10 @@ public final class VaultManager: @unchecked Sendable {
         masterKey = Data(mk)
         dedupKey = dk
         lock.unlock()
+        // Always persist Keychain-wrapped copy so unified App & Vault Lock and background backups work seamlessly (wiped on logout)
+        _ = keychain.setData(mk, forKey: Self.keyAppLockMk)
+        _ = keychain.setData(mk, forKey: Self.keyBackgroundMk)
+        Task { @MainActor in self.backgroundKeyPersisted = true }
     }
 
     private func clearRamKeys(notifyMeta: Bool = true) {

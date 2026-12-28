@@ -27,13 +27,34 @@ public struct DeviceMediaFolder: Equatable, Identifiable, Sendable {
     }
 }
 
-public struct ScannedDeviceAsset: Sendable {
+public struct ScannedDeviceAsset: Equatable, Identifiable, Sendable {
     public let localIdentifier: String
     public let displayName: String
     public let mimeType: String
     public let mediaType: String // "photo" | "video"
     public let fileSize: Int64
     public let dateModifiedSec: Int64
+    public let durationSec: Double?
+
+    public var id: String { localIdentifier }
+
+    public init(
+        localIdentifier: String,
+        displayName: String,
+        mimeType: String,
+        mediaType: String,
+        fileSize: Int64,
+        dateModifiedSec: Int64,
+        durationSec: Double? = nil
+    ) {
+        self.localIdentifier = localIdentifier
+        self.displayName = displayName
+        self.mimeType = mimeType
+        self.mediaType = mediaType
+        self.fileSize = fileSize
+        self.dateModifiedSec = dateModifiedSec
+        self.durationSec = durationSec
+    }
 }
 
 /// PhotoKit-backed device album discovery, unbacked-up asset scanning, and live change observer.
@@ -165,10 +186,74 @@ public final class DeviceMediaScanner: NSObject, PHPhotoLibraryChangeObserver, @
                     mimeType: mime,
                     mediaType: asset.mediaType == .video ? "video" : "photo",
                     fileSize: 0,
-                    dateModifiedSec: modSec
+                    dateModifiedSec: modSec,
+                    durationSec: asset.mediaType == .video && asset.duration > 0 ? asset.duration : nil
                 ))
             }
         }
         return results
+    }
+
+    public static func listAssetsInFolder(
+        bucketId: String,
+        includeVideos: Bool = true,
+        limit: Int = 500
+    ) -> [ScannedDeviceAsset] {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited else { return [] }
+
+        let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [bucketId], options: nil)
+        guard let col = collections.firstObject else { return [] }
+
+        let fetchOpts = PHFetchOptions()
+        fetchOpts.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        if !includeVideos {
+            fetchOpts.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
+        }
+
+        var results: [ScannedDeviceAsset] = []
+        let assets = PHAsset.fetchAssets(in: col, options: fetchOpts)
+        assets.enumerateObjects { asset, _, stop in
+            if results.count >= limit {
+                stop.pointee = true
+                return
+            }
+            guard asset.mediaType == .image || (includeVideos && asset.mediaType == .video) else { return }
+            let lid = asset.localIdentifier
+            let resources = PHAssetResource.assetResources(for: asset)
+            let primary = resources.first(where: { $0.type == .photo || $0.type == .video || $0.type == .fullSizePhoto || $0.type == .fullSizeVideo }) ?? resources.first
+            let filename = primary?.originalFilename ?? (asset.mediaType == .video ? "video.mp4" : "photo.jpg")
+            let mime = primary.flatMap { UTType($0.uniformTypeIdentifier)?.preferredMIMEType }
+                ?? (asset.mediaType == .video ? "video/mp4" : "image/jpeg")
+            let modSec = Int64((asset.modificationDate ?? asset.creationDate ?? Date()).timeIntervalSince1970)
+            results.append(ScannedDeviceAsset(
+                localIdentifier: lid,
+                displayName: filename,
+                mimeType: mime,
+                mediaType: asset.mediaType == .video ? "video" : "photo",
+                fileSize: 0,
+                dateModifiedSec: modSec,
+                durationSec: asset.mediaType == .video && asset.duration > 0 ? asset.duration : nil
+            ))
+        }
+        return results
+    }
+
+    public static func listAssetIdsByFolder(bucketIds: [String]) -> [String: Set<String>] {
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited, !bucketIds.isEmpty else { return [:] }
+        var map: [String: Set<String>] = [:]
+        let collections = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: bucketIds, options: nil)
+        collections.enumerateObjects { col, _, _ in
+            var ids = Set<String>()
+            let assets = PHAsset.fetchAssets(in: col, options: nil)
+            assets.enumerateObjects { asset, _, _ in
+                if asset.mediaType == .image || asset.mediaType == .video {
+                    ids.insert(asset.localIdentifier)
+                }
+            }
+            map[col.localIdentifier] = ids
+        }
+        return map
     }
 }

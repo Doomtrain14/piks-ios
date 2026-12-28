@@ -191,6 +191,7 @@ public struct GalleryScreen: View {
     }
 
     public var body: some View {
+        let showSourceTabs = vm.section == .photos && vm.selectedAlbumId == nil
         let (dayGroups, flatIds) = timelineCache.resolve(for: visibleItems)
         let layoutConfig = GalleryGridLayoutConfig(
             columns: effectiveColumnCount,
@@ -198,6 +199,22 @@ public struct GalleryScreen: View {
             aspectRatio: (vm.settings.gridAspect == .portrait) ? 0.75 : 1.0
         )
 
+        VStack(spacing: 0) {
+            if showSourceTabs {
+                PiksSegmentedBar(
+                    options: [(.piksCloud, "Piks Cloud"), (.onDevice, "On Device")],
+                    selected: vm.photosTab
+                ) { tab in
+                    PiksHaptics.tick()
+                    vm.selectPhotosTab(tab)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+
+            if showSourceTabs && vm.photosTab == .onDevice {
+                OnDeviceGalleryView(vm: vm)
+            } else {
         ZStack(alignment: .bottom) {
             ZStack(alignment: .trailing) {
                 ScrollView {
@@ -402,6 +419,8 @@ public struct GalleryScreen: View {
         .onDisappear {
             scrubberModel.cancelTimers()
         }
+            }
+        }
     }
 
     // MARK: - Month Break Header
@@ -483,7 +502,7 @@ public struct GalleryScreen: View {
 
         // Progressively drop non-essential badges on small tiles so thumbnails stay crisp and clean
         let showAlbum = !isLocked && tileW >= 78 && vm.selectedAlbumId == nil && !(item.albumIds?.isEmpty ?? true)
-        let showShield = !isLocked && tileW >= 64 && item.isEncrypted && vaultUnlocked
+        let showCloudBadge = !isLocked && tileW >= 64
         let showHeart = !isLocked && tileW >= 54 && item.isFavorite && !selectionMode
         let showDurationText = tileW >= 54
         let showTrashBadge = vm.section == .trash && tileW >= 54
@@ -519,17 +538,21 @@ public struct GalleryScreen: View {
                         }
 
                         VStack(spacing: 0) {
-                            // Top row: translucent encrypted shield + album membership (top-left), favorite heart (top-right)
-                            if showShield || showAlbum || showHeart {
+                            // Top row: cloud-sync status + album membership (top-left), favorite heart (top-right)
+                            if showCloudBadge || showAlbum || showHeart {
                                 HStack(alignment: .top, spacing: 2) {
-                                    if showShield || showAlbum {
+                                    if showCloudBadge || showAlbum {
                                         HStack(spacing: 3) {
-                                            if showShield {
-                                                Image(systemName: "shield")
+                                            if showCloudBadge {
+                                                let isSynced = item.storageStatus == "synced"
+                                                let isPending = item.storageStatus == "staging" || item.storageStatus == "syncing" || item.storageStatus == "pending"
+                                                let cloudIcon = isSynced ? "checkmark.icloud" : (isPending ? "icloud.and.arrow.up" : "exclamationmark.icloud")
+                                                let cloudTint: Color = isSynced ? .white.opacity(0.85) : (isPending ? c.accent : c.warning)
+                                                Image(systemName: cloudIcon)
                                                     .font(.system(size: ultraCompact ? 9.5 : 11, weight: .semibold))
-                                                    .foregroundStyle(.white.opacity(0.75))
+                                                    .foregroundStyle(cloudTint)
                                                     .frame(width: ultraCompact ? 15 : 18, height: ultraCompact ? 15 : 18)
-                                                    .background(.black.opacity(0.24))
+                                                    .background(.black.opacity(0.28))
                                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                                             }
                                             if showAlbum {

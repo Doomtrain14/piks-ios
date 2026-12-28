@@ -104,6 +104,11 @@ public struct PasswordPromptRequest: Identifiable {
     public let onVerify: (String) async throws -> Void
 }
 
+public enum PhotosSourceTab: String, Equatable, Hashable, Sendable {
+    case piksCloud
+    case onDevice
+}
+
 public struct InitialSetupConfig: Sendable {
     public let encryptByDefault: Bool
     public let autoBackupEnabled: Bool
@@ -628,12 +633,19 @@ public final class PiksViewModel {
     public var passwordPromptError: String? = nil
     public var passwordPromptSubmitting = false
 
-    // Upload Queue & Backup
+    // Upload Queue, On Device browser & Backup
+    public var photosTab: PhotosSourceTab = .piksCloud
     public var uploadQueue: [UploadTaskEntity] = []
     public var pendingUploadCount: Int = 0
     public var backedUpCount: Int = 0
+    public var backedUpLocalIds: Set<String> = []
+    public var activeUploadLocalIds: Set<String> = []
     public var savedBackupFolders: [BackupFolderEntity] = []
     public var deviceFolders: [DeviceMediaFolder] = []
+    public var onDeviceFolderAssetIds: [String: Set<String>] = [:]
+    public var selectedOnDeviceFolder: DeviceMediaFolder? = nil
+    public var onDeviceFolderItems: [ScannedDeviceAsset] = []
+    public var loadingOnDeviceFolderItems = false
     public var loadingFolders = false
     public var localCleanupScan = LocalCleanupScanResult()
     public var scanningLocalCleanup = false
@@ -837,12 +849,22 @@ public final class PiksViewModel {
         isAppActive = true
         endBackgroundStreamTask()
         let lockCfg = settings.appLockSettings
-        if lockCfg.enabled && container.appLockManager.hasPin() && container.appLockManager.shouldLockOnForeground(timeoutSeconds: lockCfg.timeoutSeconds) {
+        let appLockActive = lockCfg.enabled && container.appLockManager.hasPin()
+        if appLockActive && container.appLockManager.shouldLockOnForeground(timeoutSeconds: lockCfg.timeoutSeconds) {
+            vault.lockVault()
             isAppLocked = true
         }
         if vault.checkAutoLockExpiration() {
             refreshCacheStats()
-            showToast("Vault auto-locked")
+            if appLockActive {
+                isAppLocked = true
+            } else if vault.hasPersistedDeviceVaultKey() {
+                if vault.unlockFromAppLockLink() {
+                    onVaultUnlocked()
+                }
+            } else {
+                showToast("Vault auto-locked")
+            }
         }
         if settings.backupSettings.autoBackupEnabled && user != nil {
             container.mediaScanner.startObserving()
@@ -1449,6 +1471,13 @@ public final class PiksViewModel {
         }
 
         await vault.refreshFromServer(autoLockMins: profile.autoLockMinutes)
+        // Unified App & Vault Lock: when App Lock isn't currently locking the UI,
+        // silently restore the Keychain-wrapped Vault key so there is no redundant Vault Unlock prompt.
+        if !isAppLocked && vault.status == .locked && vault.hasPersistedDeviceVaultKey() {
+            if vault.unlockFromAppLockLink() {
+                onVaultUnlocked()
+            }
+        }
         if pendingRecoveryKey != nil || (profile.requireEncryption && vault.status == .notSetup && !showInitialSetupWizard) {
             showVaultSetup = true
         }
@@ -2582,13 +2611,125 @@ public final class PiksViewModel {
         defer { loadingFolders = false }
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status == .notDetermined {
+            container.appLockManager.suppressNextLockOnce()
             _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         }
-        let discovered = await Task.detached(priority: .userInitiated) {
-            DeviceMediaScanner.discoverFolders()
+        let (discovered, idsByFolder) = await Task.detached(priority: .userInitiated) {
+            let folders = DeviceMediaScanner.discoverFolders()
+            let ids = DeviceMediaScanner.listAssetIdsByFolder(bucketIds: folders.map(\.bucketId))
+            return (folders, ids)
         }.value
         deviceFolders = discovered
+        onDeviceFolderAssetIds = idsByFolder
         refreshLocalDbSnapshots()
+    }
+
+    public func selectPhotosTab(_ tab: PhotosSourceTab) {
+        photosTab = tab
+        if tab == .onDevice {
+            Task {
+                await loadDeviceFolders()
+                if let selected = selectedOnDeviceFolder {
+                    await openOnDeviceFolder(selected)
+                }
+            }
+        }
+    }
+
+    public func openOnDeviceFolder(_ folder: DeviceMediaFolder) async {
+        selectedOnDeviceFolder = folder
+        loadingOnDeviceFolderItems = true
+        let entries = await Task.detached(priority: .userInitiated) {
+            DeviceMediaScanner.listAssetsInFolder(bucketId: folder.bucketId, includeVideos: true)
+        }.value
+        selectedOnDeviceFolder = DeviceMediaFolder(
+            bucketId: folder.bucketId,
+            displayName: folder.displayName,
+            relativePath: folder.relativePath,
+            itemCount: entries.count,
+            coverAssetLocalId: entries.first?.localIdentifier ?? folder.coverAssetLocalId
+        )
+        onDeviceFolderItems = entries
+        loadingOnDeviceFolderItems = false
+        refreshLocalDbSnapshots()
+    }
+
+    public func closeOnDeviceFolder() {
+        selectedOnDeviceFolder = nil
+        onDeviceFolderItems = []
+        Task { await loadDeviceFolders() }
+    }
+
+    public func setOnDeviceFolderAutoSync(_ folder: DeviceMediaFolder, enabled: Bool) {
+        toggleBackupFolder(folder, enabled: enabled)
+        if enabled {
+            if !settings.backupSettings.autoBackupEnabled {
+                settings.updateBackupSettings {
+                    $0.autoBackupEnabled = true
+                    $0.encryptAutoBackup = true
+                }
+            }
+            container.mediaScanner.startObserving()
+            triggerManualBackupScan()
+            showToast("Syncing \"\(folder.displayName)\" to Piks")
+        } else {
+            showToast("Stopped auto-sync for \"\(folder.displayName)\"")
+        }
+    }
+
+    public func syncOnDeviceFolderToPiks(_ folder: DeviceMediaFolder) {
+        Task {
+            let entries = await Task.detached(priority: .userInitiated) {
+                DeviceMediaScanner.listAssetsInFolder(bucketId: folder.bucketId, includeVideos: true)
+            }.value
+            syncOnDeviceAssetsToPiks(entries, label: folder.displayName)
+        }
+    }
+
+    public func syncOnDeviceAssetsToPiks(_ assets: [ScannedDeviceAsset], label: String? = nil) {
+        guard !assets.isEmpty else { return }
+        let shouldEncrypt = (user?.requireEncryption ?? true) || (user?.encryptByDefault ?? true) || settings.backupSettings.encryptAutoBackup
+        if shouldEncrypt && !vault.isUnlocked() {
+            if !vault.unlockFromAppLockLink() {
+                showVaultUnlock = true
+                showToast("Unlock your Vault to sync encrypted media to Piks")
+                return
+            }
+        }
+        let cfg = settings.backupSettings
+        Task.detached(priority: .userInitiated) { [container] in
+            let backedUp = container.database.getAllBackedUpIds()
+            var newTasks: [UploadTaskEntity] = []
+            for asset in assets {
+                if backedUp.contains(asset.localIdentifier) { continue }
+                if container.database.isAssetQueued(asset.localIdentifier) { continue }
+                newTasks.append(UploadTaskEntity(
+                    uriString: "phasset://\(asset.localIdentifier)",
+                    displayName: asset.displayName,
+                    mimeType: asset.mimeType,
+                    mediaType: asset.mediaType,
+                    fileSize: asset.fileSize,
+                    assetLocalId: asset.localIdentifier,
+                    dateModifiedSec: asset.dateModifiedSec,
+                    encrypt: shouldEncrypt,
+                    compress: cfg.shouldCompress(mediaType: asset.mediaType),
+                    albumId: nil,
+                    origin: UploadOrigin.manual
+                ))
+            }
+            if !newTasks.isEmpty {
+                container.database.insertTasks(newTasks)
+                container.backupCoordinator.triggerQueueProcessing(force: true)
+            }
+            await MainActor.run { [weak self] in
+                self?.refreshLocalDbSnapshots()
+                if newTasks.isEmpty {
+                    self?.showToast(label != nil ? "\"\(label!)\" is already synced to Piks" : "Already synced to Piks")
+                } else {
+                    self?.showToast("Syncing \(newTasks.count) item\(newTasks.count == 1 ? "" : "s") to Piks…")
+                }
+            }
+        }
     }
 
     public func requestPhotosPermissionAndEnableDefaultFolders() async {
@@ -2806,11 +2947,21 @@ public final class PiksViewModel {
     }
 
     public func handleVaultAction() {
+        let hasAppLock = settings.appLockSettings.enabled && container.appLockManager.hasPin()
         switch vault.status {
         case .notSetup: showVaultSetup = true
-        case .locked: showVaultUnlock = true
+        case .locked:
+            if hasAppLock && vault.hasPersistedDeviceVaultKey() {
+                isAppLocked = true
+            } else {
+                showVaultUnlock = true
+            }
         case .unlocked:
-            lockVault()
+            if hasAppLock {
+                lockAppNow()
+            } else {
+                lockVault()
+            }
         case .loading: break
         }
     }
@@ -2823,6 +2974,8 @@ public final class PiksViewModel {
 
     public func lockAppNow() {
         if settings.appLockSettings.enabled && container.appLockManager.hasPin() {
+            vault.lockVault()
+            refreshCacheStats()
             isAppLocked = true
         }
     }
@@ -3073,7 +3226,8 @@ public final class PiksViewModel {
             container.appLockManager.playUnlockChime()
         }
         isAppLocked = false
-        if settings.appLockSettings.linkVaultUnlock {
+        // Unified unlock: unlocking App Lock always restores the Keychain-wrapped Vault key in one step
+        if !vault.isUnlocked() && vault.hasPersistedDeviceVaultKey() {
             if vault.unlockFromAppLockLink() {
                 onVaultUnlocked()
             }
@@ -3203,9 +3357,16 @@ public final class PiksViewModel {
     }
 
     public func refreshLocalDbSnapshots() {
-        uploadQueue = container.database.getAllTasks()
+        let tasks = container.database.getAllTasks()
+        uploadQueue = tasks
         pendingUploadCount = container.database.getPendingCount()
-        backedUpCount = container.database.getBackedUpCount()
+        let backedIds = container.database.getAllBackedUpIds()
+        backedUpLocalIds = backedIds
+        backedUpCount = backedIds.count
+        activeUploadLocalIds = Set(tasks.compactMap { task in
+            guard !UploadTaskStatus.isFinished(task.status) else { return nil }
+            return task.assetLocalId
+        })
         savedBackupFolders = container.database.getAllBackupFolders()
     }
 

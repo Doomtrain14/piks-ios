@@ -715,8 +715,8 @@ public final class VaultManager: @unchecked Sendable {
         dedupKey = dk
         lock.unlock()
         // Always persist Keychain-wrapped copy so unified App & Vault Lock and background backups work seamlessly (wiped on logout)
-        _ = keychain.setData(mk, forKey: Self.keyAppLockMk)
-        _ = keychain.setData(mk, forKey: Self.keyBackgroundMk)
+        keychain.putData(mk, forKey: Self.keyAppLockMk)
+        keychain.putData(mk, forKey: Self.keyBackgroundMk)
         Task { @MainActor in self.backgroundKeyPersisted = true }
     }
 

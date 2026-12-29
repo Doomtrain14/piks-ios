@@ -655,7 +655,7 @@ public struct InitialSetupWizardScreen: View {
                         .background(c.accentSoft)
                         .clipShape(Capsule())
                 }
-                Text("Find photos by what's in them — like \"sunset\", \"receipt\", \"cat\", or words inside screenshots. Everything runs 100% on your iPhone with no cloud AI, no tracking, and zero censorship.")
+                Text("Find photos and videos by what's in them — like \"sunset\", \"receipt\", \"cat\", or words & QR codes inside screenshots. Everything runs 100% on your iPhone with no cloud AI, no tracking, and zero keyword blocks.")
                     .font(.piks(.subheadline))
                     .foregroundStyle(c.muted)
 

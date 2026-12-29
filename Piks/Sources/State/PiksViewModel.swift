@@ -1901,8 +1901,8 @@ public final class PiksViewModel {
                 return
             }
             if showToastMessage { showToast("Scanning full library for indexing…") }
-            // Paginate the ENTIRE cloud library (not just page 1) so older photos like QR codes & family pics are all indexed!
-            var allPhotos: [MediaItem] = []
+            // Paginate the ENTIRE cloud library (photos AND videos via poster thumbnails) so older items are all indexed!
+            var allItems: [MediaItem] = []
             var seenIds = Set<String>()
             var cursor: String? = nil
             var pages = 0
@@ -1911,8 +1911,8 @@ public final class PiksViewModel {
                 guard let resp = try? await container.api.listMedia(cursor: cursor, limit: 250) else { break }
                 for it in resp.items {
                     smartSearchItemCache[it.id] = it
-                    if !it.isVideo && seenIds.insert(it.id).inserted {
-                        allPhotos.append(it)
+                    if seenIds.insert(it.id).inserted {
+                        allItems.append(it)
                     }
                 }
                 if let next = resp.nextCursor, !next.isEmpty, !resp.items.isEmpty {
@@ -1921,10 +1921,17 @@ public final class PiksViewModel {
                     break
                 }
             }
-            if allPhotos.isEmpty {
-                allPhotos = Array(smartSearchItemCache.values).filter { !$0.isVideo }
+            if allItems.isEmpty {
+                allItems = Array(smartSearchItemCache.values)
             }
-            container.smartSearch.indexLibrary(items: allPhotos)
+            container.smartSearch.indexLibrary(items: allItems)
+        }
+    }
+
+    public func setMaxSearchIndexSizeMb(_ mb: Int) {
+        settings.setMaxSearchIndexSizeMb(mb)
+        Task.detached(priority: .utility) { [container] in
+            container.smartSearch.enforceIndexStorageLimit()
         }
     }
 

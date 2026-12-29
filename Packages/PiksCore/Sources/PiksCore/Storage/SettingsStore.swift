@@ -218,9 +218,12 @@ public final class SettingsStore: @unchecked Sendable {
     public var cachedAlbumChoices: [(id: String, name: String)] = []
     public var lastBackgroundRunEpochMs: Int64
     public var lastBackgroundUploadedCount: Int
+    public static let defaultMaxSearchIndexMb = 50
+
     public var smartSearchEnabled: Bool
     public var smartSearchWifiOnly: Bool
     public var smartSearchLastSyncIso: String
+    public var maxSearchIndexSizeMb: Int // 0 = Unlimited
 
     public init(suiteName: String? = PiksCoreInfo.appGroupIdentifier) {
         if let suiteName, let suite = UserDefaults(suiteName: suiteName) {
@@ -268,6 +271,7 @@ public final class SettingsStore: @unchecked Sendable {
         self.smartSearchEnabled = defaults.bool(forKey: Keys.smartSearchEnabled)
         self.smartSearchWifiOnly = defaults.object(forKey: Keys.smartSearchWifiOnly) as? Bool ?? true
         self.smartSearchLastSyncIso = defaults.string(forKey: Keys.smartSearchLastSyncIso) ?? ""
+        self.maxSearchIndexSizeMb = defaults.object(forKey: Keys.maxSearchIndexSizeMb) as? Int ?? Self.defaultMaxSearchIndexMb
         self.cachedAlbumChoices = Self.decodeCachedAlbums(defaults.string(forKey: Keys.cachedAlbums))
     }
 
@@ -402,6 +406,12 @@ public final class SettingsStore: @unchecked Sendable {
     public func setSmartSearchLastSyncIso(_ iso: String) {
         smartSearchLastSyncIso = iso
         defaults.set(iso, forKey: Keys.smartSearchLastSyncIso)
+    }
+
+    public func setMaxSearchIndexSizeMb(_ mb: Int) {
+        let clamped = max(0, mb)
+        maxSearchIndexSizeMb = clamped
+        defaults.set(clamped, forKey: Keys.maxSearchIndexSizeMb)
     }
 
     public func getLastAccountKey() -> String {
@@ -600,5 +610,6 @@ public final class SettingsStore: @unchecked Sendable {
         static let smartSearchEnabled = "smart_search_enabled"
         static let smartSearchWifiOnly = "smart_search_wifi_only"
         static let smartSearchLastSyncIso = "smart_search_last_sync_iso"
+        static let maxSearchIndexSizeMb = "max_search_index_size_mb"
     }
 }

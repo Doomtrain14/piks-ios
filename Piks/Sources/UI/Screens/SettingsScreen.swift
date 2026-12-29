@@ -1440,9 +1440,10 @@ public struct SettingsScreen: View {
             return "Optimizing model for Neural Engine…"
         case .ready:
             if ss.indexingActive {
-                return "Indexing photos (\(ss.indexingCompleted)/\(ss.indexingTotal))…"
+                return "Indexing items (\(ss.indexingCompleted)/\(ss.indexingTotal))…"
             }
-            return "Ready · \(ss.indexedCount) photos indexed privately"
+            let sizeStr = FormatUtils.formatBytes(ss.indexSizeBytes)
+            return "Ready · \(ss.indexedCount) items · \(sizeStr) index"
         case .failed(let msg):
             return msg
         case .notDownloaded:
@@ -1466,10 +1467,16 @@ public struct SettingsScreen: View {
     private var smartSearchSettingsSheet: some View {
         let ss = vm.container.smartSearch
         let diskBytes = ss.modelDiskUsageBytes()
+        let indexBytes = ss.indexSizeBytes
+        let capMb = vm.settings.maxSearchIndexSizeMb
+        let maxIndexBytes = Int64(capMb) * 1024 * 1024
+        let indexFrac: Double? = maxIndexBytes > 0
+            ? min(1.0, max(0.0, Double(indexBytes) / Double(maxIndexBytes)))
+            : nil
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Search your photos by objects, scenes, or words inside screenshots & documents. Powered by MobileCLIP-S0 + Apple Vision OCR running 100% locally with zero cloud AI and zero censorship. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.")
+                    Text("Search your photos and videos by objects, scenes, or words & QR codes inside them. Powered by MobileCLIP-S0 + Apple Vision running 100% locally with zero cloud AI and zero keyword blocks. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.")
                         .font(.piks(12.5))
                         .foregroundStyle(c.muted)
 
@@ -1480,7 +1487,7 @@ public struct SettingsScreen: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Enable Smart Private Search")
                                 .font(.piks(14, weight: .semibold)).foregroundStyle(c.ink)
-                            Text("Opt-in local semantic & OCR search")
+                            Text("Opt-in local semantic, OCR & video thumbnail search")
                                 .font(.piks(11.5)).foregroundStyle(c.subtle)
                         }
                     }
@@ -1529,7 +1536,7 @@ public struct SettingsScreen: View {
                             Text("Optimizing CoreML weights for Apple Neural Engine…")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         case .ready:
-                            Text("Installed on device · \(FormatUtils.formatBytes(diskBytes)) · \(ss.vectorIndexedCount) AI vectors (\(ss.indexedCount) indexed)")
+                            Text("Model on device: \(FormatUtils.formatBytes(diskBytes)) · \(ss.vectorIndexedCount) AI vectors (\(ss.indexedCount) items)")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         case .failed(let msg):
                             Text(msg).font(.piks(11.5)).foregroundStyle(c.warning)
@@ -1537,7 +1544,7 @@ public struct SettingsScreen: View {
                                 vm.downloadSmartSearchModel(forceOnCellular: true)
                             }
                         case .notDownloaded:
-                            Text("Downloads once (~110 MB) and compiles locally. Never sends photos to any AI API.")
+                            Text("Downloads once (~110 MB) and compiles locally. Never sends media to any AI API.")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                             PiksPrimaryButton(title: "Download Model (~110 MB)", icon: "arrow.down.circle.fill") {
                                 if !vm.settings.smartSearchEnabled {
@@ -1554,11 +1561,56 @@ public struct SettingsScreen: View {
                         }
                     }
 
+                    Rectangle().fill(c.border).frame(height: 1)
+
+                    // Local Search Index Storage Size & Configurable Cap
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("Search Index Storage")
+                                .font(.piks(13, weight: .semibold)).foregroundStyle(c.ink)
+                            Spacer()
+                            Text(
+                                maxIndexBytes > 0
+                                    ? "\(FormatUtils.formatBytes(indexBytes)) / \(FormatUtils.formatBytes(maxIndexBytes))"
+                                    : "\(FormatUtils.formatBytes(indexBytes)) · Unlimited"
+                            )
+                            .font(.piks(12, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                        }
+                        if let frac = indexFrac {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 2).fill(c.border)
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(frac > 0.9 ? c.warning : c.accent)
+                                        .frame(width: geo.size.width * max(0.02, CGFloat(frac)))
+                                }
+                            }
+                            .frame(height: 4)
+                        }
+                        Text("Stored in local SQLite (~1 KB per photo or video) and synced encrypted to your server.")
+                            .font(.piks(11.5))
+                            .foregroundStyle(c.muted)
+
+                        PiksSegmentedBar(
+                            options: [
+                                (10, "10 MB"),
+                                (25, "25 MB"),
+                                (50, "50 MB"),
+                                (100, "100 MB"),
+                                (0, "Unlimited"),
+                            ],
+                            selected: capMb
+                        ) { nextMb in
+                            vm.setMaxSearchIndexSizeMb(nextMb)
+                        }
+                    }
+
                     if ss.indexingActive {
                         VStack(alignment: .leading, spacing: 6) {
                             ProgressView(value: Double(ss.indexingCompleted), total: Double(max(1, ss.indexingTotal)))
                                 .tint(c.accent)
-                            Text("Indexing privately on device: \(ss.indexingCompleted) / \(ss.indexingTotal) photos")
+                            Text("Indexing privately on device: \(ss.indexingCompleted) / \(ss.indexingTotal) items")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         }
                     } else if vm.settings.smartSearchEnabled {
@@ -1578,6 +1630,7 @@ public struct SettingsScreen: View {
             .background(c.surface)
             .navigationTitle("Smart Private Search")
             .navigationBarTitleDisplayMode(.inline)
+            .onAppear { vm.container.smartSearch.refreshIndexStats() }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { showSmartSearchSheet = false } }
             }

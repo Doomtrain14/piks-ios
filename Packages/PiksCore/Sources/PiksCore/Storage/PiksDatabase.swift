@@ -910,6 +910,52 @@ public final class PiksDatabase: @unchecked Sendable {
         return 0
     }
 
+    /// Returns estimated on-disk byte size of the local Smart Search index (vectors + OCR + SQLite row overhead).
+    public func getSearchIndexSizeBytes() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = """
+        SELECT COALESCE(SUM(
+            LENGTH(CAST(mediaId AS BLOB)) +
+            LENGTH(CAST(modelId AS BLOB)) +
+            COALESCE(LENGTH(embeddingInt8), 0) +
+            LENGTH(CAST(ocrText AS BLOB)) +
+            LENGTH(CAST(updatedAt AS BLOB)) +
+            64
+        ), 0) FROM search_index;
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                return sqlite3_column_int64(stmt, 0)
+            }
+        }
+        return 0
+    }
+
+    /// Evicts oldest indexed rows (by `updatedAt`) until local search index fits within `maxBytes` (0 = unlimited).
+    @discardableResult
+    public func trimSearchIndexToMaxBytes(_ maxBytes: Int64) -> Int {
+        guard maxBytes > 0 else { return 0 }
+        var totalRemoved = 0
+        while true {
+            let cur = getSearchIndexSizeBytes()
+            if cur <= maxBytes { break }
+            lock.lock()
+            exec("""
+            DELETE FROM search_index WHERE mediaId IN (
+                SELECT mediaId FROM search_index ORDER BY updatedAt ASC LIMIT 50
+            );
+            """)
+            let removed = Int(sqlite3_changes(db))
+            lock.unlock()
+            if removed <= 0 { break }
+            totalRemoved += removed
+        }
+        return totalRemoved
+    }
+
     public func getUnsyncedSearchIndexEntries(limit: Int = 50) -> [LocalSearchIndexEntity] {
         lock.lock()
         defer { lock.unlock() }

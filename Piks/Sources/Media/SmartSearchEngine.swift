@@ -45,6 +45,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
     public var modelState: SmartSearchModelState = .notDownloaded
     public var indexedCount: Int = 0
     public var vectorIndexedCount: Int = 0
+    public var indexSizeBytes: Int64 = 0
     public var indexingActive: Bool = false
     public var indexingTotal: Int = 0
     public var indexingCompleted: Int = 0
@@ -86,9 +87,33 @@ public final class SmartSearchEngine: @unchecked Sendable {
         self.modelDir = appSupport.appendingPathComponent("Piks/SmartSearch/mobileclip-s0", isDirectory: true)
         self.indexedCount = db.getSearchIndexCount()
         self.vectorIndexedCount = db.getVectorIndexedCount(forModelId: Self.modelId)
+        self.indexSizeBytes = db.getSearchIndexSizeBytes()
         if areCompiledModelsPresent() {
             self.modelState = .ready
         }
+    }
+
+    public func refreshIndexStats() {
+        let count = db.getSearchIndexCount()
+        let vec = db.getVectorIndexedCount(forModelId: Self.modelId)
+        let bytes = db.getSearchIndexSizeBytes()
+        Task { @MainActor in
+            self.indexedCount = count
+            self.vectorIndexedCount = vec
+            self.indexSizeBytes = bytes
+        }
+    }
+
+    public func enforceIndexStorageLimit() {
+        let capMb = settings.maxSearchIndexSizeMb
+        let maxBytes = Int64(capMb) * 1024 * 1024
+        if maxBytes > 0 {
+            let removed = db.trimSearchIndexToMaxBytes(maxBytes)
+            if removed > 0 {
+                lock.withLock { cachedEntries = nil }
+            }
+        }
+        refreshIndexStats()
     }
 
     private var compiledImageURL: URL { modelDir.appendingPathComponent("mobileclip_s0_image.mlmodelc", isDirectory: true) }
@@ -254,8 +279,10 @@ public final class SmartSearchEngine: @unchecked Sendable {
 
             let useClip = self.areCompiledModelsPresent()
             let alreadyIndexed = self.db.getIndexedMediaIds(forModelId: Self.modelId)
-            let pending = items.filter { !$0.isVideo && !alreadyIndexed.contains($0.id) }
+            // Index BOTH photos and videos (using video poster thumbnails — zero full-video download!)
+            let pending = items.filter { !alreadyIndexed.contains($0.id) }
             guard !pending.isEmpty else {
+                self.enforceIndexStorageLimit()
                 await self.pushUnsyncedEntriesToServer()
                 return
             }
@@ -315,17 +342,21 @@ public final class SmartSearchEngine: @unchecked Sendable {
                 completed += 1
                 let countNow = self.db.getSearchIndexCount()
                 let vecNow = self.db.getVectorIndexedCount(forModelId: Self.modelId)
+                let sizeNow = self.db.getSearchIndexSizeBytes()
                 let doneNow = completed
                 await MainActor.run {
                     self.indexingCompleted = doneNow
                     self.indexedCount = countNow
                     self.vectorIndexedCount = vecNow
+                    self.indexSizeBytes = sizeNow
                 }
 
                 if completed % 25 == 0 {
+                    self.enforceIndexStorageLimit()
                     await self.pushUnsyncedEntriesToServer()
                 }
             }
+            self.enforceIndexStorageLimit()
             await self.pushUnsyncedEntriesToServer()
         }
         lock.withLock { indexingTask = task }
@@ -378,12 +409,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
                 cursor = enc.updatedAt
             }
             lock.withLock { cachedEntries = nil }
-            let countNow = db.getSearchIndexCount()
-            let vecNow = db.getVectorIndexedCount(forModelId: Self.modelId)
-            await MainActor.run {
-                self.indexedCount = countNow
-                self.vectorIndexedCount = vecNow
-            }
+            enforceIndexStorageLimit()
             settings.setSmartSearchLastSyncIso(resp.hasMore ? cursor : resp.serverTime)
             if !resp.hasMore { break }
         }
@@ -458,15 +484,13 @@ public final class SmartSearchEngine: @unchecked Sendable {
         let lowerQuery = trimmed.lowercased()
         let queryWords = lowerQuery.split(separator: " ").map(String.init).filter { $0.count >= 2 }
 
-        var rawVisualScores: [(mediaId: String, sim: Float)] = []
+        var allVisualScores: [(mediaId: String, sim: Float)] = []
         var ocrScores: [String: Float] = [:]
 
         for entry in entries {
             if let qVec = queryUnit, let emb = entry.embeddingInt8, emb.count == 512 {
                 let sim = PiksCryptoEngine.cosineSimilarityInt8(queryUnit: qVec, quantizedInt8: emb)
-                if sim >= 0.175 {
-                    rawVisualScores.append((entry.mediaId, sim))
-                }
+                allVisualScores.append((entry.mediaId, sim))
             }
 
             if !entry.ocrText.isEmpty {
@@ -479,12 +503,28 @@ public final class SmartSearchEngine: @unchecked Sendable {
             }
         }
 
-        // Adaptive relevance cutoff: when strong visual matches exist (e.g. 0.30), trim weak tail noise
-        let topVisual = rawVisualScores.map(\.sim).max() ?? 0
-        let adaptiveFloor = max(Float(0.175), topVisual - 0.11)
+        // Primary high-confidence visual cutoff + adaptive z-score fallback for subjective/adjective queries
+        // (e.g. "sexy", "cozy", "aesthetic") whose raw CLIP cosine peaks in 0.13-0.17 instead of 0.25+.
+        let topVisual = allVisualScores.map(\.sim).max() ?? 0
         var scoreById: [String: (score: Float, matchedOcr: Bool)] = [:]
-        for (mid, sim) in rawVisualScores where sim >= adaptiveFloor {
-            scoreById[mid] = (sim, false)
+        if topVisual >= 0.175 {
+            let adaptiveFloor = max(Float(0.175), topVisual - 0.10)
+            for (mid, sim) in allVisualScores where sim >= adaptiveFloor {
+                scoreById[mid] = (sim, false)
+            }
+        } else if topVisual >= 0.12 && allVisualScores.count >= 5 {
+            let countF = Float(allVisualScores.count)
+            let mean = allVisualScores.reduce(Float(0)) { $0 + $1.sim } / countF
+            let variance = allVisualScores.reduce(Float(0)) { $0 + ($1.sim - mean) * ($1.sim - mean) } / countF
+            let std = max(sqrt(variance), 0.015)
+            let zFloor = max(Float(0.12), min(topVisual - 0.005, max(mean + 1.8 * std, topVisual - 0.045)))
+            let relativeMatches = allVisualScores
+                .filter { $0.sim >= zFloor }
+                .sorted { $0.sim > $1.sim }
+                .prefix(25)
+            for (mid, sim) in relativeMatches {
+                scoreById[mid] = (sim, false)
+            }
         }
         for (mid, ocrBoost) in ocrScores {
             let cur = scoreById[mid]?.score ?? 0
@@ -519,6 +559,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
         await MainActor.run {
             self.indexedCount = 0
             self.vectorIndexedCount = 0
+            self.indexSizeBytes = 0
             self.indexingActive = false
             self.indexingCompleted = 0
             self.indexingTotal = 0
@@ -557,7 +598,10 @@ public final class SmartSearchEngine: @unchecked Sendable {
     private func encodeEnsembledText(query: String, model: MLModel, tokenizer: ClipBpeTokenizer) throws -> [Float] {
         let words = query.split(separator: " ")
         var prompts = [query, "a photo of \(query)"]
-        if words.count <= 2 {
+        if words.count == 1 {
+            // Works naturally for both adjectives ("a sexy photo", "a cozy photo") and nouns ("a qr photo", "a kid photo")
+            prompts.append("a \(query) photo")
+        } else if words.count == 2 {
             prompts.append("a photo of a \(query)")
         }
         var accum = [Float](repeating: 0, count: 512)

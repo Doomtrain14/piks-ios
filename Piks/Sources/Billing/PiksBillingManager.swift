@@ -4,34 +4,44 @@ import StoreKit
 import UIKit
 
 public enum PiksCloudProductID: String, CaseIterable, Sendable {
+    case starterMonthly = "com.piks.cloud.starter.monthly"
+    case starterYearly = "com.piks.cloud.starter.yearly"
     case plusMonthly = "com.piks.cloud.plus.monthly"
     case plusYearly = "com.piks.cloud.plus.yearly"
     case proMonthly = "com.piks.cloud.pro.monthly"
     case proYearly = "com.piks.cloud.pro.yearly"
+    case proplusMonthly = "com.piks.cloud.proplus.monthly"
+    case proplusYearly = "com.piks.cloud.proplus.yearly"
     case maxMonthly = "com.piks.cloud.max.monthly"
     case maxYearly = "com.piks.cloud.max.yearly"
 
     public var tier: String {
         switch self {
+        case .starterMonthly, .starterYearly: return "starter"
         case .plusMonthly, .plusYearly: return "plus"
         case .proMonthly, .proYearly: return "pro"
+        case .proplusMonthly, .proplusYearly: return "proplus"
         case .maxMonthly, .maxYearly: return "max"
         }
     }
 
     public var isYearly: Bool {
         switch self {
-        case .plusYearly, .proYearly, .maxYearly: return true
+        case .starterYearly, .plusYearly, .proYearly, .proplusYearly, .maxYearly: return true
         default: return false
         }
     }
 
     public static func productId(tier: String, yearly: Bool) -> PiksCloudProductID? {
         switch (tier.lowercased(), yearly) {
+        case ("starter", false): return .starterMonthly
+        case ("starter", true): return .starterYearly
         case ("plus", false): return .plusMonthly
         case ("plus", true): return .plusYearly
         case ("pro", false): return .proMonthly
         case ("pro", true): return .proYearly
+        case ("proplus", false): return .proplusMonthly
+        case ("proplus", true): return .proplusYearly
         case ("max", false): return .maxMonthly
         case ("max", true): return .maxYearly
         default: return nil

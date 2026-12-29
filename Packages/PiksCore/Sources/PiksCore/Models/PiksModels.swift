@@ -30,6 +30,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
     public let hideFromShareSearch: Bool
     public let setupWizardCompleted: Bool?
     public let subscriptionTier: String
+    public let adminGrantedQuotaBytes: Int64?
     public let createdAt: String
     public let trashCount: Int
     public let trashSizeBytes: Int64
@@ -65,6 +66,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         hideFromShareSearch: Bool = false,
         setupWizardCompleted: Bool? = nil,
         subscriptionTier: String = "free",
+        adminGrantedQuotaBytes: Int64? = nil,
         createdAt: String = "",
         trashCount: Int = 0,
         trashSizeBytes: Int64 = 0,
@@ -97,6 +99,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         self.hideFromShareSearch = hideFromShareSearch
         self.setupWizardCompleted = setupWizardCompleted
         self.subscriptionTier = subscriptionTier
+        self.adminGrantedQuotaBytes = adminGrantedQuotaBytes
         self.createdAt = createdAt
         self.trashCount = trashCount
         self.trashSizeBytes = trashSizeBytes
@@ -108,7 +111,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         case autoLockMinutes, themePreference, accentColor, gridDensity, albumGridColumns, gridAspect
         case gridSpacing, roundedGridCorners, mapTheme, hasAvatar, avatarUpdatedAt
         case hasVault, authKeyVersion, authKdfSaltB64, hasPassword, requireEncryption
-        case isDisabled, hideFromShareSearch, setupWizardCompleted, subscriptionTier, createdAt
+        case isDisabled, hideFromShareSearch, setupWizardCompleted, subscriptionTier, adminGrantedQuotaBytes, createdAt
         case trashCount, trashSizeBytes, trashRetentionDays
     }
 
@@ -142,6 +145,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         hideFromShareSearch = try c.decodeIfPresent(Bool.self, forKey: .hideFromShareSearch) ?? false
         setupWizardCompleted = try c.decodeIfPresent(Bool.self, forKey: .setupWizardCompleted)
         subscriptionTier = try c.decodeIfPresent(String.self, forKey: .subscriptionTier) ?? "free"
+        adminGrantedQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .adminGrantedQuotaBytes)
         createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt) ?? ""
         trashCount = try c.decodeIfPresent(Int.self, forKey: .trashCount) ?? 0
         trashSizeBytes = try c.decodeIfPresent(Int64.self, forKey: .trashSizeBytes) ?? 0

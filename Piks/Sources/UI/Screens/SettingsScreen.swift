@@ -694,22 +694,46 @@ public struct SettingsScreen: View {
 
     private var aboutSection: some View {
         Section("About") {
-            if PiksCoreInfo.isCloudServerURL(vm.serverUrl) {
+            if PiksCoreInfo.isCloudServerURL(vm.serverUrl) || vm.user?.isAdmin == true {
+                let defaultFreeBytes = vm.setupStatus?.effectiveFreeQuotaBytes ?? 1_073_741_824
+                let effectiveGrantedBytes = resolvedAdminGrantedQuotaBytes(defaultFreeBytes: defaultFreeBytes)
+                let currentTier = (vm.user?.subscriptionTier ?? "free").lowercased()
                 let freeQuotaLabel = SetupStatusResponse.formatCompactQuota(
-                    vm.user?.quotaBytes ?? vm.setupStatus?.effectiveFreeQuotaBytes ?? 0
+                    vm.user?.quotaBytes ?? defaultFreeBytes
                 )
                 let tierLabel: String = {
-                    switch (vm.user?.subscriptionTier ?? "free").lowercased() {
+                    if vm.user?.isAdmin == true {
+                        let adminCap = (vm.user?.quotaBytes ?? 0) > 0
+                            ? SetupStatusResponse.formatCompactQuota(vm.user?.quotaBytes ?? 0)
+                            : "Unlimited"
+                        return "Admin · \(adminCap)"
+                    }
+                    switch currentTier {
+                    case "starter": return "Starter · 50 GB"
                     case "plus": return "Plus · 100 GB"
                     case "pro": return "Pro · 250 GB"
-                    case "max": return "Max · 500 GB"
-                    default: return "Free · \(freeQuotaLabel)"
+                    case "proplus": return "Pro+ · 500 GB"
+                    case "max": return "Max · 1 TB"
+                    default:
+                        if let granted = effectiveGrantedBytes {
+                            let lbl = granted == 0 ? "Unlimited" : SetupStatusResponse.formatCompactQuota(granted)
+                            return "Granted · \(lbl) free"
+                        }
+                        return "Free · \(freeQuotaLabel)"
                     }
+                }()
+                let planBadge: (String, Color, Color)? = {
+                    if vm.user?.isAdmin == true { return ("ADMIN", c.accentInk, c.accentSoft) }
+                    if effectiveGrantedBytes != nil && currentTier == "free" {
+                        return ("GRANTED", c.success, c.successSoft)
+                    }
+                    return nil
                 }()
                 settingsNavRow(
                     icon: "icloud",
                     title: "Piks Cloud Plan",
-                    subtitle: "\(tierLabel) · Upgrade or manage"
+                    subtitle: "\(tierLabel) · Upgrade or manage",
+                    badge: planBadge
                 ) {
                     showCloudPlansSheet = true
                     Task { await vm.billing.loadProducts() }
@@ -1085,16 +1109,33 @@ public struct SettingsScreen: View {
         .presentationDetents([.medium])
     }
 
+    /// Detects admin-granted free storage either from explicit `adminGrantedQuotaBytes`
+    /// or (for existing accounts granted before server v0.1.45) when a non-admin free user has
+    /// Unlimited (`0`) or a quota larger than the default free tier.
+    private func resolvedAdminGrantedQuotaBytes(defaultFreeBytes: Int64) -> Int64? {
+        guard let u = vm.user, !u.isAdmin else { return nil }
+        if let explicit = u.adminGrantedQuotaBytes {
+            return explicit
+        }
+        let tier = u.subscriptionTier.lowercased()
+        if tier == "free" && (u.quotaBytes == 0 || (defaultFreeBytes > 0 && u.quotaBytes > defaultFreeBytes)) {
+            return u.quotaBytes
+        }
+        return nil
+    }
+
     private var cloudPlansSheet: some View {
         let currentTier = (vm.user?.subscriptionTier ?? "free").lowercased()
-        let freeBytes = (currentTier == "free" && (vm.user?.quotaBytes ?? 0) > 0)
-            ? (vm.user?.quotaBytes ?? 0)
-            : (vm.setupStatus?.effectiveFreeQuotaBytes ?? 1_073_741_824)
-        let freeQuotaLabel = SetupStatusResponse.formatCompactQuota(freeBytes)
+        let isAdmin = vm.user?.isAdmin == true
+        let defaultFreeBytes = vm.setupStatus?.effectiveFreeQuotaBytes ?? 1_073_741_824
+        let effectiveGrantedBytes = resolvedAdminGrantedQuotaBytes(defaultFreeBytes: defaultFreeBytes)
+        let freeQuotaLabel = SetupStatusResponse.formatCompactQuota(defaultFreeBytes)
         let paidTiers: [(id: String, name: String, storage: String, tagline: String, fallbackMonthly: String, fallbackYearly: String, recommended: Bool)] = [
-            ("plus", "Plus", "100 GB", "For personal photo libraries", "$1.99", "$19.99", false),
-            ("pro", "Pro", "250 GB", "Best value for photos & videos", "$2.99", "$29.99", true),
-            ("max", "Max", "500 GB", "For 4K videos & large family archives", "$5.99", "$59.99", false),
+            ("starter", "Starter", "50 GB", "Everyday backup for your favorite moments", "$1.99", "$19.90", false),
+            ("plus", "Plus", "100 GB", "For growing personal photo libraries", "$2.99", "$29.90", false),
+            ("pro", "Pro", "250 GB", "Best value for photos & videos", "$5.49", "$54.90", true),
+            ("proplus", "Pro+", "500 GB", "For heavy photo & 4K video libraries", "$7.99", "$79.90", false),
+            ("max", "Max", "1 TB", "Massive encrypted archive for everything", "$10.99", "$109.90", false),
         ]
 
         return NavigationStack {
@@ -1106,42 +1147,96 @@ public struct SettingsScreen: View {
 
                     // Billing cadence toggle
                     PiksSegmentedBar(
-                        options: [(false, "Monthly"), (true, "Yearly · Save 16%")],
+                        options: [(false, "Monthly"), (true, "Yearly · 2 mos free")],
                         selected: cloudBillingYearly
                     ) { yearly in
                         PiksHaptics.tap()
                         cloudBillingYearly = yearly
                     }
 
-                    // Free tier summary card
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Free · \(freeQuotaLabel)")
-                                .font(.piks(14, weight: .semibold))
-                                .foregroundStyle(c.ink)
-                            Spacer()
-                            if currentTier == "free" {
-                                Text("CURRENT")
-                                    .font(.piks(11.5, weight: .bold))
-                                    .foregroundStyle(c.accent)
+                    // Admin account banner card
+                    if isAdmin {
+                        let adminCap = (vm.user?.quotaBytes ?? 0) > 0
+                            ? SetupStatusResponse.formatCompactQuota(vm.user?.quotaBytes ?? 0)
+                            : "Unlimited Storage"
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Admin · \(adminCap)")
+                                    .font(.piks(15, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                Spacer()
+                                statusBadge("ADMIN", fg: c.accentInk, bg: c.accentSoft)
                             }
+                            Text("Administrator account — full cloud storage managed directly by your server.")
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.muted)
                         }
-                        Text("$0 · Included with Piks Cloud sign-up")
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(c.accentSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(c.accent, lineWidth: 1.5)
+                        )
+                    } else if let granted = effectiveGrantedBytes {
+                        // Admin-granted custom free capacity card (user can still upgrade to any paid plan below)
+                        let grantLabel = granted == 0 ? "Unlimited" : SetupStatusResponse.formatCompactQuota(granted)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Free Grant · \(grantLabel)")
+                                    .font(.piks(15, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                Spacer()
+                                statusBadge("GRANTED", fg: c.success, bg: c.successSoft)
+                            }
+                            Text(
+                                granted == 0
+                                    ? "You were granted unlimited storage for free. You can still upgrade to a paid plan anytime."
+                                    : "You were granted \(grantLabel) for free. You can still upgrade to a paid plan anytime."
+                            )
                             .font(.piks(12.5))
                             .foregroundStyle(c.muted)
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(c.successSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(c.success.opacity(0.45), lineWidth: 1.5)
+                        )
+                    } else {
+                        // Standard Free tier summary card
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("Free · \(freeQuotaLabel)")
+                                    .font(.piks(14, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                Spacer()
+                                if currentTier == "free" {
+                                    Text("CURRENT")
+                                        .font(.piks(11.5, weight: .bold))
+                                        .foregroundStyle(c.accent)
+                                }
+                            }
+                            Text("$0 · Included with Piks Cloud sign-up")
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.muted)
+                        }
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(currentTier == "free" ? c.accentSoft : c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10)
+                                .stroke(currentTier == "free" ? c.accent : c.border, lineWidth: currentTier == "free" ? 1.5 : 1)
+                        )
                     }
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(currentTier == "free" ? c.accentSoft : c.surfaceSubtle)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10)
-                            .stroke(currentTier == "free" ? c.accent : c.border, lineWidth: currentTier == "free" ? 1.5 : 1)
-                    )
 
                     // Paid StoreKit 2 subscription tiers
                     ForEach(paidTiers, id: \.id) { tier in
-                        let isCurrent = currentTier == tier.id
+                        let isCurrent = !isAdmin && currentTier == tier.id
                         let pid = PiksCloudProductID.productId(tier: tier.id, yearly: cloudBillingYearly)
                         let storeProduct = pid.flatMap { vm.billing.product(for: $0) }
                         let priceText: String = {

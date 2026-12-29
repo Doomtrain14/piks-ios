@@ -188,7 +188,19 @@ public extension Font {
         weight: Font.Weight = .regular,
         relativeTo style: Font.TextStyle? = nil
     ) -> Font {
-        Font.custom("Outfit", size: size, relativeTo: style ?? piksTextStyle(for: size)).weight(weight)
+        // Gently lift small point sizes for comfortable readability across all users
+        // while keeping headlines & overall layout crisp and uncluttered.
+        let readableSize: CGFloat
+        if size >= 16 {
+            readableSize = size
+        } else if size >= 13 {
+            readableSize = size + 1.0
+        } else if size >= 11.5 {
+            readableSize = max(13.0, size + 1.5)
+        } else {
+            readableSize = size + 1.0
+        }
+        return Font.custom("Outfit", size: readableSize, relativeTo: style ?? piksTextStyle(for: readableSize)).weight(weight)
     }
 
     /// Semantic Outfit text styles preserving Piks' clean visual proportions while scaling natively with Dynamic Type.
@@ -198,15 +210,15 @@ public extension Font {
         case .largeTitle: baseSize = 32
         case .title: baseSize = 26
         case .title2: baseSize = 22
-        case .title3: baseSize = 18
-        case .headline: baseSize = 16
-        case .callout: baseSize = 15.5
-        case .body: baseSize = 15
-        case .subheadline: baseSize = 14
-        case .footnote: baseSize = 13
-        case .caption: baseSize = 12
-        case .caption2: baseSize = 11.5
-        @unknown default: baseSize = 15
+        case .title3: baseSize = 18.5
+        case .headline: baseSize = 17
+        case .callout: baseSize = 16
+        case .body: baseSize = 16
+        case .subheadline: baseSize = 15
+        case .footnote: baseSize = 14
+        case .caption: baseSize = 13.5
+        case .caption2: baseSize = 12.5
+        @unknown default: baseSize = 16
         }
         return Font.custom("Outfit", size: baseSize, relativeTo: style).weight(weight)
     }

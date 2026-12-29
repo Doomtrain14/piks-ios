@@ -1554,6 +1554,12 @@ public struct SettingsScreen: View {
                             }
                         }
 
+                        if let summary = ss.lastQuerySummary, !summary.isEmpty {
+                            Text("Last search: \(summary)")
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.muted)
+                        }
+
                         if let err = ss.lastError, !err.isEmpty {
                             Text(err)
                                 .font(.piks(11.5))
@@ -1614,8 +1620,15 @@ public struct SettingsScreen: View {
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         }
                     } else if vm.settings.smartSearchEnabled {
-                        PiksSecondaryButton(title: "Index Entire Library Now", icon: "sparkles") {
-                            vm.indexSmartSearchNow()
+                        HStack(spacing: 8) {
+                            PiksSecondaryButton(title: "Index Library", icon: "sparkles") {
+                                vm.indexSmartSearchNow()
+                            }
+                            if ss.indexedCount > 0 {
+                                PiksSecondaryButton(title: "Rebuild All", icon: "arrow.clockwise") {
+                                    vm.rebuildSmartSearchIndex()
+                                }
+                            }
                         }
                     }
 

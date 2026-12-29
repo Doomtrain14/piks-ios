@@ -2,6 +2,7 @@ import Foundation
 import CoreML
 import Vision
 import UIKit
+import CoreImage
 import CoreVideo
 import Network
 import Observation
@@ -26,7 +27,8 @@ public struct SmartSearchHit: Equatable, Sendable {
 /// AES-256-GCM cross-device encrypted embedding sync (`SearchKey = HKDF(MK, "piks-search-index-v1")`).
 @Observable
 public final class SmartSearchEngine: @unchecked Sendable {
-    public static let modelId = "mobileclip-s0-v1"
+    // Bumped to v2 so stale v0.1.41 embeddings are automatically upgraded with clean 32ARGB multi-crop vectors + QR detection
+    public static let modelId = "mobileclip-s0-v2"
     public static let ocrOnlyModelId = "ocr-only-v1"
 
     private static let hfCoreMLBase = "https://huggingface.co/apple/coreml-mobileclip/resolve/main"
@@ -50,6 +52,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
     public var indexingTotal: Int = 0
     public var indexingCompleted: Int = 0
     public var lastError: String? = nil
+    public var lastQuerySummary: String? = nil
 
     @ObservationIgnored public var onModelReady: (@Sendable () -> Void)? = nil
 
@@ -59,6 +62,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored private let prefetcher: MediaPrefetcher
     @ObservationIgnored private let diagnostics: DiagnosticLogger?
+    @ObservationIgnored private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     @ObservationIgnored private let modelDir: URL
     @ObservationIgnored private let lock = NSLock()
     @ObservationIgnored private var imageModel: MLModel? = nil
@@ -310,7 +314,8 @@ public final class SmartSearchEngine: @unchecked Sendable {
                 if Task.isCancelled || !self.settings.smartSearchEnabled { break }
                 if item.isEncrypted && !self.vault.isUnlocked() { break }
 
-                if let thumbImg = await self.prefetcher.loadThumbnail(for: item, maxPixelSize: 384),
+                // Decode at full available thumbnail resolution (no artificial 384px shrink!) so small QR codes & text stay sharp
+                if let thumbImg = await self.prefetcher.loadThumbnail(for: item, maxPixelSize: 1024),
                    let cgImg = thumbImg.cgImage {
                     var vecData: Data? = nil
                     if let im = loadedImageModel {
@@ -503,8 +508,8 @@ public final class SmartSearchEngine: @unchecked Sendable {
             }
         }
 
-        // Primary high-confidence visual cutoff + adaptive z-score fallback for subjective/adjective queries
-        // (e.g. "sexy", "cozy", "aesthetic") whose raw CLIP cosine peaks in 0.13-0.17 instead of 0.25+.
+        // Primary high-confidence visual cutoff + adaptive z-score fallback for subjective/adjective/adult queries
+        // (e.g. "sexy", "bikini", "lingerie", "cozy") whose raw MobileCLIP-S0 cosine peaks below 0.175.
         let topVisual = allVisualScores.map(\.sim).max() ?? 0
         var scoreById: [String: (score: Float, matchedOcr: Bool)] = [:]
         if topVisual >= 0.175 {
@@ -512,12 +517,12 @@ public final class SmartSearchEngine: @unchecked Sendable {
             for (mid, sim) in allVisualScores where sim >= adaptiveFloor {
                 scoreById[mid] = (sim, false)
             }
-        } else if topVisual >= 0.12 && allVisualScores.count >= 5 {
+        } else if topVisual >= 0.10 && allVisualScores.count >= 5 {
             let countF = Float(allVisualScores.count)
             let mean = allVisualScores.reduce(Float(0)) { $0 + $1.sim } / countF
             let variance = allVisualScores.reduce(Float(0)) { $0 + ($1.sim - mean) * ($1.sim - mean) } / countF
-            let std = max(sqrt(variance), 0.015)
-            let zFloor = max(Float(0.12), min(topVisual - 0.005, max(mean + 1.8 * std, topVisual - 0.045)))
+            let std = max(sqrt(variance), 0.012)
+            let zFloor = max(Float(0.10), min(topVisual - 0.004, max(mean + 1.8 * std, topVisual - 0.045)))
             let relativeMatches = allVisualScores
                 .filter { $0.sim >= zFloor }
                 .sorted { $0.sim > $1.sim }
@@ -534,8 +539,18 @@ public final class SmartSearchEngine: @unchecked Sendable {
         let hits = scoreById
             .map { SmartSearchHit(mediaId: $0.key, score: $0.value.score, matchedOcr: $0.value.matchedOcr) }
             .sorted { $0.score > $1.score }
-        diagnostics?.log("SmartSearch", "Query '\(trimmed)' -> \(hits.count) hits (topVisual=\(String(format: "%.3f", topVisual)), pool=\(entries.count))")
+        let summary = "'\(trimmed)' → \(hits.count) hits (top \(String(format: "%.2f", topVisual)), \(allVisualScores.count) vectors)"
+        diagnostics?.log("SmartSearch", "Query \(summary)")
+        Task { @MainActor in self.lastQuerySummary = summary }
         return Array(hits.prefix(limit))
+    }
+
+    public func clearLocalIndexOnly() {
+        stopIndexing()
+        lock.withLock { cachedEntries = nil }
+        db.clearSearchIndex()
+        settings.setSmartSearchLastSyncIso("")
+        refreshIndexStats()
     }
 
     public func deleteModelAndIndex(alsoClearServer: Bool = true) async {
@@ -570,29 +585,46 @@ public final class SmartSearchEngine: @unchecked Sendable {
 
     // MARK: - CoreML Inference & Vision OCR/Barcode Helpers
 
+    /// Multi-crop CLIP image encoder matching Apple's official `MobileCLIPExplore` `32ARGB` pipeline:
+    /// encodes BOTH the full aspect-fit frame (so tall screenshots / off-center QR codes are never chopped off)
+    /// AND the center square crop (for close-up detail), then averages & normalizes the 512-dim embedding.
     private func encodeImage(cgImage: CGImage, model: MLModel) throws -> Data {
         let inputName = model.modelDescription.inputDescriptionsByName.keys.first(where: { $0 == "image" })
             ?? model.modelDescription.inputDescriptionsByName.keys.first
             ?? "image"
-        let featureValue: MLFeatureValue
-        if let constraint = model.modelDescription.inputDescriptionsByName[inputName]?.imageConstraint {
-            featureValue = try MLFeatureValue(
-                cgImage: cgImage,
-                constraint: constraint,
-                options: [.cropAndScale: VNImageCropAndScaleOption.centerCrop.rawValue]
-            )
+
+        let aspectRatio = max(CGFloat(cgImage.width), CGFloat(cgImage.height)) / max(1, min(CGFloat(cgImage.width), CGFloat(cgImage.height)))
+        let buffers: [CVPixelBuffer]
+        if aspectRatio > 1.15 {
+            // Non-square photo or tall screenshot: encode full letterboxed view + center crop
+            let fitPB = try makeRenderedARGBPixelBuffer(cgImage: cgImage, size: 256, aspectFit: true)
+            let cropPB = try makeRenderedARGBPixelBuffer(cgImage: cgImage, size: 256, aspectFit: false)
+            buffers = [fitPB, cropPB]
         } else {
-            let pixelBuffer = try makeCenterCroppedPixelBuffer(cgImage: cgImage, size: 256)
-            featureValue = MLFeatureValue(pixelBuffer: pixelBuffer)
+            let pb = try makeRenderedARGBPixelBuffer(cgImage: cgImage, size: 256, aspectFit: false)
+            buffers = [pb]
         }
-        let provider = try MLDictionaryFeatureProvider(dictionary: [inputName: featureValue])
-        let out = try model.prediction(from: provider)
-        let arr = out.featureValue(for: "final_emb_1")?.multiArrayValue
-            ?? out.featureNames.compactMap { out.featureValue(for: $0)?.multiArrayValue }.first
-        guard let arr else {
+
+        var accum = [Float](repeating: 0, count: 512)
+        var used = 0
+        for pb in buffers {
+            let provider = try MLDictionaryFeatureProvider(dictionary: [inputName: MLFeatureValue(pixelBuffer: pb)])
+            let out = try model.prediction(from: provider)
+            let arr = out.featureValue(for: "final_emb_1")?.multiArrayValue
+                ?? out.featureNames.compactMap { out.featureValue(for: $0)?.multiArrayValue }.first
+            guard let arr else { continue }
+            let raw = extractFloatArray(arr)
+            guard raw.count == 512 else { continue }
+            var sumSq: Float = 0
+            for v in raw { sumSq += v * v }
+            let norm = max(sqrt(sumSq), 1e-8)
+            for i in 0..<512 { accum[i] += raw[i] / norm }
+            used += 1
+        }
+        guard used > 0 else {
             throw NSError(domain: "SmartSearch", code: 3, userInfo: [NSLocalizedDescriptionKey: "Missing image embedding output"])
         }
-        return PiksCryptoEngine.quantizeEmbeddingToInt8(extractFloatArray(arr))
+        return PiksCryptoEngine.quantizeEmbeddingToInt8(accum)
     }
 
     private func encodeEnsembledText(query: String, model: MLModel, tokenizer: ClipBpeTokenizer) throws -> [Float] {
@@ -665,7 +697,9 @@ public final class SmartSearchEngine: @unchecked Sendable {
         return result
     }
 
-    private func makeCenterCroppedPixelBuffer(cgImage: CGImage, size: Int) throws -> CVPixelBuffer {
+    /// Renders a CGImage into an IOSurface-backed 256x256 `kCVPixelFormatType_32ARGB` pixel buffer
+    /// (matching Apple's official MobileCLIPExplore reference pipeline byte-for-byte).
+    private func makeRenderedARGBPixelBuffer(cgImage: CGImage, size: Int, aspectFit: Bool) throws -> CVPixelBuffer {
         var pixelBuffer: CVPixelBuffer?
         let attrs: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
@@ -676,40 +710,40 @@ public final class SmartSearchEngine: @unchecked Sendable {
             kCFAllocatorDefault,
             size,
             size,
-            kCVPixelFormatType_32BGRA,
+            kCVPixelFormatType_32ARGB,
             attrs as CFDictionary,
             &pixelBuffer
         )
         guard status == kCVReturnSuccess, let pb = pixelBuffer else {
-            throw NSError(domain: "SmartSearch", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate pixel buffer"])
-        }
-        CVPixelBufferLockBaseAddress(pb, [])
-        defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-
-        guard let ctx = CGContext(
-            data: CVPixelBufferGetBaseAddress(pb),
-            width: size,
-            height: size,
-            bitsPerComponent: 8,
-            bytesPerRow: CVPixelBufferGetBytesPerRow(pb),
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else {
-            throw NSError(domain: "SmartSearch", code: 6, userInfo: [NSLocalizedDescriptionKey: "Failed to create CGContext"])
+            throw NSError(domain: "SmartSearch", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to allocate ARGB pixel buffer"])
         }
 
-        let srcW = CGFloat(cgImage.width)
-        let srcH = CGFloat(cgImage.height)
-        let side = min(srcW, srcH)
-        let cropRect = CGRect(
-            x: (srcW - side) / 2.0,
-            y: (srcH - side) / 2.0,
-            width: side,
-            height: side
-        )
-        let cropped = cgImage.cropping(to: cropRect) ?? cgImage
-        ctx.interpolationQuality = .high
-        ctx.draw(cropped, in: CGRect(x: 0, y: 0, width: size, height: size))
+        let target = CGFloat(size)
+        var ci = CIImage(cgImage: cgImage)
+        let w = ci.extent.width
+        let h = ci.extent.height
+        if aspectFit {
+            let scale = min(target / max(1, w), target / max(1, h))
+            ci = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let dx = (target - ci.extent.width) / 2.0 - ci.extent.origin.x
+            let dy = (target - ci.extent.height) / 2.0 - ci.extent.origin.y
+            ci = ci.transformed(by: CGAffineTransform(translationX: dx, y: dy))
+            let bg = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: target, height: target))
+            ci = ci.composited(over: bg)
+        } else {
+            let side = min(w, h)
+            let cropRect = CGRect(
+                x: ci.extent.origin.x + (w - side) / 2.0,
+                y: ci.extent.origin.y + (h - side) / 2.0,
+                width: side,
+                height: side
+            )
+            ci = ci.cropped(to: cropRect)
+            ci = ci.transformed(by: CGAffineTransform(translationX: -cropRect.origin.x, y: -cropRect.origin.y))
+            let scale = target / max(1, side)
+            ci = ci.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        ciContext.render(ci, to: pb, bounds: CGRect(x: 0, y: 0, width: target, height: target), colorSpace: CGColorSpaceCreateDeviceRGB())
         return pb
     }
 
@@ -720,29 +754,44 @@ public final class SmartSearchEngine: @unchecked Sendable {
         let barcodeReq = VNDetectBarcodesRequest()
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
         var parts: [String] = []
+        var foundBarcodes: [VNBarcodeObservation] = []
         do {
             try handler.perform([textReq, barcodeReq])
             let lines = (textReq.results ?? []).compactMap { $0.topCandidates(1).first?.string }
             if !lines.isEmpty {
                 parts.append(lines.joined(separator: " "))
             }
-            let barcodes = barcodeReq.results ?? []
-            if !barcodes.isEmpty {
-                var hasQr = false
-                var payloads: [String] = []
-                for b in barcodes {
-                    if b.symbology == .qr || b.symbology == .microQR { hasQr = true }
-                    if let payload = b.payloadStringValue, !payload.isEmpty {
-                        payloads.append(payload)
-                    }
-                }
-                parts.append(hasQr ? "qr code barcode" : "barcode")
-                if !payloads.isEmpty {
-                    parts.append(payloads.joined(separator: " "))
-                }
-            }
+            foundBarcodes = barcodeReq.results ?? []
         } catch {
             // Best-effort offline Vision extraction
+        }
+
+        // Second pass for small QR codes in screenshots/receipts: 2x lanczos upscale + slight contrast boost
+        if foundBarcodes.isEmpty && min(cgImage.width, cgImage.height) < 700 {
+            let ci = CIImage(cgImage: cgImage)
+                .transformed(by: CGAffineTransform(scaleX: 2.0, y: 2.0))
+                .applyingFilter("CIColorControls", parameters: [kCIInputContrastKey: 1.25])
+            if let upscaled = ciContext.createCGImage(ci, from: ci.extent) {
+                let retryReq = VNDetectBarcodesRequest()
+                let retryHandler = VNImageRequestHandler(cgImage: upscaled, options: [:])
+                try? retryHandler.perform([retryReq])
+                foundBarcodes = retryReq.results ?? []
+            }
+        }
+
+        if !foundBarcodes.isEmpty {
+            var hasQr = false
+            var payloads: [String] = []
+            for b in foundBarcodes {
+                if b.symbology == .qr || b.symbology == .microQR { hasQr = true }
+                if let payload = b.payloadStringValue, !payload.isEmpty {
+                    payloads.append(payload)
+                }
+            }
+            parts.append(hasQr ? "qr qrcode qr code barcode" : "barcode")
+            if !payloads.isEmpty {
+                parts.append(payloads.joined(separator: " "))
+            }
         }
         let joined = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
         return joined.count > 1500 ? String(joined.prefix(1500)) : joined

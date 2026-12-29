@@ -1935,6 +1935,11 @@ public final class PiksViewModel {
         }
     }
 
+    public func rebuildSmartSearchIndex() {
+        container.smartSearch.clearLocalIndexOnly()
+        indexSmartSearchNow(showToastMessage: true)
+    }
+
     public func deleteSmartSearchModelAndIndex() async {
         settings.setSmartSearchEnabled(false)
         smartSearchHits = []
@@ -2046,7 +2051,7 @@ public final class PiksViewModel {
             for it in resp.items {
                 smartSearchItemCache[it.id] = it
             }
-            if reset && trimmedQuery.isEmpty && settings.smartSearchEnabled && targetSection == .photos {
+            if reset && trimmedQuery.isEmpty && settings.smartSearchEnabled && targetSection != .trash {
                 if container.smartSearch.areCompiledModelsPresent() {
                     container.smartSearch.indexLibrary(items: resp.items)
                 } else {

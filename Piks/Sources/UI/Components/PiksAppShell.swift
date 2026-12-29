@@ -332,6 +332,7 @@ public struct PiksAppShell: View {
             .onSubmit(of: .search) {
                 let trimmed = vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 if trimmed.count >= 2 { vm.settings.recordRecentSearch(trimmed) }
+                vm.triggerImmediateSmartSearch()
             }
             .toolbar {
                 if showAlbumBackButton {

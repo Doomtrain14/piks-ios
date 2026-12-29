@@ -108,7 +108,7 @@ private struct PiksRootView: View {
 
             // Full-screen Lightbox overlay with Android-matching scale 0.94 -> 1.0 + fade enter/exit
             if let lbIndex = vm.lightboxIndex {
-                let sourceItems = vm.customLightboxItems ?? vm.items
+                let sourceItems = vm.customLightboxItems ?? vm.displayedItems
                 if !sourceItems.isEmpty {
                     LightboxScreen(vm: vm, items: sourceItems, initialIndex: lbIndex)
                         .transition(
@@ -202,10 +202,6 @@ private struct PiksRootView: View {
                     ShareAlbumSheet(vm: vm, album: album)
                 case .albumPicker(let ids):
                     AlbumPickerSheet(vm: vm, mediaIds: ids)
-                case .shareActivity(let urls):
-                    ShareActivitySheet(items: urls) {
-                        vm.activeSheet = nil
-                    }
                 }
             }
             .environment(\.piksColors, colorTokens)

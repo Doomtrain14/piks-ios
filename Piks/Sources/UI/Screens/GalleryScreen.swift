@@ -1216,7 +1216,7 @@ public struct GalleryScreen: View {
 
     private var multiSelectDock: some View {
         let count = vm.selectedIds.count
-        let selectedItems = vm.items.filter { vm.selectedIds.contains($0.id) }
+        let selectedItems = visibleItems.filter { vm.selectedIds.contains($0.id) }
         let isSharedWithMe = vm.selectedAlbum?.isSharedWithMe == true
         let allowDownload = vm.selectedAlbum?.allowDownload ?? true
         let allSelectedFav = !selectedItems.isEmpty && selectedItems.allSatisfy(\.isFavorite)

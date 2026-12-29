@@ -143,7 +143,8 @@ public final class MediaDownloader: @unchecked Sendable {
         let cutoff = Date().addingTimeInterval(-30 * 60)
         for (idx, fileURL) in sorted.enumerated() {
             let mod = (try? fileURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            if idx >= 5 || mod < cutoff {
+            // Only prune exports older than 30 minutes (or beyond 50 files) so multi-photo share batches never delete themselves!
+            if idx >= 50 || mod < cutoff {
                 try? fm.removeItem(at: fileURL)
             }
         }

@@ -870,7 +870,7 @@ public final class PiksDatabase: @unchecked Sendable {
     public func getIndexedMediaIds(forModelId modelId: String) -> Set<String> {
         lock.lock()
         defer { lock.unlock() }
-        let sql = "SELECT mediaId FROM search_index WHERE modelId = ?;"
+        let sql = "SELECT mediaId FROM search_index WHERE modelId = ? AND embeddingInt8 IS NOT NULL;"
         var stmt: OpaquePointer?
         var out = Set<String>()
         if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
@@ -881,6 +881,20 @@ public final class PiksDatabase: @unchecked Sendable {
             }
         }
         return out
+    }
+
+    public func getVectorIndexedCount(forModelId modelId: String) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM search_index WHERE modelId = ? AND embeddingInt8 IS NOT NULL;", -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, modelId)
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                return Int(sqlite3_column_int(stmt, 0))
+            }
+        }
+        return 0
     }
 
     public func getSearchIndexCount() -> Int {

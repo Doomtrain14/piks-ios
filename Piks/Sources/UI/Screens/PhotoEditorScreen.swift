@@ -1072,7 +1072,10 @@ public struct PhotoEditorScreen: View {
             vm.showToast("Failed to render edited image")
             return
         }
-        vm.presentSheetAfterDismiss(.shareActivity([fileURL]))
+        vm.editingMedia = nil
+        vm.container.appLockManager.suppressNextLockOnce()
+        try? await Task.sleep(nanoseconds: 350_000_000)
+        PiksSharePresenter.present(items: [fileURL])
     }
 }
 

@@ -38,7 +38,6 @@ public struct ShareAlbumSheet: View {
     @State private var latestCreatedUrl: String? = nil
     @State private var showRotateKeyConfirm = false
     @State private var e2eeInfoExpanded = false
-    @State private var shareUrlToPresent: URL? = nil
     @State private var didAutoSync = false
 
     public var body: some View {
@@ -227,7 +226,7 @@ public struct ShareAlbumSheet: View {
                                             PiksHaptics.tap()
                                             Task {
                                                 if let u = await resolvedPublicLinkURL(link) {
-                                                    shareUrlToPresent = u
+                                                    PiksSharePresenter.present(items: [u])
                                                 }
                                             }
                                         } label: {
@@ -263,16 +262,6 @@ public struct ShareAlbumSheet: View {
                 await reloadShares()
                 searchResults = (try? await vm.container.api.searchShareableUsers(query: "")) ?? []
                 await autoSyncPendingKeysIfNeeded()
-            }
-            .sheet(isPresented: Binding(
-                get: { shareUrlToPresent != nil },
-                set: { if !$0 { shareUrlToPresent = nil } }
-            )) {
-                if let url = shareUrlToPresent {
-                    ShareActivitySheet(items: [url]) {
-                        shareUrlToPresent = nil
-                    }
-                }
             }
             .alert("Rotate Album Share Key?", isPresented: $showRotateKeyConfirm) {
                 Button("Cancel", role: .cancel) {}

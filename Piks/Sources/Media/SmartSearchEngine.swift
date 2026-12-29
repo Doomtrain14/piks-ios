@@ -44,15 +44,20 @@ public final class SmartSearchEngine: @unchecked Sendable {
 
     public var modelState: SmartSearchModelState = .notDownloaded
     public var indexedCount: Int = 0
+    public var vectorIndexedCount: Int = 0
     public var indexingActive: Bool = false
     public var indexingTotal: Int = 0
     public var indexingCompleted: Int = 0
+    public var lastError: String? = nil
+
+    @ObservationIgnored public var onModelReady: (@Sendable () -> Void)? = nil
 
     @ObservationIgnored private let api: PiksApiClient
     @ObservationIgnored private let vault: VaultManager
     @ObservationIgnored private let db: PiksDatabase
     @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored private let prefetcher: MediaPrefetcher
+    @ObservationIgnored private let diagnostics: DiagnosticLogger?
     @ObservationIgnored private let modelDir: URL
     @ObservationIgnored private let lock = NSLock()
     @ObservationIgnored private var imageModel: MLModel? = nil
@@ -67,17 +72,20 @@ public final class SmartSearchEngine: @unchecked Sendable {
         vault: VaultManager,
         db: PiksDatabase,
         settings: SettingsStore,
-        prefetcher: MediaPrefetcher
+        prefetcher: MediaPrefetcher,
+        diagnostics: DiagnosticLogger? = nil
     ) {
         self.api = api
         self.vault = vault
         self.db = db
         self.settings = settings
         self.prefetcher = prefetcher
+        self.diagnostics = diagnostics
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         self.modelDir = appSupport.appendingPathComponent("Piks/SmartSearch/mobileclip-s0", isDirectory: true)
         self.indexedCount = db.getSearchIndexCount()
+        self.vectorIndexedCount = db.getVectorIndexedCount(forModelId: Self.modelId)
         if areCompiledModelsPresent() {
             self.modelState = .ready
         }
@@ -191,9 +199,16 @@ public final class SmartSearchEngine: @unchecked Sendable {
             try? fm.removeItem(at: imgPkg)
             try? fm.removeItem(at: txtPkg)
 
-            await MainActor.run { self.modelState = .ready }
-        } catch {
             await MainActor.run {
+                self.lastError = nil
+                self.modelState = .ready
+            }
+            diagnostics?.log("SmartSearch", "CoreML MobileCLIP-S0 compiled and ready")
+            onModelReady?()
+        } catch {
+            diagnostics?.log("SmartSearch", "Model download/compile failed: \(error.localizedDescription)")
+            await MainActor.run {
+                self.lastError = error.localizedDescription
                 self.modelState = .failed(error.localizedDescription)
             }
         }
@@ -238,7 +253,6 @@ public final class SmartSearchEngine: @unchecked Sendable {
             await self.syncEncryptedIndexFromServer()
 
             let useClip = self.areCompiledModelsPresent()
-            let targetModelId = useClip ? Self.modelId : Self.ocrOnlyModelId
             let alreadyIndexed = self.db.getIndexedMediaIds(forModelId: Self.modelId)
             let pending = items.filter { !$0.isVideo && !alreadyIndexed.contains($0.id) }
             guard !pending.isEmpty else {
@@ -254,11 +268,17 @@ public final class SmartSearchEngine: @unchecked Sendable {
 
             var loadedImageModel: MLModel? = nil
             if useClip {
-                loadedImageModel = try? self.ensureModelsLoaded().0
+                do {
+                    loadedImageModel = try self.ensureModelsLoaded().0
+                } catch {
+                    self.diagnostics?.log("SmartSearch", "Failed loading CoreML models: \(error.localizedDescription)")
+                    await MainActor.run { self.lastError = "Model load failed: \(error.localizedDescription)" }
+                }
             }
 
             let iso = ISO8601DateFormatter()
             var completed = 0
+            var loggedEncodeError = false
             for item in pending {
                 if Task.isCancelled || !self.settings.smartSearchEnabled { break }
                 if item.isEncrypted && !self.vault.isUnlocked() { break }
@@ -267,10 +287,19 @@ public final class SmartSearchEngine: @unchecked Sendable {
                    let cgImg = thumbImg.cgImage {
                     var vecData: Data? = nil
                     if let im = loadedImageModel {
-                        vecData = try? self.encodeImage(cgImage: cgImg, model: im)
+                        do {
+                            vecData = try self.encodeImage(cgImage: cgImg, model: im)
+                        } catch {
+                            if !loggedEncodeError {
+                                loggedEncodeError = true
+                                self.diagnostics?.log("SmartSearch", "Image encode failed: \(error.localizedDescription)")
+                                await MainActor.run { self.lastError = "Encode failed: \(error.localizedDescription)" }
+                            }
+                        }
                     }
-                    let ocr = self.extractOcrText(cgImage: cgImg)
-                    let actualModelId = vecData != nil ? Self.modelId : targetModelId
+                    let ocr = self.extractOcrAndBarcodeText(cgImage: cgImg)
+                    // Never tag an entry with mobileclip-s0-v1 unless a valid 512-byte vector was produced!
+                    let actualModelId = (vecData != nil && vecData?.count == 512) ? Self.modelId : Self.ocrOnlyModelId
                     let entry = LocalSearchIndexEntity(
                         mediaId: item.id,
                         modelId: actualModelId,
@@ -285,10 +314,12 @@ public final class SmartSearchEngine: @unchecked Sendable {
 
                 completed += 1
                 let countNow = self.db.getSearchIndexCount()
+                let vecNow = self.db.getVectorIndexedCount(forModelId: Self.modelId)
                 let doneNow = completed
                 await MainActor.run {
                     self.indexingCompleted = doneNow
                     self.indexedCount = countNow
+                    self.vectorIndexedCount = vecNow
                 }
 
                 if completed % 25 == 0 {
@@ -348,7 +379,11 @@ public final class SmartSearchEngine: @unchecked Sendable {
             }
             lock.withLock { cachedEntries = nil }
             let countNow = db.getSearchIndexCount()
-            await MainActor.run { self.indexedCount = countNow }
+            let vecNow = db.getVectorIndexedCount(forModelId: Self.modelId)
+            await MainActor.run {
+                self.indexedCount = countNow
+                self.vectorIndexedCount = vecNow
+            }
             settings.setSmartSearchLastSyncIso(resp.hasMore ? cursor : resp.serverTime)
             if !resp.hasMore { break }
         }
@@ -409,43 +444,57 @@ public final class SmartSearchEngine: @unchecked Sendable {
         guard !entries.isEmpty else { return [] }
 
         let queryUnit: [Float]? = {
-            guard areCompiledModelsPresent(),
-                  let (_, tm, tok) = try? ensureModelsLoaded() else { return nil }
-            return try? encodeText(query: trimmed, model: tm, tokenizer: tok)
+            guard areCompiledModelsPresent() else { return nil }
+            do {
+                let (_, tm, tok) = try ensureModelsLoaded()
+                return try encodeEnsembledText(query: trimmed, model: tm, tokenizer: tok)
+            } catch {
+                diagnostics?.log("SmartSearch", "Text query encode failed: \(error.localizedDescription)")
+                Task { @MainActor in self.lastError = "Search encode failed: \(error.localizedDescription)" }
+                return nil
+            }
         }()
 
         let lowerQuery = trimmed.lowercased()
         let queryWords = lowerQuery.split(separator: " ").map(String.init).filter { $0.count >= 2 }
 
-        var hits: [SmartSearchHit] = []
-        for entry in entries {
-            var score: Float = 0
-            var matchedOcr = false
+        var rawVisualScores: [(mediaId: String, sim: Float)] = []
+        var ocrScores: [String: Float] = [:]
 
+        for entry in entries {
             if let qVec = queryUnit, let emb = entry.embeddingInt8, emb.count == 512 {
                 let sim = PiksCryptoEngine.cosineSimilarityInt8(queryUnit: qVec, quantizedInt8: emb)
-                if sim >= 0.21 {
-                    score = sim
+                if sim >= 0.175 {
+                    rawVisualScores.append((entry.mediaId, sim))
                 }
             }
 
             if !entry.ocrText.isEmpty {
                 let lowerOcr = entry.ocrText.lowercased()
                 if lowerOcr.contains(lowerQuery) {
-                    matchedOcr = true
-                    score = max(score, 0.25) + 0.55
+                    ocrScores[entry.mediaId] = 0.80
                 } else if !queryWords.isEmpty && queryWords.allSatisfy({ lowerOcr.contains($0) }) {
-                    matchedOcr = true
-                    score = max(score, 0.22) + 0.35
+                    ocrScores[entry.mediaId] = 0.60
                 }
-            }
-
-            if score > 0 {
-                hits.append(SmartSearchHit(mediaId: entry.mediaId, score: score, matchedOcr: matchedOcr))
             }
         }
 
-        hits.sort { $0.score > $1.score }
+        // Adaptive relevance cutoff: when strong visual matches exist (e.g. 0.30), trim weak tail noise
+        let topVisual = rawVisualScores.map(\.sim).max() ?? 0
+        let adaptiveFloor = max(Float(0.175), topVisual - 0.11)
+        var scoreById: [String: (score: Float, matchedOcr: Bool)] = [:]
+        for (mid, sim) in rawVisualScores where sim >= adaptiveFloor {
+            scoreById[mid] = (sim, false)
+        }
+        for (mid, ocrBoost) in ocrScores {
+            let cur = scoreById[mid]?.score ?? 0
+            scoreById[mid] = (max(cur, 0.25) + ocrBoost, true)
+        }
+
+        let hits = scoreById
+            .map { SmartSearchHit(mediaId: $0.key, score: $0.value.score, matchedOcr: $0.value.matchedOcr) }
+            .sorted { $0.score > $1.score }
+        diagnostics?.log("SmartSearch", "Query '\(trimmed)' -> \(hits.count) hits (topVisual=\(String(format: "%.3f", topVisual)), pool=\(entries.count))")
         return Array(hits.prefix(limit))
     }
 
@@ -469,39 +518,82 @@ public final class SmartSearchEngine: @unchecked Sendable {
         }
         await MainActor.run {
             self.indexedCount = 0
+            self.vectorIndexedCount = 0
             self.indexingActive = false
             self.indexingCompleted = 0
             self.indexingTotal = 0
+            self.lastError = nil
             self.modelState = .notDownloaded
         }
     }
 
-    // MARK: - CoreML Inference & Vision OCR Helpers
+    // MARK: - CoreML Inference & Vision OCR/Barcode Helpers
 
     private func encodeImage(cgImage: CGImage, model: MLModel) throws -> Data {
-        let pixelBuffer = try makeCenterCroppedPixelBuffer(cgImage: cgImage, size: 256)
-        let provider = try MLDictionaryFeatureProvider(dictionary: [
-            "image": MLFeatureValue(pixelBuffer: pixelBuffer),
-        ])
+        let inputName = model.modelDescription.inputDescriptionsByName.keys.first(where: { $0 == "image" })
+            ?? model.modelDescription.inputDescriptionsByName.keys.first
+            ?? "image"
+        let featureValue: MLFeatureValue
+        if let constraint = model.modelDescription.inputDescriptionsByName[inputName]?.imageConstraint {
+            featureValue = try MLFeatureValue(
+                cgImage: cgImage,
+                constraint: constraint,
+                options: [.cropAndScale: VNImageCropAndScaleOption.centerCrop.rawValue]
+            )
+        } else {
+            let pixelBuffer = try makeCenterCroppedPixelBuffer(cgImage: cgImage, size: 256)
+            featureValue = MLFeatureValue(pixelBuffer: pixelBuffer)
+        }
+        let provider = try MLDictionaryFeatureProvider(dictionary: [inputName: featureValue])
         let out = try model.prediction(from: provider)
-        guard let arr = out.featureValue(for: "final_emb_1")?.multiArrayValue else {
+        let arr = out.featureValue(for: "final_emb_1")?.multiArrayValue
+            ?? out.featureNames.compactMap { out.featureValue(for: $0)?.multiArrayValue }.first
+        guard let arr else {
             throw NSError(domain: "SmartSearch", code: 3, userInfo: [NSLocalizedDescriptionKey: "Missing image embedding output"])
         }
         return PiksCryptoEngine.quantizeEmbeddingToInt8(extractFloatArray(arr))
     }
 
-    private func encodeText(query: String, model: MLModel, tokenizer: ClipBpeTokenizer) throws -> [Float] {
+    private func encodeEnsembledText(query: String, model: MLModel, tokenizer: ClipBpeTokenizer) throws -> [Float] {
+        let words = query.split(separator: " ")
+        var prompts = [query, "a photo of \(query)"]
+        if words.count <= 2 {
+            prompts.append("a photo of a \(query)")
+        }
+        var accum = [Float](repeating: 0, count: 512)
+        var used = 0
+        for p in prompts {
+            let vec = try encodeSingleText(query: p, model: model, tokenizer: tokenizer)
+            if vec.count == 512 {
+                for i in 0..<512 { accum[i] += vec[i] }
+                used += 1
+            }
+        }
+        guard used > 0 else {
+            throw NSError(domain: "SmartSearch", code: 4, userInfo: [NSLocalizedDescriptionKey: "Text embedding empty"])
+        }
+        var sumSq: Float = 0
+        for v in accum { sumSq += v * v }
+        let norm = max(sqrt(sumSq), 1e-8)
+        return accum.map { $0 / norm }
+    }
+
+    private func encodeSingleText(query: String, model: MLModel, tokenizer: ClipBpeTokenizer) throws -> [Float] {
         let tokenIds = tokenizer.tokenize(query)
         let mlArray = try MLMultiArray(shape: [1, NSNumber(value: ClipBpeTokenizer.contextLength)], dataType: .int32)
-        let dst = mlArray.dataPointer.assumingMemoryBound(to: Int32.self)
         for i in 0..<ClipBpeTokenizer.contextLength {
-            dst[i] = tokenIds[i]
+            mlArray[[0, NSNumber(value: i)]] = NSNumber(value: tokenIds[i])
         }
+        let inputName = model.modelDescription.inputDescriptionsByName.keys.first(where: { $0 == "text" })
+            ?? model.modelDescription.inputDescriptionsByName.keys.first
+            ?? "text"
         let provider = try MLDictionaryFeatureProvider(dictionary: [
-            "text": MLFeatureValue(multiArray: mlArray),
+            inputName: MLFeatureValue(multiArray: mlArray),
         ])
         let out = try model.prediction(from: provider)
-        guard let arr = out.featureValue(for: "final_emb_1")?.multiArrayValue else {
+        let arr = out.featureValue(for: "final_emb_1")?.multiArrayValue
+            ?? out.featureNames.compactMap { out.featureValue(for: $0)?.multiArrayValue }.first
+        guard let arr else {
             throw NSError(domain: "SmartSearch", code: 4, userInfo: [NSLocalizedDescriptionKey: "Missing text embedding output"])
         }
         let floats = extractFloatArray(arr)
@@ -512,13 +604,19 @@ public final class SmartSearchEngine: @unchecked Sendable {
     }
 
     private func extractFloatArray(_ arr: MLMultiArray) -> [Float] {
+        // Use subscript indexing so Apple Neural Engine stride padding & Float16/Float32 outputs are always read accurately.
+        if arr.shape.count == 2 {
+            let dim = arr.shape[1].intValue
+            var result = [Float](repeating: 0, count: dim)
+            for i in 0..<dim {
+                result[i] = arr[[0, NSNumber(value: i)]].floatValue
+            }
+            return result
+        }
         let count = arr.count
         var result = [Float](repeating: 0, count: count)
-        if arr.dataType == .float32 {
-            let ptr = arr.dataPointer.assumingMemoryBound(to: Float.self)
-            for i in 0..<count { result[i] = ptr[i] }
-        } else {
-            for i in 0..<count { result[i] = arr[i].floatValue }
+        for i in 0..<count {
+            result[i] = arr[i].floatValue
         }
         return result
     }
@@ -528,6 +626,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
         let attrs: [CFString: Any] = [
             kCVPixelBufferCGImageCompatibilityKey: true,
             kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+            kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
         ]
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
@@ -570,19 +669,39 @@ public final class SmartSearchEngine: @unchecked Sendable {
         return pb
     }
 
-    private func extractOcrText(cgImage: CGImage) -> String {
-        let req = VNRecognizeTextRequest()
-        req.recognitionLevel = .accurate
-        req.usesLanguageCorrection = true
+    private func extractOcrAndBarcodeText(cgImage: CGImage) -> String {
+        let textReq = VNRecognizeTextRequest()
+        textReq.recognitionLevel = .accurate
+        textReq.usesLanguageCorrection = true
+        let barcodeReq = VNDetectBarcodesRequest()
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
+        var parts: [String] = []
         do {
-            try handler.perform([req])
-            let lines = (req.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-            let joined = lines.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            return joined.count > 1500 ? String(joined.prefix(1500)) : joined
+            try handler.perform([textReq, barcodeReq])
+            let lines = (textReq.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            if !lines.isEmpty {
+                parts.append(lines.joined(separator: " "))
+            }
+            let barcodes = barcodeReq.results ?? []
+            if !barcodes.isEmpty {
+                var hasQr = false
+                var payloads: [String] = []
+                for b in barcodes {
+                    if b.symbology == .qr || b.symbology == .microQR { hasQr = true }
+                    if let payload = b.payloadStringValue, !payload.isEmpty {
+                        payloads.append(payload)
+                    }
+                }
+                parts.append(hasQr ? "qr code barcode" : "barcode")
+                if !payloads.isEmpty {
+                    parts.append(payloads.joined(separator: " "))
+                }
+            }
         } catch {
-            return ""
+            // Best-effort offline Vision extraction
         }
+        let joined = parts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return joined.count > 1500 ? String(joined.prefix(1500)) : joined
     }
 
     private func checkIsOnWifi() async -> Bool {

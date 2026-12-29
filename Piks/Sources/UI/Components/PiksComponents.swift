@@ -1369,19 +1369,53 @@ public struct FlowLayout: Layout {
     }
 }
 
-// MARK: - Native UIActivityViewController Share Sheet
+// MARK: - Native UIActivityViewController Share Presenter
 
-public struct ShareActivitySheet: UIViewControllerRepresentable {
-    public let items: [Any]
-    public var onComplete: (() -> Void)? = nil
-
-    public func makeUIViewController(context: Context) -> UIActivityViewController {
+/// Presents `UIActivityViewController` directly on the topmost active `UIViewController`
+/// instead of wrapping it inside a SwiftUI `.sheet`, which can silently fail to present or
+/// leave SwiftUI's root modal state stuck and block subsequent sheets (such as Tagging).
+@MainActor
+public enum PiksSharePresenter {
+    public static func present(items: [Any], onComplete: (() -> Void)? = nil) {
+        guard !items.isEmpty else {
+            onComplete?()
+            return
+        }
+        guard let topVC = topViewController() else {
+            onComplete?()
+            return
+        }
         let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
         vc.completionWithItemsHandler = { _, _, _, _ in
-            onComplete?()
+            DispatchQueue.main.async {
+                onComplete?()
+            }
         }
-        return vc
+        if let pop = vc.popoverPresentationController {
+            pop.sourceView = topVC.view
+            pop.sourceRect = CGRect(
+                x: topVC.view.bounds.midX,
+                y: topVC.view.bounds.midY,
+                width: 1,
+                height: 1
+            )
+            pop.permittedArrowDirections = []
+        }
+        topVC.present(vc, animated: true)
     }
 
-    public func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .sorted { a, _ in a.activationState == .foregroundActive }
+        let window = scenes
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)
+            ?? scenes.first?.windows.first
+        guard var current = window?.rootViewController else { return nil }
+        while let next = current.presentedViewController, !next.isBeingDismissed {
+            current = next
+        }
+        return current
+    }
 }

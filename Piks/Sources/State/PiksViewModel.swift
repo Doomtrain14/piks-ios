@@ -192,7 +192,6 @@ public enum ActiveAppSheet: Identifiable {
     case photoEditor(MediaItem)
     case shareAlbum(AlbumSummary)
     case albumPicker([String])
-    case shareActivity([URL])
 
     public var id: String {
         switch self {
@@ -204,7 +203,6 @@ public enum ActiveAppSheet: Identifiable {
         case .photoEditor(let item): return "edit_\(item.id)"
         case .shareAlbum(let alb): return "share_\(alb.id)"
         case .albumPicker(let ids): return "albpick_\(ids.count)_\(ids.first ?? "")"
-        case .shareActivity(let urls): return "activity_\(urls.count)_\(urls.first?.lastPathComponent ?? "")"
         }
     }
 }
@@ -648,10 +646,6 @@ public final class PiksViewModel {
         get { if case .albumPicker(let ids) = activeSheet { return ids }; return nil }
         set { if let ids = newValue { activeSheet = .albumPicker(ids) } else if albumPickerTargetIds != nil { activeSheet = nil } }
     }
-    public var sharingActivityURLs: [URL]? {
-        get { if case .shareActivity(let urls) = activeSheet { return urls }; return nil }
-        set { if let urls = newValue { activeSheet = .shareActivity(urls) } else if sharingActivityURLs != nil { activeSheet = nil } }
-    }
     public var passwordPrompt: PasswordPromptRequest? {
         get { if case .passwordConfirm(let req) = activeSheet { return req }; return nil }
         set { if let req = newValue { activeSheet = .passwordConfirm(req) } else if passwordPrompt != nil { activeSheet = nil } }
@@ -868,6 +862,12 @@ public final class PiksViewModel {
         container.onUploadCompletedRefresh = { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.refreshMediaAndProfileAfterUpload()
+            }
+        }
+        container.smartSearch.onModelReady = { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self, self.settings.smartSearchEnabled, self.user != nil else { return }
+                self.indexSmartSearchNow(showToastMessage: false)
             }
         }
         billing.onVerifiedJWS = { [weak self] jws in
@@ -1861,13 +1861,19 @@ public final class PiksViewModel {
         }
     }
 
+    public func triggerImmediateSmartSearch() {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, settings.smartSearchEnabled else { return }
+        runOnDeviceSmartSearch(query: trimmed)
+    }
+
     public func toggleSmartSearch(_ enabled: Bool) {
         settings.setSmartSearchEnabled(enabled)
         if enabled {
-            container.smartSearch.startModelDownloadIfNeeded()
-            let current = items.isEmpty ? Array(smartSearchItemCache.values) : items
-            if !current.isEmpty {
-                container.smartSearch.indexLibrary(items: current)
+            if container.smartSearch.areCompiledModelsPresent() {
+                indexSmartSearchNow(showToastMessage: false)
+            } else {
+                container.smartSearch.startModelDownloadIfNeeded()
             }
             showToast("Smart Private Search enabled")
         } else {
@@ -1878,26 +1884,47 @@ public final class PiksViewModel {
     }
 
     public func downloadSmartSearchModel(forceOnCellular: Bool = false) {
+        if !settings.smartSearchEnabled {
+            settings.setSmartSearchEnabled(true)
+        }
         container.smartSearch.startModelDownloadIfNeeded(forceOnCellular: forceOnCellular)
     }
 
-    public func indexSmartSearchNow() {
+    public func indexSmartSearchNow(showToastMessage: Bool = true) {
         Task {
             if !settings.smartSearchEnabled {
                 settings.setSmartSearchEnabled(true)
             }
             if !container.smartSearch.areCompiledModelsPresent() {
                 container.smartSearch.startModelDownloadIfNeeded()
+                if showToastMessage { showToast("Downloading AI model first…") }
+                return
             }
-            var pool = Array(smartSearchItemCache.values)
-            if pool.isEmpty {
-                if let resp = try? await container.api.listMedia(cursor: nil, limit: 250) {
-                    pool = resp.items
-                    for it in resp.items { smartSearchItemCache[it.id] = it }
+            if showToastMessage { showToast("Scanning full library for indexing…") }
+            // Paginate the ENTIRE cloud library (not just page 1) so older photos like QR codes & family pics are all indexed!
+            var allPhotos: [MediaItem] = []
+            var seenIds = Set<String>()
+            var cursor: String? = nil
+            var pages = 0
+            while pages < 40 {
+                pages += 1
+                guard let resp = try? await container.api.listMedia(cursor: cursor, limit: 250) else { break }
+                for it in resp.items {
+                    smartSearchItemCache[it.id] = it
+                    if !it.isVideo && seenIds.insert(it.id).inserted {
+                        allPhotos.append(it)
+                    }
+                }
+                if let next = resp.nextCursor, !next.isEmpty, !resp.items.isEmpty {
+                    cursor = next
+                } else {
+                    break
                 }
             }
-            container.smartSearch.indexLibrary(items: pool)
-            showToast("Indexing library on device…")
+            if allPhotos.isEmpty {
+                allPhotos = Array(smartSearchItemCache.values).filter { !$0.isVideo }
+            }
+            container.smartSearch.indexLibrary(items: allPhotos)
         }
     }
 
@@ -2013,10 +2040,11 @@ public final class PiksViewModel {
                 smartSearchItemCache[it.id] = it
             }
             if reset && trimmedQuery.isEmpty && settings.smartSearchEnabled && targetSection == .photos {
-                if !container.smartSearch.areCompiledModelsPresent() {
+                if container.smartSearch.areCompiledModelsPresent() {
+                    container.smartSearch.indexLibrary(items: resp.items)
+                } else {
                     container.smartSearch.startModelDownloadIfNeeded()
                 }
-                container.smartSearch.indexLibrary(items: resp.items)
             }
         } catch let err as ApiException where err.status == 401 {
             guard mediaLoadGeneration == gen else { return }
@@ -2566,33 +2594,54 @@ public final class PiksViewModel {
     }
 
     public func shareItems(_ targetItems: [MediaItem]) async {
-        guard !targetItems.isEmpty else { return }
+        guard !targetItems.isEmpty, bulkTransferProgress == nil else { return }
+        let unlocked = vault.isUnlocked()
+        let shareable = targetItems.filter { !$0.isEncrypted || unlocked }
+        let skippedLocked = targetItems.count - shareable.count
+        if shareable.isEmpty {
+            showToast("Unlock your Vault to share encrypted items")
+            showVaultUnlock = true
+            return
+        }
+
         bulkTransferProgress = BulkTransferProgress(
             label: "Preparing share",
             processed: 0,
-            total: targetItems.count,
-            currentFileName: targetItems.first?.filename,
+            total: shareable.count,
+            currentFileName: shareable.first?.filename,
             isShare: true
         )
         var urls: [URL] = []
-        for (idx, item) in targetItems.enumerated() {
+        var lastErr: String? = nil
+        for (idx, item) in shareable.enumerated() {
+            let labelName = item.isEncrypted
+                ? (vault.getCachedMetadata(mediaId: item.id)?.filename ?? "Encrypted media \(idx + 1)")
+                : (item.filename ?? "Media \(idx + 1)")
             bulkTransferProgress = BulkTransferProgress(
                 label: "Preparing share",
                 processed: idx,
-                total: targetItems.count,
-                currentFileName: item.filename ?? "Media \(idx + 1)",
+                total: shareable.count,
+                currentFileName: labelName,
                 isShare: true
             )
-            if let prepared = try? await container.downloader.prepareLocalFile(for: item) {
+            do {
+                let prepared = try await container.downloader.prepareLocalFile(for: item)
                 urls.append(prepared.url)
+            } catch {
+                lastErr = error.localizedDescription
+                container.diagnostics.log("Share", "Failed preparing \(item.id): \(error.localizedDescription)")
             }
         }
         bulkTransferProgress = nil
         if !urls.isEmpty {
+            selectedIds = []
+            if skippedLocked > 0 {
+                showToast("Skipped \(skippedLocked) locked item\(skippedLocked == 1 ? "" : "s")")
+            }
             container.appLockManager.suppressNextLockOnce()
-            sharingActivityURLs = urls
+            PiksSharePresenter.present(items: urls)
         } else {
-            showToast("Could not prepare media for sharing")
+            showToast(lastErr ?? "Could not prepare media for sharing")
         }
     }
 

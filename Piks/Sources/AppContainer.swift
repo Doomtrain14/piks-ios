@@ -113,7 +113,8 @@ public final class AppContainer: @unchecked Sendable {
             vault: vaultManager,
             db: database,
             settings: settingsStore,
-            prefetcher: prefetcher
+            prefetcher: prefetcher,
+            diagnostics: diagnostics
         )
 
         let apiRef = self.api

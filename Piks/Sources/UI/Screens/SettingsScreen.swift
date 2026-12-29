@@ -1529,7 +1529,7 @@ public struct SettingsScreen: View {
                             Text("Optimizing CoreML weights for Apple Neural Engine…")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         case .ready:
-                            Text("Installed on device · \(FormatUtils.formatBytes(diskBytes)) · \(ss.indexedCount) photos indexed")
+                            Text("Installed on device · \(FormatUtils.formatBytes(diskBytes)) · \(ss.vectorIndexedCount) AI vectors (\(ss.indexedCount) indexed)")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         case .failed(let msg):
                             Text(msg).font(.piks(11.5)).foregroundStyle(c.warning)
@@ -1546,6 +1546,12 @@ public struct SettingsScreen: View {
                                 vm.downloadSmartSearchModel(forceOnCellular: !vm.settings.smartSearchWifiOnly)
                             }
                         }
+
+                        if let err = ss.lastError, !err.isEmpty {
+                            Text(err)
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.warning)
+                        }
                     }
 
                     if ss.indexingActive {
@@ -1556,7 +1562,7 @@ public struct SettingsScreen: View {
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         }
                     } else if vm.settings.smartSearchEnabled {
-                        PiksSecondaryButton(title: "Index Library Now", icon: "sparkles") {
+                        PiksSecondaryButton(title: "Index Entire Library Now", icon: "sparkles") {
                             vm.indexSmartSearchNow()
                         }
                     }

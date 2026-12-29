@@ -183,6 +183,16 @@ public struct AlbumChatTarget: Identifiable, Equatable {
     }
 }
 
+public struct CloudSubscriptionThankYouInfo: Equatable, Identifiable, Sendable {
+    public let id = UUID()
+    public let tier: String
+    public let planName: String
+    public let storageLabel: String
+    public let priceLabel: String
+    public let yearly: Bool
+    public let accentHex: UInt32
+}
+
 public enum ActiveAppSheet: Identifiable {
     case upload
     case vaultSetup
@@ -215,6 +225,7 @@ public final class PiksViewModel {
 
     // Boot & Auth
     public var booting = true
+    public var recentSubscriptionThankYou: CloudSubscriptionThankYouInfo? = nil
     public var serverUrl = ""
     public var serverConnected = false
     public var serverConnecting = false
@@ -3660,7 +3671,30 @@ public final class PiksViewModel {
         let ok = await billing.purchase(productId: pid, userUUIDString: user?.id)
         if ok {
             PiksHaptics.success()
-            showToast("Piks Cloud plan activated!")
+            let (planName, storageLabel, fallbackMo, fallbackYr, accentHex): (String, String, String, String, UInt32) = {
+                switch tier.lowercased() {
+                case "starter": return ("Piks Cloud Starter", "50 GB", "$1.99", "$19.90", 0x0E7490)
+                case "plus":    return ("Piks Cloud Plus", "100 GB", "$2.99", "$29.90", 0x2979FF)
+                case "pro":     return ("Piks Cloud Pro", "250 GB", "$5.49", "$54.90", 0x6366F1)
+                case "proplus": return ("Piks Cloud Pro+", "500 GB", "$7.99", "$79.90", 0x059669)
+                case "max":     return ("Piks Cloud Max", "1 TB", "$10.99", "$109.90", 0xF59E0B)
+                default:        return ("Piks Cloud", "Encrypted", "", "", 0x448AFF)
+                }
+            }()
+            let storePrice = billing.product(for: pid)?.displayPrice ?? (yearly ? fallbackYr : fallbackMo)
+            let cadence = yearly ? "year" : "month"
+            recentSubscriptionThankYou = CloudSubscriptionThankYouInfo(
+                tier: tier.lowercased(),
+                planName: planName,
+                storageLabel: storageLabel,
+                priceLabel: storePrice.isEmpty ? "" : "\(storePrice) / \(cadence)",
+                yearly: yearly,
+                accentHex: accentHex
+            )
+            // Refresh profile to reflect updated server quota right away
+            if let refreshed = try? await container.api.me() {
+                user = refreshed
+            }
         } else if let err = billing.lastError, !err.isEmpty {
             PiksHaptics.error()
         }

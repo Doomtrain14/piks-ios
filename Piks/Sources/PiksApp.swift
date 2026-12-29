@@ -2,13 +2,29 @@ import SwiftUI
 import UIKit
 import PiksCore
 
+final class PiksAppDelegate: NSObject, UIApplicationDelegate {
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        if identifier == BackgroundURLSessionUploader.sessionIdentifier {
+            BackgroundURLSessionUploader.shared.setSystemCompletionHandler(completionHandler)
+        } else {
+            completionHandler()
+        }
+    }
+}
+
 @main
 struct PiksApp: App {
+    @UIApplicationDelegateAdaptor(PiksAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var container: AppContainer
     @State private var viewModel: PiksViewModel
 
     init() {
+        BackgroundURLSessionUploader.shared.warmUp()
         PiksNotificationManager.shared.registerDelegate()
         let c = AppContainer()
         c.backupCoordinator.registerBackgroundTasks()

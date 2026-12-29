@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import Photos
 import PiksCore
 
@@ -73,6 +74,60 @@ public struct BackupSettingsScreen: View {
                     .buttonStyle(.bordered)
                 }
                 .padding(.vertical, 2)
+            }
+
+            // iOS Background Sync Health & Diagnostics
+            Section("Background Sync Health") {
+                let bgRefreshStatus = UIApplication.shared.backgroundRefreshStatus
+                let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Background App Refresh")
+                            .font(.piks(.subheadline, weight: .medium))
+                            .foregroundStyle(c.ink)
+                        Text(
+                            bgRefreshStatus == .available
+                                ? "Enabled — Piks uploads new photos periodically in the background"
+                                : "Disabled in iOS Settings — background backup will pause when Piks closes"
+                        )
+                        .font(.piks(.caption))
+                        .foregroundStyle(bgRefreshStatus == .available ? c.muted : c.warning)
+                    }
+                    Spacer()
+                    if bgRefreshStatus == .available {
+                        Text("Active")
+                            .font(.piks(.caption, weight: .semibold))
+                            .foregroundStyle(c.success)
+                    } else {
+                        Button("Enable") {
+                            if let url = URL(string: UIApplication.openSettingsURLString) {
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                        .font(.piks(.caption, weight: .semibold))
+                    }
+                }
+                if lowPower {
+                    HStack(spacing: 8) {
+                        Image(systemName: "battery.25percent")
+                            .foregroundStyle(c.warning)
+                        Text("Low Power Mode is on — iOS pauses background uploads until Low Power Mode is turned off.")
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.warning)
+                    }
+                }
+                if vm.settings.lastBackgroundRunEpochMs > 0 {
+                    let bgDate = Date(timeIntervalSince1970: TimeInterval(vm.settings.lastBackgroundRunEpochMs) / 1000.0)
+                    HStack {
+                        Text("Last background sync")
+                            .font(.piks(.footnote))
+                            .foregroundStyle(c.muted)
+                        Spacer()
+                        Text("\(bgDate.formatted(.relative(presentation: .named))) · \(vm.settings.lastBackgroundUploadedCount) uploaded")
+                            .font(.piks(.caption, weight: .medium))
+                            .foregroundStyle(c.ink)
+                    }
+                }
             }
 
             // Conditions & Encryption

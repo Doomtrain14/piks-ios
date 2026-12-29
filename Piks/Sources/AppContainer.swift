@@ -49,6 +49,7 @@ public final class AppContainer: @unchecked Sendable {
     public let placeNameResolver: PlaceNameResolver
     public let uploadPipeline: UploadPipeline
     public let localSpaceCleaner: LocalSpaceCleaner
+    public let smartSearch: SmartSearchEngine
     public let diagnostics: DiagnosticLogger
     public private(set) var backupCoordinator: BackgroundBackupCoordinator!
     public private(set) var mediaScanner: DeviceMediaScanner!
@@ -107,6 +108,13 @@ public final class AppContainer: @unchecked Sendable {
         self.placeNameResolver = PlaceNameResolver(api: api)
         self.uploadPipeline = UploadPipeline(api: api, vault: vaultManager, db: database)
         self.localSpaceCleaner = LocalSpaceCleaner(db: database)
+        self.smartSearch = SmartSearchEngine(
+            api: api,
+            vault: vaultManager,
+            db: database,
+            settings: settingsStore,
+            prefetcher: prefetcher
+        )
 
         let apiRef = self.api
         let cookieRef = self.cookieStore

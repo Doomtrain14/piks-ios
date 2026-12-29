@@ -232,6 +232,71 @@ public enum PiksCryptoEngine {
         return hkdfSha256(ikm: masterKey, salt: zeroSalt, info: Data("piks-dedup-v1".utf8))
     }
 
+    /// RFC 5869 HKDF-SHA256 with 32-byte zero salt and info "piks-search-index-v1"
+    /// for zero-knowledge cross-device encrypted Smart Search embeddings + OCR.
+    public static func deriveSearchSubkey(masterKey: Data) -> Data {
+        let zeroSalt = Data(repeating: 0, count: 32)
+        return hkdfSha256(ikm: masterKey, salt: zeroSalt, info: Data("piks-search-index-v1".utf8))
+    }
+
+    public static func encryptSearchPayload(
+        searchKey: Data,
+        payload: DecryptedSearchPayload
+    ) throws -> (encryptedBlobB64: String, ivB64: String) {
+        let iv = randomBytes(12)
+        let encoded = try JSONEncoder().encode(payload)
+        let cipher = try aesGcmEncrypt(
+            keyBytes: searchKey,
+            nonce: iv,
+            plaintext: encoded,
+            aad: Data("piks-search-v1".utf8)
+        )
+        return (toBase64(cipher), toBase64(iv))
+    }
+
+    public static func decryptSearchPayload(
+        searchKey: Data,
+        encryptedBlobB64: String,
+        ivB64: String
+    ) throws -> DecryptedSearchPayload {
+        let plain = try aesGcmDecrypt(
+            keyBytes: searchKey,
+            nonce: try fromBase64(ivB64),
+            ciphertextAndTag: try fromBase64(encryptedBlobB64),
+            aad: Data("piks-search-v1".utf8)
+        )
+        return try JSONDecoder().decode(DecryptedSearchPayload.self, from: plain)
+    }
+
+    /// L2-normalizes a float embedding vector to unit norm and quantizes each dim to signed int8 [-127, 127].
+    public static func quantizeEmbeddingToInt8(_ floats: [Float]) -> Data {
+        guard !floats.isEmpty else { return Data() }
+        var sumSq: Float = 0
+        for v in floats { sumSq += v * v }
+        let norm = max(sqrt(sumSq), 1e-8)
+        var bytes = [UInt8](repeating: 0, count: floats.count)
+        for i in 0..<floats.count {
+            let scaled = (floats[i] / norm) * 127.0
+            let clamped = max(-127.0, min(127.0, scaled.rounded()))
+            bytes[i] = UInt8(bitPattern: Int8(clamped))
+        }
+        return Data(bytes)
+    }
+
+    /// Fast cosine similarity between a L2-normalized float query vector and a quantized int8 embedding.
+    public static func cosineSimilarityInt8(queryUnit: [Float], quantizedInt8: Data) -> Float {
+        let n = queryUnit.count
+        guard n > 0, quantizedInt8.count == n else { return -1 }
+        var dot: Float = 0
+        quantizedInt8.withUnsafeBytes { raw in
+            let ptr = raw.bindMemory(to: Int8.self)
+            for i in 0..<n {
+                dot += queryUnit[i] * Float(ptr[i])
+            }
+        }
+        return dot / 127.0
+    }
+
     public struct SplitKeyDerivation: Sendable {
         public var mpk: Data
         public var authKey: Data

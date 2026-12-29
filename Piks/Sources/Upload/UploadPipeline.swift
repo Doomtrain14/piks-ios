@@ -28,8 +28,26 @@ public final class UploadPipeline: @unchecked Sendable {
         self.db = db
     }
 
+    private func sendChunk(
+        uploadId: String,
+        offset: Int64,
+        data: Data,
+        preferBackgroundSession: Bool
+    ) async throws -> UploadChunkResponse {
+        if preferBackgroundSession {
+            let (url, cookie) = try api.buildChunkUploadRequest(uploadId: uploadId, offset: offset)
+            return try await BackgroundURLSessionUploader.shared.uploadChunk(
+                url: url,
+                cookieHeader: cookie,
+                data: data
+            )
+        }
+        return try await api.uploadChunk(uploadId: uploadId, offset: offset, data: data)
+    }
+
     public func execute(
         task: UploadTaskEntity,
+        preferBackgroundSession: Bool = false,
         onProgress: @escaping @Sendable (_ progress: Int, _ stage: String) -> Void = { _, _ in }
     ) async -> UploadOutcome {
         var exportedTempFile: URL? = nil
@@ -161,6 +179,7 @@ public final class UploadPipeline: @unchecked Sendable {
                     uploadQuality: effectiveQuality,
                     savedBytes: compressedResult?.savedBytes,
                     masterKey: mk,
+                    preferBackgroundSession: preferBackgroundSession,
                     onProgress: onProgress
                 )
             } else {
@@ -176,6 +195,7 @@ public final class UploadPipeline: @unchecked Sendable {
                     width: uploadWidth,
                     height: uploadHeight,
                     uploadQuality: effectiveQuality,
+                    preferBackgroundSession: preferBackgroundSession,
                     onProgress: onProgress
                 )
             }
@@ -232,6 +252,7 @@ public final class UploadPipeline: @unchecked Sendable {
         width: Int?,
         height: Int?,
         uploadQuality: String,
+        preferBackgroundSession: Bool = false,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) async throws -> String {
         let initPayload = InitUploadPayload(
@@ -288,6 +309,7 @@ public final class UploadPipeline: @unchecked Sendable {
                 startOffset: offset,
                 chunkSize: chunkSize,
                 contentHash: contentHash,
+                preferBackgroundSession: preferBackgroundSession,
                 onProgress: onProgress
             )
         } catch let err as ApiException {
@@ -316,6 +338,7 @@ public final class UploadPipeline: @unchecked Sendable {
                     startOffset: 0,
                     chunkSize: chunkSize,
                     contentHash: contentHash,
+                    preferBackgroundSession: preferBackgroundSession,
                     onProgress: onProgress
                 )
             } else if err.status == 409, let expected = err.expectedOffset, expected >= 0, expected <= actualSize {
@@ -327,6 +350,7 @@ public final class UploadPipeline: @unchecked Sendable {
                     startOffset: expected,
                     chunkSize: chunkSize,
                     contentHash: contentHash,
+                    preferBackgroundSession: preferBackgroundSession,
                     onProgress: onProgress
                 )
             } else {
@@ -346,6 +370,7 @@ public final class UploadPipeline: @unchecked Sendable {
         startOffset: Int64,
         chunkSize: Int,
         contentHash: String,
+        preferBackgroundSession: Bool = false,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) async throws {
         let handle = try FileHandle(forReadingFrom: fileURL)
@@ -357,7 +382,12 @@ public final class UploadPipeline: @unchecked Sendable {
             if Task.isCancelled { throw CancellationExceptionError() }
             let toRead = Int(min(Int64(chunkSize), actualSize - offset))
             guard let buf = try handle.read(upToCount: toRead), !buf.isEmpty else { break }
-            let chunkResp = try await api.uploadChunk(uploadId: uploadId, offset: offset, data: buf)
+            let chunkResp = try await sendChunk(
+                uploadId: uploadId,
+                offset: offset,
+                data: buf,
+                preferBackgroundSession: preferBackgroundSession
+            )
             offset = chunkResp.uploadedBytes
             let pct = min(98, max(20, 20 + Int((offset * 78) / max(1, actualSize))))
             db.updateProgress(
@@ -387,6 +417,7 @@ public final class UploadPipeline: @unchecked Sendable {
         uploadQuality: String,
         savedBytes: Int64?,
         masterKey: Data,
+        preferBackgroundSession: Bool = false,
         onProgress: @escaping @Sendable (Int, String) -> Void
     ) async throws -> String {
         db.updateProgress(id: task.id, status: UploadTaskStatus.encrypting, progress: 18, contentHash: contentHash)
@@ -463,7 +494,12 @@ public final class UploadPipeline: @unchecked Sendable {
                 if Task.isCancelled { throw CancellationExceptionError() }
                 pendingBuffer.append(segment)
                 if pendingBuffer.count >= batchTargetBytes {
-                    let resp = try await self.api.uploadChunk(uploadId: uploadId, offset: uploadedOffset, data: pendingBuffer)
+                    let resp = try await self.sendChunk(
+                        uploadId: uploadId,
+                        offset: uploadedOffset,
+                        data: pendingBuffer,
+                        preferBackgroundSession: preferBackgroundSession
+                    )
                     uploadedOffset = resp.uploadedBytes
                     pendingBuffer.removeAll(keepingCapacity: true)
                     let pct = min(94, max(22, 22 + Int((uploadedOffset * 72) / max(1, encryptedTotalSize))))
@@ -481,7 +517,12 @@ public final class UploadPipeline: @unchecked Sendable {
             }
 
             if !pendingBuffer.isEmpty {
-                let resp = try await api.uploadChunk(uploadId: uploadId, offset: uploadedOffset, data: pendingBuffer)
+                let resp = try await sendChunk(
+                    uploadId: uploadId,
+                    offset: uploadedOffset,
+                    data: pendingBuffer,
+                    preferBackgroundSession: preferBackgroundSession
+                )
                 uploadedOffset = resp.uploadedBytes
                 pendingBuffer.removeAll()
             }

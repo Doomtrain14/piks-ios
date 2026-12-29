@@ -29,6 +29,8 @@ public struct InitialSetupWizardScreen: View {
     @State private var biometricEnabled = false
     @State private var linkVaultUnlock = true
     @State private var biometricVaultUnlock = false
+    @State private var smartSearchEnabled = false
+    @State private var smartSearchWifiOnly = true
     @State private var stepError: String? = nil
     @State private var showNoEncryptionConfirm = false
     @State private var showSkipNoVaultConfirm = false
@@ -53,7 +55,7 @@ public struct InitialSetupWizardScreen: View {
         step == 1 && autoBackupEnabled && selectedFolderIds.isEmpty
     }
 
-    private let stepTitles = ["Encryption Vault", "Auto Backup", "Upload Quality", "Local Cache", "App Lock"]
+    private let stepTitles = ["Encryption Vault", "Auto Backup", "Upload Quality", "Local Cache", "App Lock", "Smart Search"]
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -100,7 +102,8 @@ public struct InitialSetupWizardScreen: View {
                     case 1: backupStep
                     case 2: qualityStep
                     case 3: cacheStep
-                    default: appLockStep
+                    case 4: appLockStep
+                    default: smartSearchStep
                     }
 
                     if let err = stepError, !err.isEmpty {
@@ -149,6 +152,18 @@ public struct InitialSetupWizardScreen: View {
                             PiksHaptics.error()
                             return
                         }
+                        if step == 4 && !hasExistingPin && appLockEnabled {
+                            if !PinHasher.isValidPin(appLockPin) {
+                                stepError = "App Lock PIN must be 4 to 6 digits."
+                                PiksHaptics.error()
+                                return
+                            }
+                            if appLockPin != confirmAppLockPin {
+                                stepError = "PINs do not match."
+                                PiksHaptics.error()
+                                return
+                            }
+                        }
                         stepError = nil
                         withAnimation(.easeInOut(duration: 0.2)) { step += 1 }
                     }
@@ -190,7 +205,9 @@ public struct InitialSetupWizardScreen: View {
                                 appLockPin: (!hasExistingPin && appLockEnabled) ? appLockPin : nil,
                                 biometricEnabled: biometricEnabled,
                                 linkVaultUnlock: linkVaultUnlock,
-                                biometricVaultUnlock: biometricVaultUnlock
+                                biometricVaultUnlock: biometricVaultUnlock,
+                                smartSearchEnabled: smartSearchEnabled,
+                                smartSearchWifiOnly: smartSearchWifiOnly
                             ))
                         }
                     }
@@ -208,6 +225,8 @@ public struct InitialSetupWizardScreen: View {
             selectedFolderIds = []
             maxCacheSizeMb = vm.settings.maxCacheSizeMb
             maxThumbCacheSizeMb = vm.settings.maxThumbCacheSizeMb
+            smartSearchEnabled = vm.settings.smartSearchEnabled
+            smartSearchWifiOnly = vm.settings.smartSearchWifiOnly
             biometricEnabled = vm.container.appLockManager.canUseBiometrics()
             biometricVaultUnlock = vm.container.appLockManager.canUseBiometrics()
             if hasActiveAppLock {
@@ -614,6 +633,57 @@ public struct InitialSetupWizardScreen: View {
                                 .font(.piks(.subheadline)).tint(c.accent)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private var smartSearchStep: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            wizardIllustration(primary: "sparkles", secondary: "magnifyingglass", accent: "lock.shield.fill", tint: c.accent)
+
+            PiksCard {
+                HStack(spacing: 8) {
+                    Text("Smart Private Search")
+                        .font(.piks(.title3, weight: .bold))
+                        .foregroundStyle(c.ink)
+                    Text("OPTIONAL")
+                        .font(.piks(.caption2, weight: .bold))
+                        .foregroundStyle(c.accentInk)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(c.accentSoft)
+                        .clipShape(Capsule())
+                }
+                Text("Find photos by what's in them — like \"sunset\", \"receipt\", \"cat\", or words inside screenshots. Everything runs 100% on your iPhone with no cloud AI, no tracking, and zero censorship.")
+                    .font(.piks(.subheadline))
+                    .foregroundStyle(c.muted)
+
+                Toggle("Enable On-Device Smart Search", isOn: $smartSearchEnabled)
+                    .font(.piks(.subheadline, weight: .semibold))
+                    .tint(c.accent)
+
+                if smartSearchEnabled {
+                    Toggle("Download AI model on Wi-Fi only (~110 MB)", isOn: $smartSearchWifiOnly)
+                        .font(.piks(.subheadline))
+                        .tint(c.accent)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Runs locally on Apple Neural Engine (MobileCLIP-S0 + offline text OCR)", systemImage: "cpu")
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.muted)
+                        Label("Encrypted search index syncs privately across your devices", systemImage: "lock.fill")
+                            .font(.piks(.caption))
+                            .foregroundStyle(c.muted)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(c.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else {
+                    Text("You can turn Smart Private Search on or remove its model anytime in Settings → Security & Privacy.")
+                        .font(.piks(.caption))
+                        .foregroundStyle(c.muted)
                 }
             }
         }

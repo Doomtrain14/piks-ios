@@ -1178,6 +1178,18 @@ public struct GalleryScreen: View {
                     removableFilterPill(label: "Query: \(vm.searchQuery)") {
                         vm.setSearchQuery("")
                     }
+                    if !vm.smartSearchHits.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "sparkles").font(.piks(11, weight: .semibold))
+                            Text("Smart Search · \(vm.smartSearchHits.count)")
+                                .font(.piks(11.5, weight: .semibold))
+                        }
+                        .foregroundStyle(c.success)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(c.successSoft)
+                        .clipShape(Capsule())
+                    }
                 }
             }
             .padding(.horizontal, 12)

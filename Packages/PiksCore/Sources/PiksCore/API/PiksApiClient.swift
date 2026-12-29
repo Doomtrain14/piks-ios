@@ -344,6 +344,15 @@ public final class PiksApiClient: @unchecked Sendable {
         )
     }
 
+    /// Builds an authenticated URL + Cookie header for out-of-process iOS background URLSession chunk transfers.
+    public func buildChunkUploadRequest(uploadId: String, offset: Int64) throws -> (url: URL, cookieHeader: String?) {
+        let url = try buildURL(
+            path: "/api/uploads/\(encodeSegment(uploadId))/chunk",
+            queryItems: [URLQueryItem(name: "offset", value: String(offset))]
+        )
+        return (url, cookieStore.cookieHeader(for: url))
+    }
+
     public func uploadEncryptedThumb(uploadId: String, bytes: Data) async throws -> OkResponse {
         try await requestBinary(
             method: "PUT",
@@ -405,6 +414,26 @@ public final class PiksApiClient: @unchecked Sendable {
             body: ["ids": ids]
         )
         return Set(resp.existingIds)
+    }
+
+    public func putSearchIndexBatch(entries: [EncryptedSearchIndexEntry]) async throws -> SearchIndexBatchResponse {
+        struct BatchPayload: Encodable {
+            let entries: [EncryptedSearchIndexEntry]
+        }
+        let raw = try encoder.encode(BatchPayload(entries: entries))
+        return try await requestRawJSON(method: "PUT", path: "/api/media/search-index/batch", rawBody: raw)
+    }
+
+    public func getSearchIndex(since: String? = nil, limit: Int = 1000) async throws -> SearchIndexSyncResponse {
+        var q: [URLQueryItem] = [URLQueryItem(name: "limit", value: String(limit))]
+        if let since, !since.isEmpty {
+            q.append(URLQueryItem(name: "since", value: since))
+        }
+        return try await requestJSON(method: "GET", path: "/api/media/search-index", queryItems: q)
+    }
+
+    public func deleteSearchIndex() async throws {
+        let _: OkResponse = try await requestJSON(method: "DELETE", path: "/api/media/search-index")
     }
 
     public func getTimelineBuckets() async throws -> [TimelineBucket] {

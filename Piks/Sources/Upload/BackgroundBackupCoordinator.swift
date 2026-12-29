@@ -26,6 +26,7 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
 
     private let lock = NSLock()
     private var runningTask: Task<Void, Never>? = nil
+    private var graceBackgroundTaskId: UIBackgroundTaskIdentifier = .invalid
     private var isWifi: Bool = true
     private var isOnline: Bool = true
     private let pathMonitor = NWPathMonitor()
@@ -94,11 +95,12 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
 
     public func scheduleBackgroundTasks() {
         let cfg = settings.backupSettings
-        if db.getPendingCount() > 0 || cfg.autoBackupEnabled {
+        let pending = db.getPendingCount()
+        if pending > 0 || cfg.autoBackupEnabled {
             let req = BGProcessingTaskRequest(identifier: Self.uploadTaskIdentifier)
             req.requiresNetworkConnectivity = true
             req.requiresExternalPower = cfg.chargingOnly
-            req.earliestBeginDate = Date(timeIntervalSinceNow: 60)
+            req.earliestBeginDate = Date(timeIntervalSinceNow: pending > 0 ? 15 : 60)
             try? BGTaskScheduler.shared.submit(req)
         }
         if cfg.autoBackupEnabled || onCheckNotifications != nil {
@@ -108,14 +110,70 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
         }
     }
 
-    public func triggerQueueProcessing(force: Bool = false) {
+    /// Requests a UIKit background execution grace window (~30–180s) when transitioning to background
+    /// so in-flight uploads finish cleanly instead of being immediately suspended by iOS.
+    public func extendExecutionOnAppBackground() {
+        scheduleBackgroundTasks()
+        let pending = db.getPendingCount()
+        guard pending > 0 || settings.backupSettings.autoBackupEnabled else { return }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let existingId = self.lock.withLock { () -> UIBackgroundTaskIdentifier in
+                let prev = self.graceBackgroundTaskId
+                self.graceBackgroundTaskId = .invalid
+                return prev
+            }
+            if existingId != .invalid {
+                UIApplication.shared.endBackgroundTask(existingId)
+            }
+
+            let newId = UIApplication.shared.beginBackgroundTask(withName: "com.piks.ios.upload.grace") { [weak self] in
+                guard let self else { return }
+                self.db.resetInterruptedTasksToQueued()
+                self.scheduleBackgroundTasks()
+                let idToEnd = self.lock.withLock { () -> UIBackgroundTaskIdentifier in
+                    let cur = self.graceBackgroundTaskId
+                    self.graceBackgroundTaskId = .invalid
+                    return cur
+                }
+                if idToEnd != .invalid {
+                    DispatchQueue.main.async {
+                        UIApplication.shared.endBackgroundTask(idToEnd)
+                    }
+                }
+            }
+            guard newId != .invalid else { return }
+            self.lock.withLock { self.graceBackgroundTaskId = newId }
+
+            let isRunning = self.lock.withLock { self.runningTask != nil }
+            if !isRunning {
+                self.triggerQueueProcessing(force: false, isBackground: true)
+            }
+            let activeTask = self.lock.withLock { self.runningTask }
+            if let activeTask {
+                await activeTask.value
+            }
+            self.scheduleBackgroundTasks()
+            let idToEnd = self.lock.withLock { () -> UIBackgroundTaskIdentifier in
+                let cur = self.graceBackgroundTaskId
+                self.graceBackgroundTaskId = .invalid
+                return cur
+            }
+            if idToEnd != .invalid {
+                UIApplication.shared.endBackgroundTask(idToEnd)
+            }
+        }
+    }
+
+    public func triggerQueueProcessing(force: Bool = false, isBackground: Bool = false) {
         let alreadyRunning = lock.withLock { runningTask != nil }
         if alreadyRunning { return }
 
         let task = Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             defer { self.lock.withLock { self.runningTask = nil } }
-            await self.drainQueue(force: force)
+            await self.drainQueue(force: force, maxItems: nil, timeBudgetSec: nil, isBackground: isBackground)
         }
         lock.withLock { runningTask = task }
     }
@@ -153,6 +211,7 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
         }
         if !newTasks.isEmpty {
             db.insertTasks(newTasks)
+            scheduleBackgroundTasks()
         }
         settings.setLastScanEpochMs(Int64(Date().timeIntervalSince1970 * 1000))
         if triggerUpload && (!newTasks.isEmpty || db.getPendingCount() > 0) {
@@ -217,13 +276,22 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
     }
 
     public static let maxConcurrentUploads = 4
+    public static let maxBackgroundConcurrentUploads = 2
 
-    private func drainQueue(force: Bool) async {
+    @discardableResult
+    private func drainQueue(
+        force: Bool,
+        maxItems: Int? = nil,
+        timeBudgetSec: TimeInterval? = nil,
+        isBackground: Bool = false
+    ) async -> Int {
         PiksNotificationManager.shared.requestAuthorizationIfNeeded()
+        // Recover any tasks orphaned by an earlier iOS suspension (keeps serverUploadId & uploadedBytes to resume!)
+        db.resetInterruptedTasksToQueued()
 
         let cfg = settings.backupSettings
         let (online, wifi) = lock.withLock { (isOnline, isWifi) }
-        if !force && !online { return }
+        if !force && !online { return 0 }
 
         var autoBackupAllowed = force || !cfg.wifiOnly || wifi
         if autoBackupAllowed && !force && (cfg.chargingOnly || cfg.batteryNotLow) {
@@ -242,16 +310,19 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
             let isManual = (task.origin == UploadOrigin.manual || task.origin == UploadOrigin.share)
             return force || isManual || autoBackupAllowed
         }
-        guard !initialEligible.isEmpty else { return }
+        guard !initialEligible.isEmpty else { return 0 }
 
+        let startedAt = Date()
         let stateLock = NSLock()
         var inFlightIds = Set<Int64>()
+        var processedCount = 0
         var uploadedCount = 0
         var duplicateCount = 0
         var failedCount = 0
         var lastUploadedName: String? = nil
 
-        let workerCount = min(Self.maxConcurrentUploads, max(1, initialEligible.count))
+        let concurrencyCap = isBackground ? Self.maxBackgroundConcurrentUploads : Self.maxConcurrentUploads
+        let workerCount = min(concurrencyCap, max(1, initialEligible.count))
         let allowAuto = autoBackupAllowed
 
         await withTaskGroup(of: Void.self) { group in
@@ -259,25 +330,30 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
                 group.addTask { [weak self] in
                     guard let self else { return }
                     while !Task.isCancelled {
+                        if let budget = timeBudgetSec, Date().timeIntervalSince(startedAt) >= budget {
+                            break
+                        }
                         let claimed: UploadTaskEntity? = stateLock.withLock {
+                            if let cap = maxItems, processedCount >= cap { return nil }
                             let runnable = self.db.getRunnableTasks().filter { task in
                                 let isManual = (task.origin == UploadOrigin.manual || task.origin == UploadOrigin.share)
                                 return (force || isManual || allowAuto) && !inFlightIds.contains(task.id)
                             }
                             guard let next = runnable.first else { return nil }
                             inFlightIds.insert(next.id)
+                            processedCount += 1
                             return next
                         }
                         guard let nextTask = claimed else { break }
 
-                        let outcome = await self.pipeline.execute(task: nextTask)
+                        let outcome = await self.pipeline.execute(task: nextTask, preferBackgroundSession: isBackground)
                         let shouldRefresh: Bool = stateLock.withLock {
                             inFlightIds.remove(nextTask.id)
                             switch outcome {
                             case .uploaded:
                                 uploadedCount += 1
                                 lastUploadedName = nextTask.displayName
-                                return (uploadedCount % Self.maxConcurrentUploads == 0)
+                                return (uploadedCount % concurrencyCap == 0)
                             case .duplicate:
                                 duplicateCount += 1
                                 return false
@@ -314,6 +390,7 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
                 singleFilename: finalUploaded == 1 ? finalSingleName : nil
             )
         }
+        return finalUploaded
     }
 
     private func handleUploadProcessingTask(_ task: BGProcessingTask) {
@@ -324,11 +401,17 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
                 return
             }
             _ = self.scanAndEnqueueAutoBackup(triggerUpload: false)
-            await self.drainQueue(force: false)
+            let uploaded = await self.drainQueue(force: false, maxItems: nil, timeBudgetSec: nil, isBackground: true)
+            self.settings.recordBackgroundRun(uploadedCount: uploaded)
+            if self.db.getPendingCount() > 0 {
+                self.scheduleBackgroundTasks()
+            }
             task.setTaskCompleted(success: true)
         }
-        task.expirationHandler = {
+        task.expirationHandler = { [weak self] in
             work.cancel()
+            self?.db.resetInterruptedTasksToQueued()
+            self?.scheduleBackgroundTasks()
         }
     }
 
@@ -342,14 +425,20 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
             if let checkNotifs = self.onCheckNotifications {
                 await checkNotifs()
             }
-            let added = self.scanAndEnqueueAutoBackup(triggerUpload: false)
-            if added > 0 {
+            _ = self.scanAndEnqueueAutoBackup(triggerUpload: false)
+            // Actively upload a quick batch inside BGAppRefreshTask (~20s budget) so new photos
+            // back up throughout the day instead of waiting for overnight BGProcessingTask!
+            let uploaded = await self.drainQueue(force: false, maxItems: 6, timeBudgetSec: 20, isBackground: true)
+            self.settings.recordBackgroundRun(uploadedCount: uploaded)
+            if self.db.getPendingCount() > 0 {
                 self.scheduleBackgroundTasks()
             }
             task.setTaskCompleted(success: true)
         }
-        task.expirationHandler = {
+        task.expirationHandler = { [weak self] in
             work.cancel()
+            self?.db.resetInterruptedTasksToQueued()
+            self?.scheduleBackgroundTasks()
         }
     }
 }

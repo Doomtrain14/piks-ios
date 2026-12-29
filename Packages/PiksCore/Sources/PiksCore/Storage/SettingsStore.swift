@@ -216,6 +216,11 @@ public final class SettingsStore: @unchecked Sendable {
     public var recentSearches: [String]
     public var albumSortMode: AlbumSortMode
     public var cachedAlbumChoices: [(id: String, name: String)] = []
+    public var lastBackgroundRunEpochMs: Int64
+    public var lastBackgroundUploadedCount: Int
+    public var smartSearchEnabled: Bool
+    public var smartSearchWifiOnly: Bool
+    public var smartSearchLastSyncIso: String
 
     public init(suiteName: String? = PiksCoreInfo.appGroupIdentifier) {
         if let suiteName, let suite = UserDefaults(suiteName: suiteName) {
@@ -258,6 +263,11 @@ public final class SettingsStore: @unchecked Sendable {
         self.recentTags = Self.splitLines(defaults.string(forKey: Keys.recentTags))
         self.recentSearches = Array(Self.splitLines(defaults.string(forKey: Keys.recentSearches)).prefix(6))
         self.albumSortMode = AlbumSortMode.fromKey(defaults.string(forKey: Keys.albumSort))
+        self.lastBackgroundRunEpochMs = Int64(defaults.integer(forKey: Keys.lastBgRunMs))
+        self.lastBackgroundUploadedCount = defaults.integer(forKey: Keys.lastBgUploadedCount)
+        self.smartSearchEnabled = defaults.bool(forKey: Keys.smartSearchEnabled)
+        self.smartSearchWifiOnly = defaults.object(forKey: Keys.smartSearchWifiOnly) as? Bool ?? true
+        self.smartSearchLastSyncIso = defaults.string(forKey: Keys.smartSearchLastSyncIso) ?? ""
         self.cachedAlbumChoices = Self.decodeCachedAlbums(defaults.string(forKey: Keys.cachedAlbums))
     }
 
@@ -362,6 +372,36 @@ public final class SettingsStore: @unchecked Sendable {
                 self.backupSettings = next
             }
         }
+    }
+
+    public func recordBackgroundRun(uploadedCount: Int) {
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        defaults.set(nowMs, forKey: Keys.lastBgRunMs)
+        defaults.set(uploadedCount, forKey: Keys.lastBgUploadedCount)
+        if Thread.isMainThread {
+            lastBackgroundRunEpochMs = nowMs
+            lastBackgroundUploadedCount = uploadedCount
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.lastBackgroundRunEpochMs = nowMs
+                self?.lastBackgroundUploadedCount = uploadedCount
+            }
+        }
+    }
+
+    public func setSmartSearchEnabled(_ enabled: Bool) {
+        smartSearchEnabled = enabled
+        defaults.set(enabled, forKey: Keys.smartSearchEnabled)
+    }
+
+    public func setSmartSearchWifiOnly(_ wifiOnly: Bool) {
+        smartSearchWifiOnly = wifiOnly
+        defaults.set(wifiOnly, forKey: Keys.smartSearchWifiOnly)
+    }
+
+    public func setSmartSearchLastSyncIso(_ iso: String) {
+        smartSearchLastSyncIso = iso
+        defaults.set(iso, forKey: Keys.smartSearchLastSyncIso)
     }
 
     public func getLastAccountKey() -> String {
@@ -555,5 +595,10 @@ public final class SettingsStore: @unchecked Sendable {
         static let recentSearches = "recent_searches"
         static let albumSort = "album_sort"
         static let cachedAlbums = "cached_album_choices"
+        static let lastBgRunMs = "last_bg_run_epoch_ms"
+        static let lastBgUploadedCount = "last_bg_uploaded_count"
+        static let smartSearchEnabled = "smart_search_enabled"
+        static let smartSearchWifiOnly = "smart_search_wifi_only"
+        static let smartSearchLastSyncIso = "smart_search_last_sync_iso"
     }
 }

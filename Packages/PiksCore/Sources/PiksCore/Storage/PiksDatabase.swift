@@ -178,6 +178,31 @@ public struct MediaUploadMetaEntity: Equatable, Sendable {
     }
 }
 
+public struct LocalSearchIndexEntity: Equatable, Sendable {
+    public let mediaId: String
+    public let modelId: String
+    public let embeddingInt8: Data?
+    public let ocrText: String
+    public let updatedAt: String
+    public let syncedToServer: Bool
+
+    public init(
+        mediaId: String,
+        modelId: String,
+        embeddingInt8: Data?,
+        ocrText: String,
+        updatedAt: String,
+        syncedToServer: Bool = false
+    ) {
+        self.mediaId = mediaId
+        self.modelId = modelId
+        self.embeddingInt8 = embeddingInt8
+        self.ocrText = ocrText
+        self.updatedAt = updatedAt
+        self.syncedToServer = syncedToServer
+    }
+}
+
 private let SQLITE_TRANSIENT_DESTRUCTOR = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
 /// Thread-safe SQLite3 database mirroring Android's Room PiksDatabase (4 tables).
@@ -273,6 +298,16 @@ public final class PiksDatabase: @unchecked Sendable {
             recordedAtMs INTEGER NOT NULL
         );
         """)
+        exec("""
+        CREATE TABLE IF NOT EXISTS search_index (
+            mediaId TEXT NOT NULL PRIMARY KEY,
+            modelId TEXT NOT NULL,
+            embeddingInt8 BLOB,
+            ocrText TEXT NOT NULL DEFAULT '',
+            updatedAt TEXT NOT NULL,
+            syncedToServer INTEGER NOT NULL DEFAULT 0
+        );
+        """)
     }
 
     // MARK: - Upload Queue
@@ -338,6 +373,19 @@ public final class PiksDatabase: @unchecked Sendable {
             }
         }
         return out
+    }
+
+    /// Resets any tasks orphaned in mid-flight states (HASHING/COMPRESSING/ENCRYPTING/UPLOADING)
+    /// back to QUEUED while preserving `serverUploadId` and `uploadedBytes` for exact byte-offset resumption.
+    @discardableResult
+    public func resetInterruptedTasksToQueued() -> Int {
+        lock.lock()
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        exec("UPDATE upload_queue SET status = 'QUEUED', updatedAtMs = \(now) WHERE status IN ('HASHING','COMPRESSING','ENCRYPTING','UPLOADING');")
+        let changed = Int(sqlite3_changes(db))
+        lock.unlock()
+        if changed > 0 { onChange?() }
+        return changed
     }
 
     public func isAssetQueued(_ assetLocalId: String) -> Bool {
@@ -757,12 +805,156 @@ public final class PiksDatabase: @unchecked Sendable {
         lock.unlock()
     }
 
+    // MARK: - Local Smart Search Index
+
+    public func upsertSearchIndex(_ entry: LocalSearchIndexEntity) {
+        lock.lock()
+        let sql = """
+        INSERT OR REPLACE INTO search_index (mediaId, modelId, embeddingInt8, ocrText, updatedAt, syncedToServer)
+        VALUES (?,?,?,?,?,?);
+        """
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, entry.mediaId)
+            bindText(stmt, 2, entry.modelId)
+            if let blob = entry.embeddingInt8, !blob.isEmpty {
+                blob.withUnsafeBytes { ptr in
+                    sqlite3_bind_blob(stmt, 3, ptr.baseAddress, Int32(blob.count), SQLITE_TRANSIENT_DESTRUCTOR)
+                }
+            } else {
+                sqlite3_bind_null(stmt, 3)
+            }
+            bindText(stmt, 4, entry.ocrText)
+            bindText(stmt, 5, entry.updatedAt)
+            sqlite3_bind_int(stmt, 6, entry.syncedToServer ? 1 : 0)
+            sqlite3_step(stmt)
+        }
+        lock.unlock()
+    }
+
+    public func getAllSearchIndexEntries() -> [LocalSearchIndexEntity] {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "SELECT mediaId, modelId, embeddingInt8, ocrText, updatedAt, syncedToServer FROM search_index;"
+        var stmt: OpaquePointer?
+        var out: [LocalSearchIndexEntity] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let mediaId = colText(stmt!, 0) ?? ""
+                let modelId = colText(stmt!, 1) ?? ""
+                var blobData: Data? = nil
+                if let rawPtr = sqlite3_column_blob(stmt, 2) {
+                    let count = Int(sqlite3_column_bytes(stmt, 2))
+                    if count > 0 {
+                        blobData = Data(bytes: rawPtr, count: count)
+                    }
+                }
+                let ocr = colText(stmt!, 3) ?? ""
+                let updatedAt = colText(stmt!, 4) ?? ""
+                let synced = sqlite3_column_int(stmt, 5) != 0
+                out.append(LocalSearchIndexEntity(
+                    mediaId: mediaId,
+                    modelId: modelId,
+                    embeddingInt8: blobData,
+                    ocrText: ocr,
+                    updatedAt: updatedAt,
+                    syncedToServer: synced
+                ))
+            }
+        }
+        return out
+    }
+
+    public func getIndexedMediaIds(forModelId modelId: String) -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "SELECT mediaId FROM search_index WHERE modelId = ?;"
+        var stmt: OpaquePointer?
+        var out = Set<String>()
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, modelId)
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let id = colText(stmt!, 0) { out.insert(id) }
+            }
+        }
+        return out
+    }
+
+    public func getSearchIndexCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM search_index;", -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            if sqlite3_step(stmt) == SQLITE_ROW {
+                return Int(sqlite3_column_int(stmt, 0))
+            }
+        }
+        return 0
+    }
+
+    public func getUnsyncedSearchIndexEntries(limit: Int = 50) -> [LocalSearchIndexEntity] {
+        lock.lock()
+        defer { lock.unlock() }
+        let sql = "SELECT mediaId, modelId, embeddingInt8, ocrText, updatedAt, syncedToServer FROM search_index WHERE syncedToServer = 0 LIMIT ?;"
+        var stmt: OpaquePointer?
+        var out: [LocalSearchIndexEntity] = []
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            sqlite3_bind_int(stmt, 1, Int32(limit))
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let mediaId = colText(stmt!, 0) ?? ""
+                let modelId = colText(stmt!, 1) ?? ""
+                var blobData: Data? = nil
+                if let rawPtr = sqlite3_column_blob(stmt, 2) {
+                    let count = Int(sqlite3_column_bytes(stmt, 2))
+                    if count > 0 { blobData = Data(bytes: rawPtr, count: count) }
+                }
+                out.append(LocalSearchIndexEntity(
+                    mediaId: mediaId,
+                    modelId: modelId,
+                    embeddingInt8: blobData,
+                    ocrText: colText(stmt!, 3) ?? "",
+                    updatedAt: colText(stmt!, 4) ?? "",
+                    syncedToServer: false
+                ))
+            }
+        }
+        return out
+    }
+
+    public func markSearchIndexSynced(mediaIds: [String]) {
+        guard !mediaIds.isEmpty else { return }
+        lock.lock()
+        let placeholders = mediaIds.map { _ in "?" }.joined(separator: ",")
+        let sql = "UPDATE search_index SET syncedToServer = 1 WHERE mediaId IN (\(placeholders));"
+        var stmt: OpaquePointer?
+        if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
+            defer { sqlite3_finalize(stmt) }
+            for (i, id) in mediaIds.enumerated() {
+                bindText(stmt, Int32(i + 1), id)
+            }
+            sqlite3_step(stmt)
+        }
+        lock.unlock()
+    }
+
+    public func clearSearchIndex() {
+        lock.lock()
+        exec("DELETE FROM search_index;")
+        lock.unlock()
+    }
+
     public func clearAllOnAccountSwitch() {
         lock.lock()
         exec("DELETE FROM upload_queue;")
         exec("DELETE FROM backed_up_media;")
         exec("DELETE FROM backup_folders;")
         exec("DELETE FROM media_upload_meta;")
+        exec("DELETE FROM search_index;")
         lock.unlock()
         onChange?()
     }

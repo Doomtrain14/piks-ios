@@ -130,6 +130,46 @@ public struct InitialSetupConfig: Sendable {
     public let biometricEnabled: Bool
     public let linkVaultUnlock: Bool
     public let biometricVaultUnlock: Bool
+    public let smartSearchEnabled: Bool
+    public let smartSearchWifiOnly: Bool
+
+    public init(
+        encryptByDefault: Bool,
+        autoBackupEnabled: Bool,
+        selectedBackupFolders: [DeviceMediaFolder],
+        wifiOnly: Bool,
+        includeVideos: Bool,
+        encryptAutoBackup: Bool,
+        uploadQuality: UploadQuality,
+        storageSaverTarget: StorageSaverTarget,
+        maxCacheSizeMb: Int,
+        maxThumbCacheSizeMb: Int,
+        appLockEnabled: Bool,
+        appLockPin: String?,
+        biometricEnabled: Bool,
+        linkVaultUnlock: Bool,
+        biometricVaultUnlock: Bool,
+        smartSearchEnabled: Bool = false,
+        smartSearchWifiOnly: Bool = true
+    ) {
+        self.encryptByDefault = encryptByDefault
+        self.autoBackupEnabled = autoBackupEnabled
+        self.selectedBackupFolders = selectedBackupFolders
+        self.wifiOnly = wifiOnly
+        self.includeVideos = includeVideos
+        self.encryptAutoBackup = encryptAutoBackup
+        self.uploadQuality = uploadQuality
+        self.storageSaverTarget = storageSaverTarget
+        self.maxCacheSizeMb = maxCacheSizeMb
+        self.maxThumbCacheSizeMb = maxThumbCacheSizeMb
+        self.appLockEnabled = appLockEnabled
+        self.appLockPin = appLockPin
+        self.biometricEnabled = biometricEnabled
+        self.linkVaultUnlock = linkVaultUnlock
+        self.biometricVaultUnlock = biometricVaultUnlock
+        self.smartSearchEnabled = smartSearchEnabled
+        self.smartSearchWifiOnly = smartSearchWifiOnly
+    }
 }
 
 /// Shared album conversation shown as a full-screen page above the gallery and Lightbox.
@@ -203,6 +243,11 @@ public final class PiksViewModel {
     public var items: [MediaItem] = []
     public var nextCursor: String? = nil
     public var totalCount: Int = 0
+
+    // On-device Smart Search (MobileCLIP-S0 + Apple Vision OCR)
+    public var smartSearchHits: [SmartSearchHit] = []
+    @ObservationIgnored private var smartSearchItemCache: [String: MediaItem] = [:]
+    @ObservationIgnored private var smartSearchTask: Task<Void, Never>? = nil
     public var loadingMedia = false
     public var refreshing = false
     public var albums: [AlbumSummary] = []
@@ -698,15 +743,21 @@ public final class PiksViewModel {
     }
 
     /// Applies client-side filtering across unlocked encrypted items (filenames, cameras, lenses, tags, places)
-    /// when a search query is active, matching Android 1:1.
+    /// and merges on-device Smart Search (MobileCLIP-S0 + Apple Vision OCR) hits when a search query is active.
     public var displayedItems: [MediaItem] {
         let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty, vault.isUnlocked() else { return items }
+        guard !q.isEmpty else { return items }
         // Reference metaVersion so SwiftUI re-evaluates when batch decryption completes
         _ = vault.metaVersion
-        return items.filter { item in
+
+        let hitScoreById = Dictionary(uniqueKeysWithValues: smartSearchHits.map { ($0.mediaId, $0.score) })
+
+        let standardMatches: [MediaItem] = items.filter { item in
+            if hitScoreById[item.id] != nil { return true }
             if !item.isEncrypted { return true }
-            guard let meta = vault.getCachedMetadata(mediaId: item.id) else { return true }
+            guard vault.isUnlocked(), let meta = vault.getCachedMetadata(mediaId: item.id) else {
+                return !vault.isUnlocked()
+            }
             if meta.filename.lowercased().contains(q) { return true }
             if meta.tags.contains(where: { $0.lowercased().contains(q) }) { return true }
             if let desc = meta.description, desc.lowercased().contains(q) { return true }
@@ -725,6 +776,41 @@ public final class PiksViewModel {
             }
             return false
         }
+
+        guard !smartSearchHits.isEmpty else { return standardMatches }
+
+        var merged: [MediaItem] = []
+        var seen = Set<String>()
+        let itemsById = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+
+        // Smart Search hits ranked by similarity/OCR relevance first
+        for hit in smartSearchHits {
+            if let found = itemsById[hit.mediaId] ?? smartSearchItemCache[hit.mediaId],
+               seen.insert(found.id).inserted {
+                if matchesActiveSectionAndFilters(found) {
+                    merged.append(found)
+                }
+            }
+        }
+        // Append any traditional filename/tag/EXIF matches not already included
+        for item in standardMatches where seen.insert(item.id).inserted {
+            merged.append(item)
+        }
+        return merged
+    }
+
+    private func matchesActiveSectionAndFilters(_ item: MediaItem) -> Bool {
+        if typeFilter == "photo" && item.isVideo { return false }
+        if typeFilter == "video" && !item.isVideo { return false }
+        if encFilter == "true" && !item.isEncrypted { return false }
+        if encFilter == "false" && item.isEncrypted { return false }
+        if section == .favorites || (section == .albums && activeSmartAlbum == .favorites) {
+            if !item.isFavorite { return false }
+        }
+        if section == .albums, activeSmartAlbum == nil, let aid = selectedAlbumId {
+            if item.albumIds?.contains(aid) != true { return false }
+        }
+        return true
     }
 
     public var offlineBannerState: String {
@@ -898,7 +984,7 @@ public final class PiksViewModel {
         isAppActive = false
         keepRealtimeStreamBriefly()
         container.appLockManager.onAppBackgrounded()
-        container.backupCoordinator.scheduleBackgroundTasks()
+        container.backupCoordinator.extendExecutionOnAppBackground()
     }
 
     public func handleIncomingURL(_ url: URL) {
@@ -1401,6 +1487,11 @@ public final class PiksViewModel {
         settings.saveCachedUserProfile(nil, serverUrl: settings.serverUrl)
         container.vaultManager.resetOnLogout()
         container.backupCoordinator.cancelActiveUploads()
+        container.smartSearch.stopIndexing()
+        container.database.clearSearchIndex()
+        settings.setSmartSearchLastSyncIso("")
+        smartSearchHits = []
+        smartSearchItemCache = [:]
         container.database.clearAllTasks()
         container.prefetcher.clearMemoryCaches()
         container.mediaCache.clearAll()
@@ -1554,6 +1645,12 @@ public final class PiksViewModel {
         }
         if config.encryptAutoBackup {
             vault.enableBackgroundKeyPersistence()
+        }
+
+        settings.setSmartSearchWifiOnly(config.smartSearchWifiOnly)
+        settings.setSmartSearchEnabled(config.smartSearchEnabled)
+        if config.smartSearchEnabled {
+            container.smartSearch.startModelDownloadIfNeeded()
         }
 
         if let u = user {
@@ -1723,14 +1820,92 @@ public final class PiksViewModel {
     public func setSearchQuery(_ q: String) {
         searchQuery = q
         searchDebounceTask?.cancel()
+        smartSearchTask?.cancel()
+        let trimmed = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            smartSearchHits = []
+        }
         searchDebounceTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 280_000_000)
             guard !Task.isCancelled, let self else { return }
-            if !q.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                self.settings.recordRecentSearch(q)
+            if !trimmed.isEmpty {
+                self.settings.recordRecentSearch(trimmed)
+                if self.settings.smartSearchEnabled {
+                    self.runOnDeviceSmartSearch(query: trimmed)
+                }
             }
             await self.loadMedia(reset: true)
         }
+    }
+
+    private func runOnDeviceSmartSearch(query: String) {
+        smartSearchTask?.cancel()
+        smartSearchTask = Task { [weak self] in
+            guard let self else { return }
+            let hits = await self.container.smartSearch.search(query: query)
+            guard !Task.isCancelled else { return }
+            // Fetch metadata for any top smart-search matches not yet in our local item cache
+            let knownIds = Set(self.items.map(\.id)).union(self.smartSearchItemCache.keys)
+            let missing = hits.map(\.mediaId).filter { !knownIds.contains($0) }.prefix(24)
+            for mid in missing {
+                if Task.isCancelled { return }
+                if let fetched = try? await self.container.api.getMedia(id: mid) {
+                    self.smartSearchItemCache[fetched.id] = fetched
+                    if self.vault.isUnlocked() && fetched.isEncrypted {
+                        self.vault.warmDecryptedMetadata(for: [fetched])
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            self.smartSearchHits = hits
+        }
+    }
+
+    public func toggleSmartSearch(_ enabled: Bool) {
+        settings.setSmartSearchEnabled(enabled)
+        if enabled {
+            container.smartSearch.startModelDownloadIfNeeded()
+            let current = items.isEmpty ? Array(smartSearchItemCache.values) : items
+            if !current.isEmpty {
+                container.smartSearch.indexLibrary(items: current)
+            }
+            showToast("Smart Private Search enabled")
+        } else {
+            container.smartSearch.stopIndexing()
+            smartSearchHits = []
+            showToast("Smart Private Search paused")
+        }
+    }
+
+    public func downloadSmartSearchModel(forceOnCellular: Bool = false) {
+        container.smartSearch.startModelDownloadIfNeeded(forceOnCellular: forceOnCellular)
+    }
+
+    public func indexSmartSearchNow() {
+        Task {
+            if !settings.smartSearchEnabled {
+                settings.setSmartSearchEnabled(true)
+            }
+            if !container.smartSearch.areCompiledModelsPresent() {
+                container.smartSearch.startModelDownloadIfNeeded()
+            }
+            var pool = Array(smartSearchItemCache.values)
+            if pool.isEmpty {
+                if let resp = try? await container.api.listMedia(cursor: nil, limit: 250) {
+                    pool = resp.items
+                    for it in resp.items { smartSearchItemCache[it.id] = it }
+                }
+            }
+            container.smartSearch.indexLibrary(items: pool)
+            showToast("Indexing library on device…")
+        }
+    }
+
+    public func deleteSmartSearchModelAndIndex() async {
+        settings.setSmartSearchEnabled(false)
+        smartSearchHits = []
+        await container.smartSearch.deleteModelAndIndex(alsoClearServer: true)
+        showToast("Smart Search model and index deleted")
     }
 
     public func applyQuickSearchFilter(_ token: String) {
@@ -1833,6 +2008,15 @@ public final class PiksViewModel {
             // Batch-decrypt metadata on background GCD queue (1 MainActor notification at end)
             if vault.isUnlocked() {
                 vault.warmDecryptedMetadata(for: resp.items)
+            }
+            for it in resp.items {
+                smartSearchItemCache[it.id] = it
+            }
+            if reset && trimmedQuery.isEmpty && settings.smartSearchEnabled && targetSection == .photos {
+                if !container.smartSearch.areCompiledModelsPresent() {
+                    container.smartSearch.startModelDownloadIfNeeded()
+                }
+                container.smartSearch.indexLibrary(items: resp.items)
             }
         } catch let err as ApiException where err.status == 401 {
             guard mediaLoadGeneration == gen else { return }

@@ -20,6 +20,7 @@ public struct SettingsScreen: View {
     @State private var cloudBillingYearly = false
     @State private var showVaultSheet = false
     @State private var showAppLockSheet = false
+    @State private var showSmartSearchSheet = false
     @State private var showFreeUpSpaceSheet = false
     @State private var showFolderStructureSheet = false
     @State private var confirmCleanup = false
@@ -106,6 +107,7 @@ public struct SettingsScreen: View {
         .sheet(isPresented: $showCloudPlansSheet) { cloudPlansSheet }
         .sheet(isPresented: $showVaultSheet) { vaultSettingsSheet }
         .sheet(isPresented: $showAppLockSheet) { appLockSettingsSheet }
+        .sheet(isPresented: $showSmartSearchSheet) { smartSearchSettingsSheet }
         .sheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
             if vm.localCleanupProgress == nil {
                 vm.localCleanupSummary = nil
@@ -651,6 +653,15 @@ public struct SettingsScreen: View {
                 } else {
                     showAppLockSheet = true
                 }
+            }
+
+            settingsNavRow(
+                icon: "sparkles",
+                title: "Smart Private Search",
+                subtitle: smartSearchRowSubtitle,
+                badge: smartSearchRowBadge
+            ) {
+                showSmartSearchSheet = true
             }
 
             settingsNavRow(
@@ -1412,6 +1423,157 @@ public struct SettingsScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { showAppLockSheet = false } }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var smartSearchRowSubtitle: String {
+        let ss = vm.container.smartSearch
+        if !vm.settings.smartSearchEnabled {
+            return "Opt-in on-device AI & text search (uncensored)"
+        }
+        switch ss.modelState {
+        case .downloading(let progress, _):
+            return "Downloading model · \(Int((progress * 100).rounded()))%"
+        case .compiling:
+            return "Optimizing model for Neural Engine…"
+        case .ready:
+            if ss.indexingActive {
+                return "Indexing photos (\(ss.indexingCompleted)/\(ss.indexingTotal))…"
+            }
+            return "Ready · \(ss.indexedCount) photos indexed privately"
+        case .failed(let msg):
+            return msg
+        case .notDownloaded:
+            return "Model not downloaded yet (~110 MB)"
+        }
+    }
+
+    private var smartSearchRowBadge: (String, Color, Color) {
+        if !vm.settings.smartSearchEnabled {
+            return ("OFF", c.subtle, c.surfaceSubtle)
+        }
+        switch vm.container.smartSearch.modelState {
+        case .ready: return ("ON", c.success, c.successSoft)
+        case .downloading(let p, _): return ("\(Int((p * 100).rounded()))%", c.accentInk, c.accentSoft)
+        case .compiling: return ("SETUP", c.accentInk, c.accentSoft)
+        case .failed: return ("WAIT", c.warning, c.warningSoft)
+        case .notDownloaded: return ("GET", c.accentInk, c.accentSoft)
+        }
+    }
+
+    private var smartSearchSettingsSheet: some View {
+        let ss = vm.container.smartSearch
+        let diskBytes = ss.modelDiskUsageBytes()
+        return NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Search your photos by objects, scenes, or words inside screenshots & documents. Powered by MobileCLIP-S0 + Apple Vision OCR running 100% locally with zero cloud AI and zero censorship. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.")
+                        .font(.piks(12.5))
+                        .foregroundStyle(c.muted)
+
+                    Toggle(isOn: Binding(
+                        get: { vm.settings.smartSearchEnabled },
+                        set: { v in vm.toggleSmartSearch(v) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Enable Smart Private Search")
+                                .font(.piks(14, weight: .semibold)).foregroundStyle(c.ink)
+                            Text("Opt-in local semantic & OCR search")
+                                .font(.piks(11.5)).foregroundStyle(c.subtle)
+                        }
+                    }
+                    .tint(c.accent)
+
+                    Toggle(isOn: Binding(
+                        get: { vm.settings.smartSearchWifiOnly },
+                        set: { v in vm.settings.setSmartSearchWifiOnly(v) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Download model on Wi-Fi only")
+                                .font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
+                            Text("Avoids mobile data for the one-time ~110 MB download")
+                                .font(.piks(11.5)).foregroundStyle(c.subtle)
+                        }
+                    }
+                    .tint(c.accent)
+
+                    Rectangle().fill(c.border).frame(height: 1)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("AI Model (MobileCLIP-S0)")
+                                .font(.piks(13, weight: .semibold)).foregroundStyle(c.ink)
+                            Spacer()
+                            switch ss.modelState {
+                            case .ready:
+                                statusBadge("READY", fg: c.success, bg: c.successSoft)
+                            case .downloading(let p, _):
+                                statusBadge("\(Int((p * 100).rounded()))%", fg: c.accentInk, bg: c.accentSoft)
+                            case .compiling:
+                                statusBadge("COMPILING", fg: c.accentInk, bg: c.accentSoft)
+                            case .failed:
+                                statusBadge("PAUSED", fg: c.warning, bg: c.warningSoft)
+                            case .notDownloaded:
+                                statusBadge("NOT INSTALLED", fg: c.subtle, bg: c.surfaceSubtle)
+                            }
+                        }
+
+                        switch ss.modelState {
+                        case .downloading(let p, let stage):
+                            ProgressView(value: p).tint(c.accent)
+                            Text(stage).font(.piks(11.5)).foregroundStyle(c.muted)
+                        case .compiling:
+                            ProgressView().tint(c.accent)
+                            Text("Optimizing CoreML weights for Apple Neural Engine…")
+                                .font(.piks(11.5)).foregroundStyle(c.muted)
+                        case .ready:
+                            Text("Installed on device · \(FormatUtils.formatBytes(diskBytes)) · \(ss.indexedCount) photos indexed")
+                                .font(.piks(11.5)).foregroundStyle(c.muted)
+                        case .failed(let msg):
+                            Text(msg).font(.piks(11.5)).foregroundStyle(c.warning)
+                            PiksSecondaryButton(title: "Download Now", icon: "arrow.down.circle") {
+                                vm.downloadSmartSearchModel(forceOnCellular: true)
+                            }
+                        case .notDownloaded:
+                            Text("Downloads once (~110 MB) and compiles locally. Never sends photos to any AI API.")
+                                .font(.piks(11.5)).foregroundStyle(c.muted)
+                            PiksPrimaryButton(title: "Download Model (~110 MB)", icon: "arrow.down.circle.fill") {
+                                if !vm.settings.smartSearchEnabled {
+                                    vm.settings.setSmartSearchEnabled(true)
+                                }
+                                vm.downloadSmartSearchModel(forceOnCellular: !vm.settings.smartSearchWifiOnly)
+                            }
+                        }
+                    }
+
+                    if ss.indexingActive {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ProgressView(value: Double(ss.indexingCompleted), total: Double(max(1, ss.indexingTotal)))
+                                .tint(c.accent)
+                            Text("Indexing privately on device: \(ss.indexingCompleted) / \(ss.indexingTotal) photos")
+                                .font(.piks(11.5)).foregroundStyle(c.muted)
+                        }
+                    } else if vm.settings.smartSearchEnabled {
+                        PiksSecondaryButton(title: "Index Library Now", icon: "sparkles") {
+                            vm.indexSmartSearchNow()
+                        }
+                    }
+
+                    if ss.indexedCount > 0 || diskBytes > 0 {
+                        PiksPrimaryButton(title: "Delete Model & Search Index", icon: "trash", danger: true) {
+                            Task { await vm.deleteSmartSearchModelAndIndex() }
+                        }
+                    }
+                }
+                .padding(20)
+            }
+            .background(c.surface)
+            .navigationTitle("Smart Private Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { showSmartSearchSheet = false } }
             }
         }
         .presentationDetents([.medium, .large])

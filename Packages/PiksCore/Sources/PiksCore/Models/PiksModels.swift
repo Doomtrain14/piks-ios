@@ -1417,6 +1417,48 @@ public struct CheckMediaExistsResponse: Codable, Sendable {
     public let existingIds: [String]
 }
 
+public struct EncryptedSearchIndexEntry: Codable, Equatable, Sendable {
+    public let mediaId: String
+    public let modelId: String
+    public let encryptedBlobB64: String
+    public let ivB64: String
+    public let updatedAt: String
+
+    public init(mediaId: String, modelId: String, encryptedBlobB64: String, ivB64: String, updatedAt: String = "") {
+        self.mediaId = mediaId
+        self.modelId = modelId
+        self.encryptedBlobB64 = encryptedBlobB64
+        self.ivB64 = ivB64
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct DecryptedSearchPayload: Codable, Equatable, Sendable {
+    public let v: Int
+    public let model: String
+    public let vecB64: String?
+    public let ocr: String?
+
+    public init(v: Int = 1, model: String, vecB64: String? = nil, ocr: String? = nil) {
+        self.v = v
+        self.model = model
+        self.vecB64 = vecB64
+        self.ocr = ocr
+    }
+}
+
+public struct SearchIndexBatchResponse: Codable, Sendable {
+    public let ok: Bool
+    public let upserted: Int
+    public let updatedAt: String
+}
+
+public struct SearchIndexSyncResponse: Codable, Sendable {
+    public let entries: [EncryptedSearchIndexEntry]
+    public let serverTime: String
+    public let hasMore: Bool
+}
+
 public struct CloudSubscriptionPlan: Codable, Equatable, Sendable, Identifiable {
     public let tier: String
     public let name: String

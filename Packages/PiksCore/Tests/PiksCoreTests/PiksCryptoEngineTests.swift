@@ -258,5 +258,38 @@ final class PiksCryptoEngineTests: XCTestCase {
         )
         XCTAssertEqual(try PiksCryptoEngine.unwrapMasterKeyWithPassphrase(bundle: legacyBundle, passphrase: "legacy-vault-pass"), legacy.masterKey)
     }
+
+    func testSearchSubkeyEncryptionAndInt8CosineSimilarity() throws {
+        let mk = PiksCryptoEngine.randomBytes(32)
+        let searchKey = PiksCryptoEngine.deriveSearchSubkey(masterKey: mk)
+        XCTAssertEqual(searchKey.count, 32)
+        XCTAssertNotEqual(searchKey, PiksCryptoEngine.deriveDedupSubkey(masterKey: mk))
+
+        let vecA: [Float] = (0..<512).map { i in i % 2 == 0 ? 1.0 : 0.25 }
+        let vecB: [Float] = (0..<512).map { i in i % 2 == 0 ? -1.0 : 0.25 }
+        let qA = PiksCryptoEngine.quantizeEmbeddingToInt8(vecA)
+        XCTAssertEqual(qA.count, 512)
+
+        // Normalize vecA & vecB for query cosine test
+        let normA = sqrt(vecA.reduce(0) { $0 + $1 * $1 })
+        let unitA = vecA.map { $0 / normA }
+        let normB = sqrt(vecB.reduce(0) { $0 + $1 * $1 })
+        let unitB = vecB.map { $0 / normB }
+
+        let simSame = PiksCryptoEngine.cosineSimilarityInt8(queryUnit: unitA, quantizedInt8: qA)
+        let simDiff = PiksCryptoEngine.cosineSimilarityInt8(queryUnit: unitB, quantizedInt8: qA)
+        XCTAssertGreaterThan(simSame, 0.99)
+        XCTAssertLessThan(simDiff, 0.0)
+
+        let payload = DecryptedSearchPayload(
+            v: 1,
+            model: "mobileclip-s0-v1",
+            vecB64: PiksCryptoEngine.toBase64(qA),
+            ocr: "Coffee Shop Receipt $4.50"
+        )
+        let (blob, iv) = try PiksCryptoEngine.encryptSearchPayload(searchKey: searchKey, payload: payload)
+        let dec = try PiksCryptoEngine.decryptSearchPayload(searchKey: searchKey, encryptedBlobB64: blob, ivB64: iv)
+        XCTAssertEqual(dec, payload)
+    }
 }
 

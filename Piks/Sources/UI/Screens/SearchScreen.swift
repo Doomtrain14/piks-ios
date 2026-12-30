@@ -2,14 +2,13 @@ import SwiftUI
 import PiksCore
 
 /// Dedicated AI-powered Search tab (separated Liquid Glass Search button on iOS 26+).
-/// Features on-device MobileCLIP-S0 + Apple Vision OCR/QR semantic search, quick concept
-/// suggestions, recent searches, top tags, matching albums, and a relevance-ranked results grid.
+/// Clean, uncluttered discovery home with one-line quick filters, compact suggestion strip,
+/// recent searches, top tags, matching albums, and a relevance-ranked results grid.
 public struct SearchScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
 
     @State private var gridWidth: CGFloat = 0
-    @State private var heroPulse = false
 
     private let aiSuggestions: [(query: String, icon: String)] = [
         ("Sunset", "sun.horizon.fill"),
@@ -38,8 +37,8 @@ public struct SearchScreen: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if trimmedQuery.isEmpty && vm.typeFilter == "all" && vm.encFilter == "all" {
+            VStack(alignment: .leading, spacing: 16) {
+                if trimmedQuery.isEmpty && vm.typeFilter == "all" {
                     discoveryContent
                 } else {
                     resultsContent
@@ -50,80 +49,62 @@ public struct SearchScreen: View {
         }
         .background(c.canvas)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 2.2).repeatForever(autoreverses: true)) {
-                heroPulse = true
-            }
-        }
     }
 
     // MARK: - Discovery Home (Empty Query)
 
     private var discoveryContent: some View {
         VStack(alignment: .leading, spacing: 18) {
-            // AI Smart Search Status Banner
-            aiStatusBanner
-
-            // Quick Media Filters
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Quick Filters")
-                    .font(.piks(13.5, weight: .bold))
-                    .foregroundStyle(c.muted)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        quickFilterChip(title: "Photos", icon: "photo") {
-                            vm.setTypeFilter("photo")
-                        }
-                        quickFilterChip(title: "Videos", icon: "video") {
-                            vm.setTypeFilter("video")
-                        }
-                        quickFilterChip(title: "Favorites", icon: "heart.fill", tint: Color(hex: 0xF43F5E)) {
-                            vm.navigate(to: .favorites)
-                        }
-                        quickFilterChip(title: "Encrypted", icon: "lock.shield.fill", tint: c.success) {
-                            vm.setEncFilter("true")
-                        }
-                    }
+            // Single-line Quick Filters (no wrapping; no redundant Encrypted filter)
+            HStack(spacing: 8) {
+                quickFilterChip(title: "Photos", icon: "photo") {
+                    vm.setTypeFilter("photo")
+                }
+                quickFilterChip(title: "Videos", icon: "video") {
+                    vm.setTypeFilter("video")
+                }
+                quickFilterChip(title: "Favorites", icon: "heart.fill", tint: Color(hex: 0xF43F5E)) {
+                    vm.navigate(to: .favorites)
                 }
             }
 
-            // AI Concept Suggestions (visual + OCR + QR)
+            // Compact single-line horizontal AI suggestion strip
             if vm.settings.smartSearchEnabled {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 5) {
                         Image(systemName: "sparkles")
-                            .font(.piks(13, weight: .semibold))
+                            .font(.piks(12.5, weight: .semibold))
                             .foregroundStyle(c.accent)
                         Text("Try Searching")
-                            .font(.piks(13.5, weight: .bold))
+                            .font(.piks(13, weight: .bold))
                             .foregroundStyle(c.muted)
                     }
 
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], spacing: 8) {
-                        ForEach(aiSuggestions, id: \.query) { suggestion in
-                            Button {
-                                PiksHaptics.tap()
-                                vm.setSearchQuery(suggestion.query)
-                                vm.triggerImmediateSmartSearch()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: suggestion.icon)
-                                        .font(.piks(12.5, weight: .semibold))
-                                        .foregroundStyle(c.accent)
-                                    Text(suggestion.query)
-                                        .font(.piks(13, weight: .medium))
-                                        .foregroundStyle(c.ink)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(aiSuggestions, id: \.query) { suggestion in
+                                Button {
+                                    PiksHaptics.tap()
+                                    vm.setSearchQuery(suggestion.query)
+                                    vm.triggerImmediateSmartSearch()
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: suggestion.icon)
+                                            .font(.piks(12, weight: .semibold))
+                                            .foregroundStyle(c.accent)
+                                        Text(suggestion.query)
+                                            .font(.piks(12.5, weight: .medium))
+                                            .foregroundStyle(c.ink)
+                                            .lineLimit(1)
+                                    }
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 7)
+                                    .background(c.surface)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(c.border, lineWidth: 1))
                                 }
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 9)
-                                .background(c.surface)
-                                .clipShape(RoundedRectangle(cornerRadius: 11))
-                                .overlay(RoundedRectangle(cornerRadius: 11).stroke(c.border, lineWidth: 1))
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -221,63 +202,6 @@ public struct SearchScreen: View {
         }
     }
 
-    private var aiStatusBanner: some View {
-        let ss = vm.container.smartSearch
-        let enabled = vm.settings.smartSearchEnabled
-        return HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(c.accent.opacity(heroPulse ? 0.22 : 0.10))
-                    .frame(width: 44, height: 44)
-                Image(systemName: "sparkle.magnifyingglass")
-                    .font(.piks(20, weight: .semibold))
-                    .foregroundStyle(enabled ? c.accent : c.muted)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(enabled ? "Smart Private Search Ready" : "On-Device AI Search")
-                    .font(.piks(14.5, weight: .bold))
-                    .foregroundStyle(c.ink)
-                Text(
-                    enabled
-                        ? (ss.indexingActive
-                            ? "Indexing \(ss.indexingCompleted)/\(ss.indexingTotal) items locally…"
-                            : "\(ss.vectorIndexedCount) AI vectors · 100% private on your iPhone")
-                        : "Search by objects, scenes, QR codes & text inside photos. Enable in Settings."
-                )
-                .font(.piks(12.5))
-                .foregroundStyle(c.muted)
-                .lineLimit(2)
-            }
-
-            Spacer(minLength: 4)
-
-            if !enabled {
-                Button("Enable") {
-                    PiksHaptics.tap()
-                    vm.navigate(to: .settings)
-                }
-                .font(.piks(12.5, weight: .bold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 11)
-                .padding(.vertical, 6)
-                .background(c.accent)
-                .clipShape(Capsule())
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(14)
-        .background(
-            LinearGradient(
-                colors: [c.accentSoft.opacity(enabled ? 0.85 : 0.35), c.surface],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(enabled ? c.accent.opacity(0.32) : c.border, lineWidth: 1))
-    }
-
     private func quickFilterChip(
         title: String,
         icon: String,
@@ -288,16 +212,19 @@ public struct SearchScreen: View {
             PiksHaptics.tap()
             action()
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.piks(12.5, weight: .semibold))
                     .foregroundStyle(tint ?? c.accent)
                 Text(title)
                     .font(.piks(13, weight: .semibold))
                     .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
             .background(c.surface)
             .clipShape(Capsule())
             .overlay(Capsule().stroke(c.border, lineWidth: 1))
@@ -315,22 +242,6 @@ public struct SearchScreen: View {
                     typeFilterPill("All", active: vm.typeFilter == "all") { vm.setTypeFilter("all") }
                     typeFilterPill("Photos", active: vm.typeFilter == "photo") { vm.setTypeFilter("photo") }
                     typeFilterPill("Videos", active: vm.typeFilter == "video") { vm.setTypeFilter("video") }
-                    if vm.encFilter != "all" {
-                        Button {
-                            vm.setEncFilter("all")
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("Encrypted").font(.piks(12.5, weight: .semibold))
-                                Image(systemName: "xmark.circle.fill").font(.piks(12))
-                            }
-                            .foregroundStyle(c.accentInk)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(c.accentSoft)
-                            .clipShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
                     if !vm.smartSearchHits.isEmpty {
                         HStack(spacing: 4) {
                             Image(systemName: "sparkles").font(.piks(11.5, weight: .semibold))

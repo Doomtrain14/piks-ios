@@ -27,18 +27,22 @@ public struct ShareAlbumSheet: View {
     // New recipient permissions
     @State private var newCanUpload = false
     @State private var newAllowDownload = true
-    @State private var newIncludeEncrypted = false
+    @State private var newIncludeEncrypted = true
 
     // Public link creation
     @State private var linkLabel = ""
     @State private var linkPassword = ""
     @State private var linkExpiryKey: String = "never" // "never" | "24h" | "7d" | "30d"
     @State private var linkAllowDownload = true
-    @State private var linkIncludeEncrypted = false
+    @State private var linkIncludeEncrypted = true
     @State private var latestCreatedUrl: String? = nil
     @State private var showRotateKeyConfirm = false
     @State private var e2eeInfoExpanded = false
     @State private var didAutoSync = false
+
+    private var encryptionRequired: Bool {
+        vm.user?.requireEncryption ?? true
+    }
 
     public var body: some View {
         NavigationStack {
@@ -76,9 +80,21 @@ public struct ShareAlbumSheet: View {
                                 }
                             Toggle("Can upload", isOn: $newCanUpload).tint(c.accent)
                             Toggle("Allow download", isOn: $newAllowDownload).tint(c.accent)
-                            Toggle("Include encrypted items", isOn: $newIncludeEncrypted)
-                                .tint(c.accent)
-                                .disabled(!vm.vault.isUnlocked())
+                            if encryptionRequired {
+                                HStack {
+                                    Label("Include encrypted items", systemImage: "lock.shield.fill")
+                                        .font(.piks(14, weight: .medium))
+                                        .foregroundStyle(c.ink)
+                                    Spacer()
+                                    Text("Included")
+                                        .font(.piks(12.5, weight: .semibold))
+                                        .foregroundStyle(c.success)
+                                }
+                            } else {
+                                Toggle("Include encrypted items", isOn: $newIncludeEncrypted)
+                                    .tint(c.accent)
+                                    .disabled(!vm.vault.isUnlocked())
+                            }
                         }
 
                         let existingRecipientIds = Set(details.recipients.map(\.userId))
@@ -135,9 +151,21 @@ public struct ShareAlbumSheet: View {
                                 Text("30 days").tag("30d")
                             }
                             Toggle("Allow download", isOn: $linkAllowDownload).tint(c.accent)
-                            Toggle("Include encrypted items (#k=…)", isOn: $linkIncludeEncrypted)
-                                .tint(c.accent)
-                                .disabled(!vm.vault.isUnlocked())
+                            if encryptionRequired {
+                                HStack {
+                                    Label("Include encrypted items (#k=…)", systemImage: "lock.shield.fill")
+                                        .font(.piks(14, weight: .medium))
+                                        .foregroundStyle(c.ink)
+                                    Spacer()
+                                    Text("Included")
+                                        .font(.piks(12.5, weight: .semibold))
+                                        .foregroundStyle(c.success)
+                                }
+                            } else {
+                                Toggle("Include encrypted items (#k=…)", isOn: $linkIncludeEncrypted)
+                                    .tint(c.accent)
+                                    .disabled(!vm.vault.isUnlocked())
+                            }
 
                             Button {
                                 PiksHaptics.tap()
@@ -259,6 +287,8 @@ public struct ShareAlbumSheet: View {
                 }
             }
             .task {
+                newIncludeEncrypted = encryptionRequired
+                linkIncludeEncrypted = encryptionRequired
                 await reloadShares()
                 searchResults = (try? await vm.container.api.searchShareableUsers(query: "")) ?? []
                 await autoSyncPendingKeysIfNeeded()
@@ -345,7 +375,9 @@ public struct ShareAlbumSheet: View {
                     Task { await updateRecipient(r, allowDownload: !r.allowDownload) }
                 }
                 permBadge("Encrypted", active: r.includeEncrypted) {
-                    Task { await updateRecipient(r, includeEncrypted: !r.includeEncrypted) }
+                    if !(encryptionRequired && r.includeEncrypted) {
+                        Task { await updateRecipient(r, includeEncrypted: !r.includeEncrypted) }
+                    }
                 }
             }
 
@@ -521,8 +553,9 @@ public struct ShareAlbumSheet: View {
         busy = true
         defer { busy = false }
         do {
+            let effectiveIncludeEncrypted = encryptionRequired || newIncludeEncrypted
             var wrappedAsk: PiksCryptoEngine.RecipientWrappedAsk? = nil
-            if newIncludeEncrypted, let pub = candidate.sharePublicKeyB64, !pub.isEmpty {
+            if effectiveIncludeEncrypted, let pub = candidate.sharePublicKeyB64, !pub.isEmpty {
                 let ask = try await ensureAlbumShareKey()
                 wrappedAsk = try PiksCryptoEngine.wrapAlbumShareKeyForRecipient(recipientPublicKeyB64: pub, albumShareKey: ask)
             }
@@ -531,10 +564,10 @@ public struct ShareAlbumSheet: View {
                 userId: candidate.id,
                 canUpload: newCanUpload,
                 allowDownload: newAllowDownload,
-                includeEncrypted: newIncludeEncrypted,
+                includeEncrypted: effectiveIncludeEncrypted,
                 wrappedAsk: wrappedAsk
             )
-            if newIncludeEncrypted { await syncOrRotateKeys(rotate: false) }
+            if effectiveIncludeEncrypted { await syncOrRotateKeys(rotate: false) }
             await vm.loadAlbums()
             vm.showToast("Shared with \(candidate.displayName)")
         } catch {
@@ -592,8 +625,9 @@ public struct ShareAlbumSheet: View {
         busy = true
         defer { busy = false }
         do {
+            let effectiveLinkEncrypted = encryptionRequired || linkIncludeEncrypted
             var askForFragment: Data? = nil
-            if linkIncludeEncrypted {
+            if effectiveLinkEncrypted {
                 askForFragment = try await ensureAlbumShareKey()
                 await syncOrRotateKeys(rotate: false)
             }
@@ -614,7 +648,7 @@ public struct ShareAlbumSheet: View {
                 password: linkPassword,
                 expiresAt: expIso,
                 allowDownload: linkAllowDownload,
-                includeEncrypted: linkIncludeEncrypted
+                includeEncrypted: effectiveLinkEncrypted
             )
             details = resp.shares
             var url = "\(vm.container.api.baseUrl())/share/\(resp.link.token)"

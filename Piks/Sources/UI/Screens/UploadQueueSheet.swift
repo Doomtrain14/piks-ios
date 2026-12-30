@@ -126,8 +126,12 @@ public struct UploadQueueSheet: View {
                 vm.vault.status == .notSetup ? "Set Up Encryption Vault?" : "Unlock Encryption Vault?",
                 isPresented: $showVaultPromptAlert
             ) {
-                Button("Upload Unencrypted") {
-                    encryptUploads = false
+                if !(vm.user?.requireEncryption ?? true) {
+                    Button("Upload Unencrypted") {
+                        encryptUploads = false
+                    }
+                } else {
+                    Button("Cancel", role: .cancel) {}
                 }
                 Button(vm.vault.status == .notSetup ? "Set Up Vault" : "Unlock Vault") {
                     if vm.vault.status == .notSetup {
@@ -448,53 +452,69 @@ public struct UploadQueueSheet: View {
     private var uploadOptionsForm: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                // Session-only Encrypt toggle chip (locked ON when admin requires encryption)
+                // When admin enforces encryption, hide any option to turn encryption off;
+                // only surface an Unlock Vault chip if the Vault is currently locked.
                 let encryptionRequired = vm.user?.requireEncryption ?? true
-                Button {
-                    PiksHaptics.tick()
-                    if encryptionRequired {
-                        encryptUploads = true
-                        if !vm.vault.isUnlocked() {
-                            showVaultPromptAlert = true
-                        }
-                    } else {
+                if !encryptionRequired {
+                    Button {
+                        PiksHaptics.tick()
                         let next = !encryptUploads
                         encryptUploads = next
                         if next && !vm.vault.isUnlocked() {
                             showVaultPromptAlert = true
                         }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: encryptUploads ? "lock.shield.fill" : "lock.shield")
-                            .font(.piks(12.5, weight: .semibold))
-                        Text(encryptUploads ? (vm.vault.isUnlocked() ? "Encrypted" : "Encrypt (Locked)") : "Standard")
-                            .font(.piks(12, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(
-                        encryptUploads
-                            ? (vm.vault.isUnlocked() ? c.accentInk : c.warning)
-                            : c.muted
-                    )
-                    .padding(.horizontal, 10)
-                    .frame(height: 34)
-                    .background(
-                        encryptUploads
-                            ? (vm.vault.isUnlocked() ? c.accentSoft : c.warningSoft)
-                            : c.surfaceSubtle
-                    )
-                    .clipShape(Capsule())
-                    .overlay(
-                        Capsule().stroke(
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: encryptUploads ? "lock.shield.fill" : "lock.shield")
+                                .font(.piks(12.5, weight: .semibold))
+                            Text(encryptUploads ? (vm.vault.isUnlocked() ? "Encrypted" : "Encrypt (Locked)") : "Standard")
+                                .font(.piks(12, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(
                             encryptUploads
-                                ? (vm.vault.isUnlocked() ? c.accent.opacity(0.4) : c.warning.opacity(0.45))
-                                : c.border,
-                            lineWidth: 1
+                                ? (vm.vault.isUnlocked() ? c.accentInk : c.warning)
+                                : c.muted
                         )
-                    )
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(
+                            encryptUploads
+                                ? (vm.vault.isUnlocked() ? c.accentSoft : c.warningSoft)
+                                : c.surfaceSubtle
+                        )
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule().stroke(
+                                encryptUploads
+                                    ? (vm.vault.isUnlocked() ? c.accent.opacity(0.4) : c.warning.opacity(0.45))
+                                    : c.border,
+                                lineWidth: 1
+                            )
+                        )
+                    }
+                    .buttonStyle(.plain)
+                } else if !vm.vault.isUnlocked() {
+                    Button {
+                        PiksHaptics.tick()
+                        showVaultPromptAlert = true
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "lock.shield.fill")
+                                .font(.piks(12.5, weight: .semibold))
+                            Text("Unlock Vault")
+                                .font(.piks(12, weight: .semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(c.warning)
+                        .padding(.horizontal, 10)
+                        .frame(height: 34)
+                        .background(c.warningSoft)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(c.warning.opacity(0.45), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
 
                 // Compact Quality + Saver Target menu chip (native Picker keeps checkmarks cleanly aligned)
                 Menu {

@@ -192,6 +192,8 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
             alreadyBackedUpIds: alreadyBackedUp
         )
 
+        let cachedRequireEnc = settings.loadCachedUserProfile(forServerUrl: settings.serverUrl)?.requireEncryption ?? true
+        let effectiveEncrypt = cachedRequireEnc || cfg.encryptAutoBackup
         var newTasks: [UploadTaskEntity] = []
         for asset in candidates {
             if db.isAssetQueued(asset.localIdentifier) { continue }
@@ -203,7 +205,7 @@ public final class BackgroundBackupCoordinator: @unchecked Sendable {
                 fileSize: asset.fileSize,
                 assetLocalId: asset.localIdentifier,
                 dateModifiedSec: asset.dateModifiedSec,
-                encrypt: cfg.encryptAutoBackup,
+                encrypt: effectiveEncrypt,
                 compress: cfg.shouldCompress(mediaType: asset.mediaType),
                 albumId: cfg.targetAlbumId.isEmpty ? nil : cfg.targetAlbumId,
                 origin: UploadOrigin.autoBackup

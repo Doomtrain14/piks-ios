@@ -1884,17 +1884,68 @@ public struct SettingsScreen: View {
                         .tint(c.accent)
 
                         PiksSecondaryButton(
-                            title: vm.container.faceClustering.scanning ? "Re-grouping People…" : "Re-group People…",
+                            title: vm.container.faceClustering.scanning ? "Re-grouping People…" : "Re-group People",
                             icon: "arrow.triangle.2.circlepath"
                         ) {
                             PiksHaptics.tap()
-                            showRegroupPeopleOptions = true
+                            withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                                showRegroupPeopleOptions.toggle()
+                            }
                         }
                         .disabled(vm.container.faceClustering.scanning)
 
-                        Text("Keeps your existing named people by default, or lets you start fresh from scratch.")
-                            .font(.piks(11.5))
-                            .foregroundStyle(c.subtle)
+                        // Inline chooser directly beneath the tapped button (never floats high up on screen!)
+                        if showRegroupPeopleOptions {
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Choose how to re-group faces:")
+                                    .font(.piks(12.5, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+
+                                PiksPrimaryButton(title: "Keep Existing Names (Recommended)", icon: "person.crop.circle.badge.checkmark") {
+                                    PiksHaptics.tap()
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showRegroupPeopleOptions = false
+                                    }
+                                    vm.regroupPeopleNow(preserveNamed: true)
+                                }
+                                Text("Keeps all named people, chosen cover photos, and learned profiles while re-grouping unnamed faces.")
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.muted)
+
+                                PiksPrimaryButton(title: "Start Fresh (Clear All Names)", icon: "arrow.counterclockwise", danger: true) {
+                                    PiksHaptics.tap()
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showRegroupPeopleOptions = false
+                                    }
+                                    vm.regroupPeopleNow(preserveNamed: false)
+                                }
+                                Text("Removes all names and groups, then re-detects every face from scratch.")
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.danger)
+
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) {
+                                        showRegroupPeopleOptions = false
+                                    }
+                                } label: {
+                                    Text("Cancel")
+                                        .font(.piks(12.5, weight: .semibold))
+                                        .foregroundStyle(c.muted)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 4)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(12)
+                            .background(c.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.borderStrong, lineWidth: 1))
+                            .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+                        } else {
+                            Text("Keeps your existing named people by default, or lets you start fresh from scratch.")
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.subtle)
+                        }
                     }
                 }
                 .padding(20)
@@ -1903,21 +1954,6 @@ public struct SettingsScreen: View {
             .navigationTitle("Smart Search & People")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { vm.container.smartSearch.refreshIndexStats() }
-            .confirmationDialog(
-                "Re-group People",
-                isPresented: $showRegroupPeopleOptions,
-                titleVisibility: .visible
-            ) {
-                Button("Keep Existing Names (Recommended)") {
-                    vm.regroupPeopleNow(preserveNamed: true)
-                }
-                Button("Start Fresh (Clear All Names)", role: .destructive) {
-                    vm.regroupPeopleNow(preserveNamed: false)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Keep Existing Names preserves all named people, cover photos, and learned profiles while re-grouping unnamed faces. Start Fresh removes all names and re-detects every face from scratch.")
-            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { showSmartSearchSheet = false } }
             }

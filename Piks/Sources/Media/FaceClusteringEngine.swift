@@ -138,6 +138,13 @@ private struct PersistedPeopleStore: Codable {
     let clusters: [PersonCluster]
 }
 
+public struct SuggestedPersonMatch: Equatable, Sendable {
+    public let targetPersonId: String
+    public let name: String
+    public let cropPath: String
+    public let similarityPct: Int
+}
+
 public struct DuplicateGroupUI: Identifiable, Equatable, Sendable {
     public let id: String
     public let reason: String // "exact" | "ml" | "visual"
@@ -150,6 +157,7 @@ public struct DuplicateGroupUI: Identifiable, Equatable, Sendable {
 @Observable
 public final class FaceClusteringEngine: @unchecked Sendable {
     public var people: [PersonCluster] = []
+    public var suggestionsByUnnamedId: [String: SuggestedPersonMatch] = [:]
     public var scanning: Bool = false
     public var scannedCount: Int = 0
     public var totalToScan: Int = 0
@@ -201,13 +209,31 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         loadPersistedStore()
     }
 
+    /// Resolves a persisted crop path resiliently by filename inside `cropsDir` so iOS
+    /// container UUID rotations (e.g. TestFlight updates) and `/private/var` symlinks never lose covers.
+    private func resolveExistingCropPath(_ rawPath: String) -> String? {
+        if FileManager.default.fileExists(atPath: rawPath) {
+            return rawPath
+        }
+        let fname = URL(fileURLWithPath: rawPath).lastPathComponent
+        guard !fname.isEmpty else { return nil }
+        let relocated = cropsDir.appendingPathComponent(fname).path
+        if FileManager.default.fileExists(atPath: relocated) {
+            return relocated
+        }
+        return nil
+    }
+
     private func loadPersistedStore() {
         guard let data = try? Data(contentsOf: storeURL),
               let decoded = try? JSONDecoder().decode(PersistedPeopleStore.self, from: data) else {
             return
         }
-        let valid = decoded.clusters.filter {
-            FileManager.default.fileExists(atPath: $0.cropPath) && !$0.mediaIds.isEmpty
+        var valid: [PersonCluster] = []
+        for var cl in decoded.clusters where !cl.mediaIds.isEmpty {
+            guard let resolved = resolveExistingCropPath(cl.cropPath) else { continue }
+            cl.cropPath = resolved
+            valid.append(cl)
         }
         var removedCrops: [String] = []
         lock.withLock {
@@ -215,8 +241,20 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             clusters = valid
             removedCrops = enforceNamedFaceExclusivityLocked()
         }
-        for path in removedCrops { try? FileManager.default.removeItem(atPath: path) }
+        for path in removedCrops { safeDeleteUnusedCrop(path) }
         publishPeople()
+    }
+
+    private func safeDeleteUnusedCrop(_ path: String) {
+        let fname = URL(fileURLWithPath: path).lastPathComponent
+        guard !fname.isEmpty else { return }
+        let stillUsed: Bool = lock.withLock {
+            clusters.contains { URL(fileURLWithPath: $0.cropPath).lastPathComponent == fname }
+        }
+        if !stillUsed {
+            try? FileManager.default.removeItem(atPath: path)
+            try? FileManager.default.removeItem(at: cropsDir.appendingPathComponent(fname))
+        }
     }
 
     private func savePersistedStore() {
@@ -232,17 +270,79 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         }
     }
 
+    private func computeSuggestionsLocked(_ sorted: [PersonCluster]) -> [String: SuggestedPersonMatch] {
+        let named = sorted.filter { !$0.name.isEmpty && !$0.embedding.isEmpty }
+        guard !named.isEmpty else { return [:] }
+        var result: [String: SuggestedPersonMatch] = [:]
+        for u in sorted where u.name.isEmpty && !u.embedding.isEmpty {
+            let exU = u.exemplars.isEmpty ? [u.embedding] : u.exemplars
+            let minThresh: Float = (u.embeddingKind == "clip") ? 0.56 : 0.72
+            var bestTarget: PersonCluster? = nil
+            var bestSim: Float = -1
+            for n in named {
+                guard n.embeddingKind == u.embeddingKind, n.embedding.count == u.embedding.count else { continue }
+                if !u.mediaIds.isEmpty && u.mediaIds.allSatisfy({ n.rejectedMediaIds.contains($0) }) { continue }
+                let exN = n.exemplars.isEmpty ? [n.embedding] : n.exemplars
+                var maxSim = cosine(u.embedding, n.embedding)
+                for vu in exU {
+                    for vn in exN where vu.count == vn.count {
+                        maxSim = max(maxSim, cosine(vu, vn))
+                    }
+                }
+                if !u.upperEmbedding.isEmpty && u.upperEmbedding.count == n.upperEmbedding.count {
+                    maxSim = max(maxSim, cosine(u.upperEmbedding, n.upperEmbedding) * 0.94)
+                }
+                if maxSim >= minThresh && maxSim > bestSim {
+                    bestSim = maxSim
+                    bestTarget = n
+                }
+            }
+            if let best = bestTarget {
+                let pct = max(50, min(99, Int((bestSim * 100.0).rounded())))
+                result[u.id] = SuggestedPersonMatch(
+                    targetPersonId: best.id,
+                    name: best.name,
+                    cropPath: best.cropPath,
+                    similarityPct: pct
+                )
+            }
+        }
+        return result
+    }
+
+    /// Dismisses a "Probably <Name>?" suggestion so it will not reappear for that unnamed cluster.
+    public func dismissSuggestion(unnamedId: String, rejectedNamedId: String) {
+        lock.withLock {
+            guard let u = clusters.first(where: { $0.id == unnamedId }),
+                  let nIdx = clusters.firstIndex(where: { $0.id == rejectedNamedId }) else { return }
+            var n = clusters[nIdx]
+            for mid in u.mediaIds where !n.rejectedMediaIds.contains(mid) {
+                n.rejectedMediaIds.append(mid)
+            }
+            clusters[nIdx] = n
+        }
+        savePersistedStore()
+        publishPeople()
+        Task.detached(priority: .utility) { [weak self] in
+            await self?.pushToServer()
+        }
+    }
+
     private func publishPeople() {
-        let sorted: [PersonCluster] = lock.withLock {
-            clusters.sorted { a, b in
+        let (sorted, suggestions): ([PersonCluster], [String: SuggestedPersonMatch]) = lock.withLock {
+            let s = clusters.sorted { a, b in
                 let aNamed = !a.name.isEmpty
                 let bNamed = !b.name.isEmpty
                 if aNamed != bNamed { return aNamed && !bNamed }
                 if a.mediaIds.count != b.mediaIds.count { return a.mediaIds.count > b.mediaIds.count }
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
             }
+            return (s, computeSuggestionsLocked(s))
         }
-        Task { @MainActor in self.people = sorted }
+        Task { @MainActor in
+            self.people = sorted
+            self.suggestionsByUnnamedId = suggestions
+        }
     }
 
     /// Per-face exclusivity: ensures a specific face already assigned to a named person NEVER
@@ -885,20 +985,23 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             if forceRescan {
                 if preserveNamed {
                     // Keep user-named people (names, custom covers, verified photos/faces, and learned exemplars)
-                    // as guiding anchors; clear unnamed clusters & scannedIds so multi-person photos/videos still
-                    // recognize all other distinct unnamed faces without duplicating the already-named person!
-                    var keptCropPaths = Set<String>()
+                    // Compare strictly by FILENAME (lastPathComponent) so `/private/var` vs `/var` symlinks
+                    // NEVER delete a named person's cover photo, and NEVER delete any `cover_*` file!
+                    var keptCropNames = Set<String>()
                     self.lock.withLock {
                         let namedAnchors = self.clusters.filter { !$0.name.isEmpty }
                         self.clusters = namedAnchors
                         for anchor in namedAnchors {
-                            keptCropPaths.insert(anchor.cropPath)
+                            keptCropNames.insert(URL(fileURLWithPath: anchor.cropPath).lastPathComponent)
                         }
                         self.scannedIds.removeAll()
                     }
                     if let files = try? FileManager.default.contentsOfDirectory(at: self.cropsDir, includingPropertiesForKeys: nil) {
-                        for f in files where !keptCropPaths.contains(f.path) {
-                            try? FileManager.default.removeItem(at: f)
+                        for f in files {
+                            let fname = f.lastPathComponent
+                            if !keptCropNames.contains(fname) && !fname.hasPrefix("cover_") {
+                                try? FileManager.default.removeItem(at: f)
+                            }
                         }
                     }
                 } else {
@@ -913,9 +1016,9 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                     try? await self.api.deletePeopleSync()
                 }
             }
-            // Include BOTH photos AND videos (video thumbnails are decrypted & decoded locally)
+            // Include BOTH photos AND videos (excluding anything currently in Trash)
             let pending: [MediaItem] = self.lock.withLock {
-                Array(items.filter { !self.scannedIds.contains($0.id) }.prefix(400))
+                Array(items.filter { ($0.deletedAt ?? "").isEmpty && !self.scannedIds.contains($0.id) }.prefix(400))
             }
             if pending.isEmpty {
                 let removed = self.lock.withLock { self.enforceNamedFaceExclusivityLocked() }
@@ -1366,19 +1469,30 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         return vec
     }
 
-    // MARK: - ML Duplicate Photo Detection (Exact Hash + MobileCLIP + Vision FeaturePrint)
+    // MARK: - ML Duplicate Photo Detection (excludes all items currently in Trash)
 
     public func scanDuplicates(knownItems: [MediaItem]) async -> [DuplicateGroupUI] {
+        var trashedIds = Set<String>()
+        var activeKnown: [MediaItem] = []
         var itemMap: [String: MediaItem] = [:]
-        for m in knownItems { itemMap[m.id] = m }
+        for m in knownItems {
+            if let del = m.deletedAt, !del.isEmpty {
+                trashedIds.insert(m.id)
+            } else {
+                activeKnown.append(m)
+                itemMap[m.id] = m
+            }
+        }
 
         var groups: [DuplicateGroupUI] = []
         var usedIds = Set<String>()
 
-        // 1. Server exact hash duplicates (works on encrypted blind-index hashes too)
+        // 1. Server exact hash duplicates (server already filters deleted_at IS NULL; double-guard here)
         if let resp = try? await api.getDuplicates() {
-            for dto in resp.groups where dto.items.count > 1 {
-                let sorted = dto.items.sorted { $0.effectiveSizeBytes > $1.effectiveSizeBytes }
+            for dto in resp.groups {
+                let liveItems = dto.items.filter { ($0.deletedAt ?? "").isEmpty }
+                guard liveItems.count > 1 else { continue }
+                let sorted = liveItems.sorted { $0.effectiveSizeBytes > $1.effectiveSizeBytes }
                 for m in sorted {
                     itemMap[m.id] = m
                     usedIds.insert(m.id)
@@ -1387,8 +1501,9 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             }
         }
 
-        // 2. MobileCLIP-S0 ML cosine-similarity near-duplicates (>= 0.945)
+        // 2. MobileCLIP-S0 ML cosine-similarity near-duplicates (>= 0.945), strictly excluding Trash
         let mlPairs = smartSearch.findMlDuplicatePairs(minCosine: 0.945)
+            .filter { !trashedIds.contains($0.0) && !trashedIds.contains($0.1) }
         if !mlPairs.isEmpty {
             var parent: [String: String] = [:]
             var simMap: [String: Float] = [:]
@@ -1414,11 +1529,16 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             for (root, ids) in buckets where ids.count > 1 {
                 var resolved: [MediaItem] = []
                 for id in ids {
+                    if trashedIds.contains(id) { continue }
                     if let cached = itemMap[id] {
                         resolved.append(cached)
                     } else if let fetched = try? await api.getMedia(id: id) {
-                        itemMap[id] = fetched
-                        resolved.append(fetched)
+                        if let del = fetched.deletedAt, !del.isEmpty {
+                            trashedIds.insert(id)
+                        } else {
+                            itemMap[id] = fetched
+                            resolved.append(fetched)
+                        }
                     }
                 }
                 resolved.sort { $0.effectiveSizeBytes > $1.effectiveSizeBytes }
@@ -1436,8 +1556,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             }
         }
 
-        // 3. Apple Vision neural FeaturePrint fallback across remaining photos (works even without CLIP!)
-        let remaining = Array(knownItems.filter { !$0.isVideo && !usedIds.contains($0.id) }.prefix(80))
+        // 3. Apple Vision neural FeaturePrint fallback across active non-trashed photos
+        let remaining = Array(activeKnown.filter { !$0.isVideo && !usedIds.contains($0.id) }.prefix(80))
         if remaining.count >= 2 {
             var prints: [(MediaItem, VNFeaturePrintObservation)] = []
             for item in remaining {

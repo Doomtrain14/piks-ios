@@ -47,7 +47,7 @@ public struct LibraryScreen: View {
     private var allKnownMedia: [MediaItem] {
         var seen = Set<String>()
         var merged: [MediaItem] = []
-        for item in vm.items + vm.placesItems {
+        for item in vm.items + vm.placesItems where (item.deletedAt ?? "").isEmpty {
             if seen.insert(item.id).inserted { merged.append(item) }
         }
         return merged
@@ -991,6 +991,74 @@ private struct LibraryPeopleSubView: View {
                                     .foregroundStyle(c.accent)
                             }
 
+                            // "Probably <Name>? · XX%" suggestion banner inside an unnamed person's detail view
+                            if person.name.isEmpty, let suggestion = fc.suggestionsByUnnamedId[person.id] {
+                                HStack(spacing: 10) {
+                                    if let img = UIImage(contentsOfFile: suggestion.cropPath) {
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .scaledToFill()
+                                            .frame(width: 38, height: 38)
+                                            .clipShape(Circle())
+                                            .overlay(Circle().stroke(c.accent, lineWidth: 1.5))
+                                    }
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text("Probably \(suggestion.name)?")
+                                            .font(.piks(13.5, weight: .bold))
+                                            .foregroundStyle(c.ink)
+                                            .lineLimit(1)
+                                        Text("\(suggestion.similarityPct)% similarity")
+                                            .font(.piks(11.5, weight: .semibold))
+                                            .foregroundStyle(c.accentInk)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        PiksHaptics.success()
+                                        let merged = fc.renamePerson(
+                                            id: person.id,
+                                            name: suggestion.name,
+                                            knownLibraryItems: knownMedia
+                                        )
+                                        if let merged {
+                                            selectedPerson = merged
+                                            vm.showToast("Confirmed as \(merged.name)")
+                                        }
+                                    } label: {
+                                        Text("Accept")
+                                            .font(.piks(12, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 6)
+                                            .background(c.accent)
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        PiksHaptics.tap()
+                                        fc.dismissSuggestion(
+                                            unnamedId: person.id,
+                                            rejectedNamedId: suggestion.targetPersonId
+                                        )
+                                    } label: {
+                                        Text("No")
+                                            .font(.piks(12, weight: .semibold))
+                                            .foregroundStyle(c.muted)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(c.surface)
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(c.border, lineWidth: 1))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(c.accentSoft)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.accent.opacity(0.35), lineWidth: 1))
+                            }
+
                             LazyVGrid(
                                 columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: max(2, personPhotoCols)),
                                 spacing: gap
@@ -1177,36 +1245,79 @@ private struct LibraryPeopleSubView: View {
 
                                     LazyVGrid(columns: cols, spacing: rowSpacing) {
                                         ForEach(Array(unnamedPeople.enumerated()), id: \.element.id) { idx, person in
-                                            Button {
-                                                PiksHaptics.tap()
-                                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                                    selectedPerson = person
-                                                }
-                                            } label: {
-                                                VStack(spacing: 6) {
-                                                    if let img = UIImage(contentsOfFile: person.cropPath) {
-                                                        Image(uiImage: img)
-                                                            .resizable()
-                                                            .scaledToFill()
-                                                            .aspectRatio(1, contentMode: .fit)
-                                                            .clipShape(Circle())
-                                                            .overlay(Circle().stroke(c.borderStrong, lineWidth: 1.5))
+                                            let suggestion = fc.suggestionsByUnnamedId[person.id]
+                                            VStack(spacing: 5) {
+                                                Button {
+                                                    PiksHaptics.tap()
+                                                    withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                                        selectedPerson = person
                                                     }
-                                                    Text("Add name")
-                                                        .font(.piks(.caption, weight: .medium))
-                                                        .foregroundStyle(c.muted)
-                                                        .lineLimit(1)
-                                                    Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
-                                                        .font(.piks(.caption2))
-                                                        .foregroundStyle(c.subtle)
+                                                } label: {
+                                                    VStack(spacing: 5) {
+                                                        if let img = UIImage(contentsOfFile: person.cropPath) {
+                                                            Image(uiImage: img)
+                                                                .resizable()
+                                                                .scaledToFill()
+                                                                .aspectRatio(1, contentMode: .fit)
+                                                                .clipShape(Circle())
+                                                                .overlay(
+                                                                    Circle().stroke(
+                                                                        suggestion != nil ? c.accent.opacity(0.65) : c.borderStrong,
+                                                                        lineWidth: 1.5
+                                                                    )
+                                                                )
+                                                        }
+                                                        if let suggestion {
+                                                            Text("Probably \(suggestion.name)?")
+                                                                .font(.piks(11.5, weight: .bold))
+                                                                .foregroundStyle(c.accent)
+                                                                .lineLimit(1)
+                                                            Text("\(suggestion.similarityPct)% · \(person.photoCount) \(person.photoCount == 1 ? "item" : "items")")
+                                                                .font(.piks(.caption2))
+                                                                .foregroundStyle(c.muted)
+                                                                .lineLimit(1)
+                                                        } else {
+                                                            Text("Add name")
+                                                                .font(.piks(.caption, weight: .medium))
+                                                                .foregroundStyle(c.muted)
+                                                                .lineLimit(1)
+                                                            Text("\(person.photoCount) \(person.photoCount == 1 ? "item" : "items")")
+                                                                .font(.piks(.caption2))
+                                                                .foregroundStyle(c.subtle)
+                                                        }
+                                                    }
                                                 }
-                                                .piksBubbleReveal(
-                                                    itemKey: "people_unnamed_\(person.id)",
-                                                    revealKey: "people_cols_\(peopleCols)",
-                                                    staggerIndex: idx < 15 ? idx : 0
-                                                )
+                                                .buttonStyle(.plain)
+
+                                                if let suggestion {
+                                                    Button {
+                                                        PiksHaptics.success()
+                                                        let merged = fc.renamePerson(
+                                                            id: person.id,
+                                                            name: suggestion.name,
+                                                            knownLibraryItems: knownMedia
+                                                        )
+                                                        if let merged {
+                                                            vm.showToast("Confirmed as \(merged.name)")
+                                                        }
+                                                    } label: {
+                                                        Text("Accept")
+                                                            .font(.piks(11, weight: .bold))
+                                                            .foregroundStyle(c.accentInk)
+                                                            .padding(.horizontal, 10)
+                                                            .padding(.vertical, 3)
+                                                            .background(c.accentSoft)
+                                                            .clipShape(Capsule())
+                                                            .overlay(Capsule().stroke(c.accent.opacity(0.35), lineWidth: 1))
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
                                             }
-                                            .buttonStyle(.plain)
+                                            .piksBubbleReveal(
+                                                itemKey: "people_unnamed_\(person.id)",
+                                                revealKey: "people_cols_\(peopleCols)",
+                                                staggerIndex: idx < 15 ? idx : 0
+                                            )
                                         }
                                     }
                                 }

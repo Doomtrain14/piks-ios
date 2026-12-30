@@ -22,6 +22,7 @@ public struct PiksAppShell: View {
         case albums
         case places
         case settings
+        case search
     }
 
     public init(vm: PiksViewModel) {
@@ -37,6 +38,7 @@ public struct PiksAppShell: View {
         case .photos: return .photos
         case .albums, .favorites: return .albums
         case .places: return .places
+        case .search: return .search
         case .settings, .backup, .trash, .admin: return .settings
         }
     }
@@ -61,6 +63,8 @@ public struct PiksAppShell: View {
                     }
                 case .places:
                     vm.navigate(to: .places)
+                case .search:
+                    vm.navigate(to: .search)
                 case .settings:
                     vm.navigate(to: .settings)
                 }
@@ -86,43 +90,85 @@ public struct PiksAppShell: View {
         .tint(c.accent)
     }
 
-    // MARK: - iPhone Native Liquid Glass Tab Bar Shell (collapses on scroll down on iOS 26+)
+    // MARK: - iPhone Native Liquid Glass Tab Bar Shell (separated AI Search orb on iOS 26+)
 
+    @ViewBuilder
     private var tabShell: some View {
-        TabView(selection: tabSelectionBinding) {
-            libraryTab(title: "Photos", section: .photos) {
-                GalleryScreen(vm: vm)
-            }
-            .tabItem {
-                Label("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle")
-            }
-            .tag(RootTab.photos)
-
-            libraryTab(
-                title: isInAlbumsSubView ? "" : "Albums",
-                section: .albums,
-                showAlbumBackButton: vm.selectedAlbumId != nil
-            ) {
-                AlbumsScreen(vm: vm)
-            }
-            .tabItem {
-                Label("Albums", systemImage: activeTab == .albums ? "rectangle.stack.fill" : "rectangle.stack")
-            }
-            .tag(RootTab.albums)
-
-            placesStack
-                .tabItem {
-                    Label("Places", systemImage: activeTab == .places ? "map.fill" : "map")
+        if #available(iOS 26.0, *) {
+            TabView(selection: tabSelectionBinding) {
+                Tab("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle", value: RootTab.photos) {
+                    libraryTab(title: "Photos", section: .photos) {
+                        GalleryScreen(vm: vm)
+                    }
                 }
-                .tag(RootTab.places)
 
-            settingsTabStack
-                .tabItem {
-                    Label("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape")
+                Tab("Albums", systemImage: activeTab == .albums ? "rectangle.stack.fill" : "rectangle.stack", value: RootTab.albums) {
+                    libraryTab(
+                        title: isInAlbumsSubView ? "" : "Albums",
+                        section: .albums,
+                        showAlbumBackButton: vm.selectedAlbumId != nil
+                    ) {
+                        AlbumsScreen(vm: vm)
+                    }
                 }
-                .tag(RootTab.settings)
+
+                Tab("Places", systemImage: activeTab == .places ? "map.fill" : "map", value: RootTab.places) {
+                    placesStack
+                }
+
+                Tab("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape", value: RootTab.settings) {
+                    settingsTabStack
+                }
+
+                // Native iOS 26 detached Liquid Glass Search button on the right-most side
+                Tab(value: RootTab.search, role: .search) {
+                    searchTabStack
+                } label: {
+                    Label("Search", systemImage: "sparkle.magnifyingglass")
+                }
+            }
+            .piksTabBarMinimizeOnScroll(enabled: activeTab != .places)
+        } else {
+            TabView(selection: tabSelectionBinding) {
+                libraryTab(title: "Photos", section: .photos) {
+                    GalleryScreen(vm: vm)
+                }
+                .tabItem {
+                    Label("Photos", systemImage: activeTab == .photos ? "photo.fill.on.rectangle.fill" : "photo.on.rectangle")
+                }
+                .tag(RootTab.photos)
+
+                libraryTab(
+                    title: isInAlbumsSubView ? "" : "Albums",
+                    section: .albums,
+                    showAlbumBackButton: vm.selectedAlbumId != nil
+                ) {
+                    AlbumsScreen(vm: vm)
+                }
+                .tabItem {
+                    Label("Albums", systemImage: activeTab == .albums ? "rectangle.stack.fill" : "rectangle.stack")
+                }
+                .tag(RootTab.albums)
+
+                placesStack
+                    .tabItem {
+                        Label("Places", systemImage: activeTab == .places ? "map.fill" : "map")
+                    }
+                    .tag(RootTab.places)
+
+                settingsTabStack
+                    .tabItem {
+                        Label("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape")
+                    }
+                    .tag(RootTab.settings)
+
+                searchTabStack
+                    .tabItem {
+                        Label("Search", systemImage: "sparkle.magnifyingglass")
+                    }
+                    .tag(RootTab.search)
+            }
         }
-        .piksTabBarMinimizeOnScroll(enabled: activeTab != .places)
     }
 
     // MARK: - iPad Sidebar Shell
@@ -155,6 +201,8 @@ public struct PiksAppShell: View {
                         .tag(NavSection.albums)
                     Label("Places", systemImage: "map")
                         .tag(NavSection.places)
+                    Label("Search", systemImage: "sparkle.magnifyingglass")
+                        .tag(NavSection.search)
                 }
                 Section("Piks") {
                     Label("Trash", systemImage: "trash")
@@ -276,8 +324,41 @@ public struct PiksAppShell: View {
             }
         case .places:
             placesStack
+        case .search:
+            searchTabStack
         case .settings, .backup, .trash, .admin:
             settingsTabStack
+        }
+    }
+
+    // MARK: - Dedicated AI Search Tab
+
+    private var searchTabStack: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if vm.offlineBannerState != "online" {
+                    offlineBanner
+                }
+                SearchScreen(vm: vm)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(c.canvas)
+            .navigationTitle("Search")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: searchTextBinding,
+                placement: usesSidebar ? SearchFieldPlacement.toolbar : .navigationBarDrawer(displayMode: .always),
+                prompt: "Search photos, text, QR, or concepts…"
+            )
+            .onSubmit(of: .search) {
+                let trimmed = vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.count >= 2 { vm.settings.recordRecentSearch(trimmed) }
+                vm.triggerImmediateSmartSearch()
+            }
+            .toolbar {
+                leadingActivityToolbarItem
+                trailingActionsToolbarItems(includeThemeQuickToggle: false)
+            }
         }
     }
 
@@ -301,7 +382,7 @@ public struct PiksAppShell: View {
         }
     }
 
-    // MARK: - Library Tab Wrapper (Native NavigationStack + .searchable)
+    // MARK: - Library Tab Wrapper (Clean NavigationStack — search lives on dedicated Search tab)
 
     @ViewBuilder
     private func libraryTab<TabContent: View>(
@@ -321,19 +402,6 @@ public struct PiksAppShell: View {
             .background(c.canvas)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(
-                text: searchTextBinding,
-                // iPad: search sits in the navigation bar, keeping the header one row like the sidebar's
-                placement: usesSidebar ? SearchFieldPlacement.toolbar : .navigationBarDrawer(displayMode: .automatic),
-                prompt: "Search Piks…"
-            ) {
-                searchSuggestionsContent
-            }
-            .onSubmit(of: .search) {
-                let trimmed = vm.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                if trimmed.count >= 2 { vm.settings.recordRecentSearch(trimmed) }
-                vm.triggerImmediateSmartSearch()
-            }
             .toolbar {
                 if showAlbumBackButton {
                     albumBackToolbarItem

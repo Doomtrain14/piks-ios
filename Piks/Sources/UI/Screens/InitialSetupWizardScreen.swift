@@ -12,6 +12,7 @@ public struct InitialSetupWizardScreen: View {
     @Bindable var vm: PiksViewModel
 
     @State private var step: Int = 0
+    @State private var movingForward: Bool = true
     @State private var encryptByDefault = true
     @State private var autoBackupEnabled = false
     @State private var selectedFolderIds: Set<String> = []
@@ -83,13 +84,16 @@ public struct InitialSetupWizardScreen: View {
                     ForEach(0..<stepTitles.count, id: \.self) { i in
                         Capsule()
                             .fill(i <= step ? c.accent : c.surfaceSubtle)
-                            .frame(height: 5)
+                            .frame(height: i == step ? 6 : 5)
                     }
                 }
+                .animation(.spring(response: 0.35, dampingFraction: 0.78), value: step)
                 Text("Step \(step + 1) of \(stepTitles.count) · \(stepTitles[step])")
                     .font(.piks(12.5, weight: .semibold))
                     .foregroundStyle(c.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentTransition(.numericText())
+                    .animation(.easeInOut(duration: 0.2), value: step)
             }
             .padding(16)
             .background(c.surface)
@@ -97,14 +101,23 @@ public struct InitialSetupWizardScreen: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    switch step {
-                    case 0: vaultStep
-                    case 1: backupStep
-                    case 2: qualityStep
-                    case 3: cacheStep
-                    case 4: appLockStep
-                    default: smartSearchStep
+                    Group {
+                        switch step {
+                        case 0: vaultStep
+                        case 1: backupStep
+                        case 2: qualityStep
+                        case 3: cacheStep
+                        case 4: appLockStep
+                        default: smartSearchStep
+                        }
                     }
+                    .id(step)
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: movingForward ? .trailing : .leading).combined(with: .opacity),
+                            removal: .move(edge: movingForward ? .leading : .trailing).combined(with: .opacity)
+                        )
+                    )
 
                     if let err = stepError, !err.isEmpty {
                         Text(err)
@@ -128,7 +141,8 @@ public struct InitialSetupWizardScreen: View {
                     PiksSecondaryButton(title: "Back", icon: "chevron.left") {
                         PiksHaptics.tap()
                         stepError = nil
-                        withAnimation(.easeInOut(duration: 0.2)) { step -= 1 }
+                        movingForward = false
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { step -= 1 }
                     }
                 }
                 if step < stepTitles.count - 1 {
@@ -165,7 +179,8 @@ public struct InitialSetupWizardScreen: View {
                             }
                         }
                         stepError = nil
-                        withAnimation(.easeInOut(duration: 0.2)) { step += 1 }
+                        movingForward = true
+                        withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { step += 1 }
                     }
                 } else {
                     PiksPrimaryButton(
@@ -277,48 +292,12 @@ public struct InitialSetupWizardScreen: View {
         accent: String,
         tint: Color
     ) -> some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 14)
-                .fill(
-                    LinearGradient(
-                        colors: [tint.opacity(c.isDark ? 0.2 : 0.12), c.surfaceRaised],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(tint.opacity(0.24), lineWidth: 1))
-
-            Circle()
-                .fill(tint.opacity(0.08))
-                .frame(width: 128, height: 128)
-
-            HStack(spacing: 18) {
-                Image(systemName: secondary)
-                    .font(.piks(.title3))
-                    .foregroundStyle(c.muted)
-                    .frame(width: 40, height: 40)
-                    .background(c.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(c.border, lineWidth: 1))
-
-                Image(systemName: primary)
-                    .font(.piks(28, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 58, height: 58)
-                    .background(tint)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.24), lineWidth: 2))
-
-                Image(systemName: accent)
-                    .font(.piks(.title3))
-                    .foregroundStyle(tint)
-                    .frame(width: 40, height: 40)
-                    .background(c.surface)
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(c.border, lineWidth: 1))
-            }
-        }
-        .frame(height: 108)
+        AnimatedWizardIllustration(
+            primary: primary,
+            secondary: secondary,
+            accent: accent,
+            tint: tint
+        )
     }
 
     private var vaultStep: some View {
@@ -685,6 +664,92 @@ public struct InitialSetupWizardScreen: View {
                         .font(.piks(.caption))
                         .foregroundStyle(c.muted)
                 }
+            }
+        }
+    }
+}
+
+private struct AnimatedWizardIllustration: View {
+    @Environment(\.piksColors) private var c
+    let primary: String
+    let secondary: String
+    let accent: String
+    let tint: Color
+
+    @State private var appeared = false
+    @State private var floatUp = false
+    @State private var pulse = false
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14)
+                .fill(
+                    LinearGradient(
+                        colors: [tint.opacity(c.isDark ? 0.22 : 0.13), c.surfaceRaised],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                )
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(tint.opacity(0.24), lineWidth: 1))
+
+            Circle()
+                .stroke(tint.opacity(pulse ? 0.08 : 0.22), lineWidth: 1.5)
+                .frame(width: pulse ? 148 : 116, height: pulse ? 148 : 116)
+
+            Circle()
+                .fill(tint.opacity(pulse ? 0.12 : 0.06))
+                .frame(width: 114, height: 114)
+
+            HStack(spacing: 18) {
+                Image(systemName: secondary)
+                    .font(.piks(.title3))
+                    .foregroundStyle(c.muted)
+                    .frame(width: 40, height: 40)
+                    .background(c.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(c.border, lineWidth: 1))
+                    .offset(y: floatUp ? 3 : -3)
+                    .scaleEffect(appeared ? 1.0 : 0.78)
+
+                Image(systemName: primary)
+                    .font(.piks(28, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 58, height: 58)
+                    .background(
+                        LinearGradient(
+                            colors: [tint, tint.opacity(0.78)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(.white.opacity(0.28), lineWidth: 2))
+                    .shadow(color: tint.opacity(0.32), radius: 10, y: 4)
+                    .offset(y: floatUp ? -4 : 4)
+                    .scaleEffect(appeared ? 1.0 : 0.72)
+
+                Image(systemName: accent)
+                    .font(.piks(.title3))
+                    .foregroundStyle(tint)
+                    .frame(width: 40, height: 40)
+                    .background(c.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                    .overlay(RoundedRectangle(cornerRadius: 11).stroke(c.border, lineWidth: 1))
+                    .offset(y: floatUp ? 3 : -3)
+                    .scaleEffect(appeared ? 1.0 : 0.78)
+            }
+        }
+        .frame(height: 114)
+        .clipped()
+        .onAppear {
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.72)) {
+                appeared = true
+            }
+            withAnimation(.easeInOut(duration: 2.3).repeatForever(autoreverses: true)) {
+                floatUp = true
+            }
+            withAnimation(.easeInOut(duration: 2.0).repeatForever(autoreverses: true)) {
+                pulse = true
             }
         }
     }

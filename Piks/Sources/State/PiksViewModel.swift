@@ -11,6 +11,7 @@ public enum NavSection: String, CaseIterable, Sendable {
     case favorites
     case albums
     case places
+    case search
     case trash
     case settings
     case backup
@@ -1710,7 +1711,7 @@ public final class PiksViewModel {
     public var navTransitionIsSubPage: Bool = false
 
     private static let navTabOrder: [NavSection] = [
-        .photos, .favorites, .albums, .places, .trash, .settings, .backup, .admin
+        .photos, .favorites, .albums, .places, .search, .trash, .settings, .backup, .admin
     ]
 
     private func updateNavTransition(fromSection: NavSection, toSection: NavSection, fromAlbumId: String?, toAlbumId: String?) {
@@ -1739,6 +1740,12 @@ public final class PiksViewModel {
         if sectionChanged {
             selectedIds = []
             deletingIds = []
+            if prevSection == .search && target != .search {
+                searchQuery = ""
+                smartSearchHits = []
+                typeFilter = "all"
+                encFilter = "all"
+            }
             if target != .albums {
                 selectedAlbumId = nil
                 activeSmartAlbum = nil
@@ -1756,6 +1763,11 @@ public final class PiksViewModel {
         switch target {
         case .photos, .favorites, .trash:
             Task { await loadMedia(reset: true) }
+        case .search:
+            if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                triggerImmediateSmartSearch()
+                Task { await loadMedia(reset: true) }
+            }
         case .albums:
             Task {
                 await loadAlbums()

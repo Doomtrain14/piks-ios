@@ -121,21 +121,40 @@ public struct PiksAppShell: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
-        .sheet(isPresented: $showSettingsModal) {
+        .sheet(isPresented: $showSettingsModal, onDismiss: {
+            if vm.section == .settings || vm.section == .backup || vm.section == .admin {
+                vm.navigate(to: .library)
+            }
+        }) {
             NavigationStack {
                 Group {
                     if vm.section == .backup {
                         BackupSettingsScreen(vm: vm)
+                    } else if vm.section == .admin && vm.user?.isAdmin == true {
+                        AdminScreen(vm: vm)
                     } else {
                         SettingsScreen(vm: vm)
                     }
                 }
-                .navigationTitle(vm.section == .backup ? "Auto Backup" : "Settings")
+                .navigationTitle(
+                    vm.section == .backup ? "Auto Backup" :
+                        (vm.section == .admin ? "Administration" : "Settings")
+                )
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
-                        if vm.section == .backup {
-                            Button("Back") { vm.navigate(to: .settings) }
+                        if vm.section == .backup || vm.section == .admin {
+                            Button {
+                                PiksHaptics.tap()
+                                vm.navigate(to: .settings)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "chevron.left")
+                                        .font(.piks(14, weight: .semibold))
+                                    Text("Settings")
+                                        .font(.piks(14, weight: .medium))
+                                }
+                            }
                         }
                     }
                     ToolbarItem(placement: .topBarTrailing) {

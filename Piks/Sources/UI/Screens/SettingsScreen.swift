@@ -64,33 +64,28 @@ public struct SettingsScreen: View {
     }
 
     public var body: some View {
-        let cardAccentBg = LinearGradient(
-            colors: [c.accent.opacity(c.isDark ? 0.14 : 0.08), c.surface],
-            startPoint: .top,
-            endPoint: .bottom
-        )
-        Form {
-            Section {
-                accountSectionContent
-            }
-            .listRowBackground(cardAccentBg)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 18) {
+                piksSettingsCard {
+                    accountSectionContent
+                        .padding(14)
+                }
 
-            libraryAndWorkspaceSection
-                .listRowBackground(cardAccentBg)
-            appearanceSection
-                .listRowBackground(cardAccentBg)
-            notificationsSection
-                .listRowBackground(cardAccentBg)
-            backupAndStorageSection
-                .listRowBackground(cardAccentBg)
-            securityAndPrivacySection
-                .listRowBackground(cardAccentBg)
-            aboutSection
-                .listRowBackground(cardAccentBg)
-            signOutSection
-                .listRowBackground(cardAccentBg)
+                if vm.user?.isAdmin == true {
+                    libraryAndWorkspaceSection
+                }
+                appearanceSection
+                notificationsSection
+                backupAndStorageSection
+                securityAndPrivacySection
+                aboutSection
+                signOutSection
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .frame(maxWidth: 720)
+            .frame(maxWidth: .infinity)
         }
-        .scrollContentBackground(.hidden)
         .background(
             LinearGradient(
                 stops: [
@@ -262,132 +257,127 @@ public struct SettingsScreen: View {
         }
     }
 
-    // MARK: - 1b. Library & Workspace Section (Trash & Admin)
+    // MARK: - 1b. Workspace Section (Admin only; Trash lives in Library)
 
     private var libraryAndWorkspaceSection: some View {
-        let trashCount = vm.user?.trashCount ?? 0
-        return Section("Library & Workspace") {
+        piksSettingsCard(title: "WORKSPACE") {
             settingsNavRow(
-                icon: "trash",
-                title: "Trash",
-                subtitle: trashCount > 0
-                    ? "\(trashCount) item\(trashCount == 1 ? "" : "s") · Auto-deleted after \(vm.user?.trashRetentionDays ?? 30)d"
-                    : "Deleted items appear here before cleanup",
-                badge: trashCount > 0 ? ("\(trashCount)", c.danger, c.dangerSoft) : nil,
-                iconTint: c.danger,
-                iconBg: c.dangerSoft
+                icon: "person.badge.shield.checkmark",
+                title: "Administration",
+                subtitle: "Users, quotas, storage & server policies"
             ) {
-                vm.navigate(to: .trash)
-            }
-
-            if vm.user?.isAdmin == true {
-                settingsNavRow(
-                    icon: "person.badge.shield.checkmark",
-                    title: "Administration",
-                    subtitle: "Users, quotas, storage & server policies"
-                ) {
-                    vm.navigate(to: .admin)
-                }
+                vm.navigate(to: .admin)
             }
         }
     }
 
-    // MARK: - 2. Appearance Section (Compact native Form rows)
+    // MARK: - 2. Appearance Section
 
     private var appearanceSection: some View {
-        Section("Appearance") {
-            Picker("Theme", selection: Binding(
-                get: { vm.settings.themeMode },
-                set: { mode in
-                    vm.settings.setThemeMode(mode)
-                    Task { await vm.syncProfilePreferences() }
-                }
-            )) {
-                Text("System").tag(ThemeMode.system)
-                Text("Light").tag(ThemeMode.light)
-                Text("Dark").tag(ThemeMode.dark)
-            }
-            .font(.piks(14, weight: .medium))
-
-            // Single-line 8 presets + 9th eyedropper custom hex picker
-            VStack(alignment: .leading, spacing: 6) {
+        piksSettingsCard(title: "APPEARANCE") {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Accent")
+                    Text("Theme")
                         .font(.piks(14, weight: .medium))
                         .foregroundStyle(c.ink)
                     Spacer()
-                    if vm.settings.accentColorHex.caseInsensitiveCompare(SettingsStore.defaultAccentColorHex) != .orderedSame {
-                        Button {
-                            PiksHaptics.tap()
-                            vm.resetAccentColor()
-                            customHexInput = SettingsStore.defaultAccentColorHex
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.counterclockwise")
-                                    .font(.piks(11, weight: .semibold))
-                                Text("Reset")
-                                    .font(.piks(11.5, weight: .medium))
-                            }
-                            .foregroundStyle(c.muted)
+                    Picker("Theme", selection: Binding(
+                        get: { vm.settings.themeMode },
+                        set: { mode in
+                            vm.settings.setThemeMode(mode)
+                            Task { await vm.syncProfilePreferences() }
                         }
-                        .buttonStyle(.plain)
+                    )) {
+                        Text("System").tag(ThemeMode.system)
+                        Text("Light").tag(ThemeMode.light)
+                        Text("Dark").tag(ThemeMode.dark)
                     }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 210)
                 }
 
-                HStack(spacing: 0) {
-                    ForEach(PIKS_ACCENT_PRESETS) { preset in
-                        let selected = vm.settings.accentColorHex.caseInsensitiveCompare(preset.hex) == .orderedSame
+                // Single-line 8 presets + 9th eyedropper custom hex picker
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Accent")
+                            .font(.piks(14, weight: .medium))
+                            .foregroundStyle(c.ink)
+                        Spacer()
+                        if vm.settings.accentColorHex.caseInsensitiveCompare(SettingsStore.defaultAccentColorHex) != .orderedSame {
+                            Button {
+                                PiksHaptics.tap()
+                                vm.resetAccentColor()
+                                customHexInput = SettingsStore.defaultAccentColorHex
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "arrow.counterclockwise")
+                                        .font(.piks(11, weight: .semibold))
+                                    Text("Reset")
+                                        .font(.piks(11.5, weight: .medium))
+                                }
+                                .foregroundStyle(c.muted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 0) {
+                        ForEach(PIKS_ACCENT_PRESETS) { preset in
+                            let selected = vm.settings.accentColorHex.caseInsensitiveCompare(preset.hex) == .orderedSame
+                            Button {
+                                PiksHaptics.tick()
+                                vm.settings.setAccentColorHex(preset.hex)
+                                customHexInput = preset.hex
+                                Task { await vm.syncProfilePreferences() }
+                            } label: {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color(accentHex: preset.hex))
+                                        .frame(width: 26, height: 26)
+                                        .overlay(
+                                            Circle().stroke(selected ? c.ink : Color.clear, lineWidth: 2)
+                                        )
+                                    if selected {
+                                        Image(systemName: "checkmark")
+                                            .font(.piks(11, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(preset.name)
+                        }
+
                         Button {
-                            PiksHaptics.tick()
-                            vm.settings.setAccentColorHex(preset.hex)
-                            customHexInput = preset.hex
-                            Task { await vm.syncProfilePreferences() }
+                            PiksHaptics.tap()
+                            customHexInput = vm.settings.accentColorHex
+                            showCustomAccent = true
                         } label: {
                             ZStack {
                                 Circle()
-                                    .fill(Color(accentHex: preset.hex))
+                                    .fill(isCustomAccent ? c.accent : c.surfaceSubtle)
                                     .frame(width: 26, height: 26)
                                     .overlay(
-                                        Circle().stroke(selected ? c.ink : Color.clear, lineWidth: 2)
+                                        Circle().stroke(
+                                            isCustomAccent ? c.ink : c.borderStrong,
+                                            lineWidth: isCustomAccent ? 2 : 1
+                                        )
                                     )
-                                if selected {
-                                    Image(systemName: "checkmark")
-                                        .font(.piks(11, weight: .bold))
-                                        .foregroundStyle(.white)
-                                }
+                                Image(systemName: "eyedropper")
+                                    .font(.piks(11, weight: .semibold))
+                                    .foregroundStyle(isCustomAccent ? .white : c.muted)
                             }
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(preset.name)
+                        .accessibilityLabel("Custom hex color")
                     }
-
-                    Button {
-                        PiksHaptics.tap()
-                        customHexInput = vm.settings.accentColorHex
-                        showCustomAccent = true
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(isCustomAccent ? c.accent : c.surfaceSubtle)
-                                .frame(width: 26, height: 26)
-                                .overlay(
-                                    Circle().stroke(
-                                        isCustomAccent ? c.ink : c.borderStrong,
-                                        lineWidth: isCustomAccent ? 2 : 1
-                                    )
-                                )
-                            Image(systemName: "eyedropper")
-                                .font(.piks(11, weight: .semibold))
-                                .foregroundStyle(isCustomAccent ? .white : c.muted)
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Custom hex color")
                 }
             }
-            .padding(.vertical, 2)
+            .padding(14)
+
+            cardDivider
 
             settingsNavRow(
                 icon: "square.grid.3x3",
@@ -397,25 +387,30 @@ public struct SettingsScreen: View {
                 showGridSheet = true
             }
 
-            Picker(selection: Binding(
-                get: { vm.settings.mapTheme },
-                set: { m in
-                    vm.settings.setMapTheme(m)
-                    Task { await vm.syncProfilePreferences() }
+            cardDivider
+
+            HStack(spacing: 12) {
+                iconBadge("map", tint: c.accent, bg: c.accentSoft)
+                Text("Places Map")
+                    .font(.piks(14, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                Spacer()
+                Picker("Places Map", selection: Binding(
+                    get: { vm.settings.mapTheme },
+                    set: { m in
+                        vm.settings.setMapTheme(m)
+                        Task { await vm.syncProfilePreferences() }
+                    }
+                )) {
+                    Text("Match App").tag(ThemeMode.system)
+                    Text("Light").tag(ThemeMode.light)
+                    Text("Dark").tag(ThemeMode.dark)
                 }
-            )) {
-                Text("Match App").tag(ThemeMode.system)
-                Text("Light").tag(ThemeMode.light)
-                Text("Dark").tag(ThemeMode.dark)
-            } label: {
-                HStack(spacing: 12) {
-                    iconBadge("map", tint: c.accent, bg: c.accentSoft)
-                    Text("Places Map")
-                        .font(.piks(14, weight: .semibold))
-                        .foregroundStyle(c.ink)
-                }
+                .pickerStyle(.menu)
+                .labelsHidden()
             }
-            .pickerStyle(.menu)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
         }
     }
 
@@ -574,7 +569,7 @@ public struct SettingsScreen: View {
             ? "Off"
             : "\(FormatUtils.formatBytes(vm.cacheStats.thumbUsedBytes)) used · \(FormatUtils.formatBytes(maxThumbBytes)) max"
 
-        return Section("Backup & Storage") {
+        return piksSettingsCard(title: "BACKUP & STORAGE") {
             settingsNavRow(
                 icon: "icloud.and.arrow.up",
                 title: "Background Auto-Backup",
@@ -584,14 +579,7 @@ public struct SettingsScreen: View {
                 vm.navigate(to: .backup)
             }
 
-            settingsNavRow(
-                icon: "sparkles",
-                title: "Free Up Device Space",
-                subtitle: cleanupSubtitle
-            ) {
-                Task { await vm.scanLocalCleanup(clearSummary: true) }
-                showFreeUpSpaceSheet = true
-            }
+            cardDivider
 
             settingsNavRow(
                 icon: "externaldrive",
@@ -602,6 +590,8 @@ public struct SettingsScreen: View {
                 showCacheSheet = true
             }
 
+            cardDivider
+
             settingsNavRow(
                 icon: "photo.stack",
                 title: "Thumbnail Cache",
@@ -610,8 +600,6 @@ public struct SettingsScreen: View {
                 vm.refreshCacheStats()
                 showThumbCacheSheet = true
             }
-
-
         }
     }
 
@@ -653,7 +641,7 @@ public struct SettingsScreen: View {
             return parts.joined(separator: " · ")
         }()
 
-        return Section("Security & Privacy") {
+        return piksSettingsCard(title: "SECURITY & PRIVACY") {
             settingsNavRow(
                 icon: vm.vault.status == .locked ? "lock" : "shield",
                 title: "Encryption Vault",
@@ -666,6 +654,8 @@ public struct SettingsScreen: View {
                     showVaultSheet = true
                 }
             }
+
+            cardDivider
 
             settingsNavRow(
                 icon: "iphone",
@@ -681,6 +671,8 @@ public struct SettingsScreen: View {
                 }
             }
 
+            cardDivider
+
             settingsNavRow(
                 icon: "sparkles",
                 title: "Smart Private Search",
@@ -689,6 +681,8 @@ public struct SettingsScreen: View {
             ) {
                 showSmartSearchSheet = true
             }
+
+            cardDivider
 
             settingsNavRow(
                 icon: "key",
@@ -704,7 +698,7 @@ public struct SettingsScreen: View {
     // MARK: - Notifications Section
 
     private var notificationsSection: some View {
-        Section("Notifications") {
+        piksSettingsCard(title: "NOTIFICATIONS") {
             settingsNavRow(
                 icon: "bell.badge",
                 title: "Message Notifications",
@@ -719,7 +713,7 @@ public struct SettingsScreen: View {
     // MARK: - 5. About Section
 
     private var aboutSection: some View {
-        Section("About") {
+        piksSettingsCard(title: "ABOUT") {
             if PiksCoreInfo.isCloudServerURL(vm.serverUrl) || vm.user?.isAdmin == true {
                 let defaultFreeBytes = vm.setupStatus?.effectiveFreeQuotaBytes ?? 1_073_741_824
                 let effectiveGrantedBytes = resolvedAdminGrantedQuotaBytes(defaultFreeBytes: defaultFreeBytes)
@@ -764,6 +758,8 @@ public struct SettingsScreen: View {
                     showCloudPlansSheet = true
                     Task { await vm.billing.loadProducts() }
                 }
+
+                cardDivider
             }
 
             settingsNavRow(
@@ -774,6 +770,8 @@ public struct SettingsScreen: View {
                 showFolderStructureSheet = true
             }
 
+            cardDivider
+
             settingsNavRow(
                 icon: "wand.and.stars",
                 title: "Run Setup Wizard Again",
@@ -781,6 +779,8 @@ public struct SettingsScreen: View {
             ) {
                 vm.showInitialSetupWizard = true
             }
+
+            cardDivider
 
             settingsNavRow(
                 icon: "stethoscope",
@@ -792,23 +792,67 @@ public struct SettingsScreen: View {
         }
     }
 
-    // Sign Out sits in its own section, as in iOS Settings, so it is never tapped by accident
+    // Sign Out sits in its own card so it is never tapped by accident
     private var signOutSection: some View {
-        Section {
+        VStack(spacing: 10) {
             Button(role: .destructive) {
                 PiksHaptics.tap()
                 showSignOutConfirm = true
             } label: {
                 Text("Sign Out")
                     .font(.piks(15, weight: .semibold))
+                    .foregroundStyle(c.danger)
                     .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(c.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
             }
-        } footer: {
+            .buttonStyle(.plain)
+
             Text("Piks v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "") · @\(vm.user?.username ?? "")")
                 .font(.piks(11.5))
                 .foregroundStyle(c.subtle)
                 .frame(maxWidth: .infinity, alignment: .center)
-                .padding(.top, 6)
+        }
+    }
+
+    // MARK: - Sanka-Style Category Card Container (ONE top accent gradient wash per category card!)
+
+    private var cardDivider: some View {
+        Rectangle()
+            .fill(c.border)
+            .frame(height: 1)
+            .padding(.horizontal, 14)
+    }
+
+    @ViewBuilder
+    private func piksSettingsCard<Content: View>(
+        title: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let title {
+                Text(title)
+                    .font(.piks(11.5, weight: .bold))
+                    .foregroundStyle(c.subtle)
+                    .tracking(0.8)
+                    .padding(.leading, 4)
+            }
+            ZStack(alignment: .top) {
+                c.surface
+                LinearGradient(
+                    colors: [c.accent.opacity(c.isDark ? 0.14 : 0.085), .clear],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: 64)
+                VStack(spacing: 0) {
+                    content()
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
         }
     }
     // MARK: - Reusable Row Helpers
@@ -865,7 +909,8 @@ public struct SettingsScreen: View {
                     .font(.piks(12, weight: .semibold))
                     .foregroundStyle(c.subtle)
             }
-            .padding(.vertical, 2)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

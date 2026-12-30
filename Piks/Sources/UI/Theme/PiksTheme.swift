@@ -246,11 +246,8 @@ public extension View {
     @ViewBuilder
     func piksTabBarMinimizeOnScroll(enabled: Bool = true) -> some View {
         if #available(iOS 26.0, *) {
-            if enabled {
-                self.tabBarMinimizeBehavior(.onScrollDown)
-            } else {
-                self.tabBarMinimizeBehavior(.never)
-            }
+            // Keep identical view identity when `enabled` flips so SwiftUI never resets TabView child @State!
+            self.tabBarMinimizeBehavior(enabled ? .onScrollDown : .never)
         } else {
             self
         }

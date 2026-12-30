@@ -11,8 +11,46 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
     public var mediaIds: [String]
     public var embedding: [Float]
     public let embeddingKind: String // "clip" (512-d) or "desc" (64-d)
+    public var exemplars: [[Float]]
+    public var upperEmbedding: [Float]
 
     public var photoCount: Int { mediaIds.count }
+
+    public init(
+        id: String,
+        name: String,
+        cropPath: String,
+        mediaIds: [String],
+        embedding: [Float],
+        embeddingKind: String = "clip",
+        exemplars: [[Float]] = [],
+        upperEmbedding: [Float] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.cropPath = cropPath
+        self.mediaIds = mediaIds
+        self.embedding = embedding
+        self.embeddingKind = embeddingKind
+        self.exemplars = exemplars
+        self.upperEmbedding = upperEmbedding
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, cropPath, mediaIds, embedding, embeddingKind, exemplars, upperEmbedding
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        cropPath = try c.decode(String.self, forKey: .cropPath)
+        mediaIds = try c.decodeIfPresent([String].self, forKey: .mediaIds) ?? []
+        embedding = try c.decodeIfPresent([Float].self, forKey: .embedding) ?? []
+        embeddingKind = try c.decodeIfPresent(String.self, forKey: .embeddingKind) ?? "clip"
+        exemplars = try c.decodeIfPresent([[Float]].self, forKey: .exemplars) ?? []
+        upperEmbedding = try c.decodeIfPresent([Float].self, forKey: .upperEmbedding) ?? []
+    }
 }
 
 private struct PersistedPeopleStore: Codable {
@@ -98,15 +136,55 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         Task { @MainActor in self.people = sorted }
     }
 
-    public func renamePerson(id: String, name: String) {
+    /// Renames a person cluster. If another cluster already has the same name (case-insensitive),
+    /// merges both clusters into one (combining photos + diverse face exemplars for masks/accessories)
+    /// and returns the resulting merged cluster.
+    @discardableResult
+    public func renamePerson(id: String, name: String) -> PersonCluster? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var result: PersonCluster? = nil
+        var cropToDelete: String? = nil
+
         lock.withLock {
-            if let idx = clusters.firstIndex(where: { $0.id == id }) {
+            guard let idx = clusters.firstIndex(where: { $0.id == id }) else { return }
+            let current = clusters[idx]
+            let existingIdx: Int? = trimmed.isEmpty
+                ? nil
+                : clusters.firstIndex(where: { $0.id != id && $0.name.caseInsensitiveCompare(trimmed) == .orderedSame })
+
+            if let targetIdx = existingIdx {
+                var target = clusters[targetIdx]
+                var mergedMedia = target.mediaIds
+                for mid in current.mediaIds where !mergedMedia.contains(mid) { mergedMedia.append(mid) }
+                let sameKind = target.embeddingKind == current.embeddingKind
+                let exA = target.exemplars.isEmpty ? [target.embedding] : target.exemplars
+                let exB = current.exemplars.isEmpty ? [current.embedding] : current.exemplars
+                target.name = trimmed
+                target.mediaIds = mergedMedia
+                target.exemplars = combineExemplars(exA, exB, sameKind: sameKind)
+                if sameKind && target.embedding.count == current.embedding.count {
+                    target.embedding = averageNormalized(target.embedding, current.embedding)
+                }
+                if !target.upperEmbedding.isEmpty && target.upperEmbedding.count == current.upperEmbedding.count {
+                    target.upperEmbedding = averageNormalized(target.upperEmbedding, current.upperEmbedding)
+                } else if target.upperEmbedding.isEmpty {
+                    target.upperEmbedding = current.upperEmbedding
+                }
+                clusters[targetIdx] = target
+                clusters.remove(at: idx)
+                if current.cropPath != target.cropPath { cropToDelete = current.cropPath }
+                result = target
+            } else {
                 clusters[idx].name = trimmed
+                result = clusters[idx]
             }
+        }
+        if let del = cropToDelete {
+            try? FileManager.default.removeItem(atPath: del)
         }
         savePersistedStore()
         publishPeople()
+        return result
     }
 
     public func clearAll() {
@@ -166,14 +244,27 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         let clipVec = self.smartSearch.encodeFaceCropEmbedding(cgImage: cropCG)
                         let kind = clipVec != nil ? "clip" : "desc"
                         let vec = clipVec ?? self.computeFaceDescriptor(cgImage: cropCG)
-                        let threshold: Float = (kind == "clip") ? 0.78 : 0.88
+                        // Upper-face crop (top 58%: eyes, brows, forehead, hair) stays consistent under face masks
+                        let upperRect = CGRect(
+                            x: 0,
+                            y: 0,
+                            width: cropCG.width,
+                            height: max(16, Int(Double(cropCG.height) * 0.58))
+                        )
+                        let upperVec: [Float]
+                        if let upperCG = cropCG.cropping(to: upperRect) {
+                            upperVec = (kind == "clip" ? self.smartSearch.encodeFaceCropEmbedding(cgImage: upperCG) : nil)
+                                ?? self.computeFaceDescriptor(cgImage: upperCG)
+                        } else {
+                            upperVec = []
+                        }
                         self.assignFace(
                             mediaId: item.id,
                             faceIdx: fIdx,
                             cropCG: cropCG,
                             vec: vec,
-                            kind: kind,
-                            threshold: threshold
+                            upperVec: upperVec,
+                            kind: kind
                         )
                     }
                 }
@@ -188,6 +279,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                     self.savePersistedStore()
                 }
             }
+            self.consolidateSimilarClusters()
             self.savePersistedStore()
             self.publishPeople()
             await MainActor.run { self.scanning = false }
@@ -232,20 +324,32 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         faceIdx: Int,
         cropCG: CGImage,
         vec: [Float],
-        kind: String,
-        threshold: Float
+        upperVec: [Float],
+        kind: String
     ) {
+        let fullThresh: Float = (kind == "clip") ? 0.72 : 0.83
+        let upperThresh: Float = (kind == "clip") ? 0.77 : 0.86
+        let maskFloor: Float = (kind == "clip") ? 0.62 : 0.72
+
         var matched = false
         lock.withLock {
             var bestIdx = -1
-            var bestSim = threshold
+            var bestScore: Float = -1
             for i in clusters.indices {
                 let c = clusters[i]
                 guard c.embeddingKind == kind, c.embedding.count == vec.count else { continue }
-                var dot: Float = 0
-                for k in 0..<vec.count { dot += vec[k] * c.embedding[k] }
-                if dot >= bestSim {
-                    bestSim = dot
+                let exList = c.exemplars.isEmpty ? [c.embedding] : c.exemplars
+                var maxFull = cosine(vec, c.embedding)
+                for ex in exList where ex.count == vec.count {
+                    maxFull = max(maxFull, cosine(vec, ex))
+                }
+                let upperSim: Float = (!upperVec.isEmpty && c.upperEmbedding.count == upperVec.count)
+                    ? cosine(upperVec, c.upperEmbedding)
+                    : 0
+                let isMatch = maxFull >= fullThresh || (upperSim >= upperThresh && maxFull >= maskFloor)
+                let combined = max(maxFull, upperSim * 0.96)
+                if isMatch && combined > bestScore {
+                    bestScore = combined
                     bestIdx = i
                 }
             }
@@ -263,6 +367,16 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 let inv = sumSq > 1e-6 ? 1.0 / sqrt(sumSq) : 0
                 for k in 0..<vec.count { avg[k] *= inv }
                 ex.embedding = avg
+                var nextEx = ex.exemplars.isEmpty ? [ex.embedding] : ex.exemplars
+                if nextEx.count < 6 && nextEx.allSatisfy({ $0.count == vec.count && cosine(vec, $0) < 0.90 }) {
+                    nextEx.append(vec)
+                }
+                ex.exemplars = nextEx
+                if !upperVec.isEmpty && ex.upperEmbedding.count == upperVec.count {
+                    ex.upperEmbedding = averageNormalized(ex.upperEmbedding, upperVec)
+                } else if ex.upperEmbedding.isEmpty {
+                    ex.upperEmbedding = upperVec
+                }
                 clusters[bestIdx] = ex
                 matched = true
             }
@@ -280,11 +394,98 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         cropPath: outURL.path,
                         mediaIds: [mediaId],
                         embedding: vec,
-                        embeddingKind: kind
+                        embeddingKind: kind,
+                        exemplars: [vec],
+                        upperEmbedding: upperVec
                     )
                 )
             }
         }
+    }
+
+    private func consolidateSimilarClusters() {
+        lock.withLock {
+            var changed = true
+            var passes = 0
+            while changed && passes < 4 {
+                changed = false
+                passes += 1
+                outer: for i in clusters.indices {
+                    for j in (i + 1)..<clusters.count {
+                        let a = clusters[i]
+                        let b = clusters[j]
+                        guard a.embeddingKind == b.embeddingKind, a.embedding.count == b.embedding.count else { continue }
+                        if !a.name.isEmpty && !b.name.isEmpty && a.name.caseInsensitiveCompare(b.name) != .orderedSame {
+                            continue
+                        }
+                        let thresh: Float = (a.embeddingKind == "clip") ? 0.74 : 0.85
+                        let exA = a.exemplars.isEmpty ? [a.embedding] : a.exemplars
+                        let exB = b.exemplars.isEmpty ? [b.embedding] : b.exemplars
+                        var maxSim: Float = 0
+                        for va in exA {
+                            for vb in exB where va.count == vb.count {
+                                maxSim = max(maxSim, cosine(va, vb))
+                            }
+                        }
+                        let upperSim: Float = (!a.upperEmbedding.isEmpty && a.upperEmbedding.count == b.upperEmbedding.count)
+                            ? cosine(a.upperEmbedding, b.upperEmbedding)
+                            : 0
+                        if maxSim >= thresh || (upperSim >= 0.80 && maxSim >= 0.65) {
+                            let keepA = a.mediaIds.count >= b.mediaIds.count || (!a.name.isEmpty && b.name.isEmpty)
+                            var primary = keepA ? a : b
+                            let secondary = keepA ? b : a
+                            if primary.name.isEmpty { primary.name = secondary.name }
+                            for mid in secondary.mediaIds where !primary.mediaIds.contains(mid) {
+                                primary.mediaIds.append(mid)
+                            }
+                            primary.embedding = averageNormalized(primary.embedding, secondary.embedding)
+                            primary.exemplars = combineExemplars(exA, exB, sameKind: true)
+                            if !primary.upperEmbedding.isEmpty && primary.upperEmbedding.count == secondary.upperEmbedding.count {
+                                primary.upperEmbedding = averageNormalized(primary.upperEmbedding, secondary.upperEmbedding)
+                            } else if primary.upperEmbedding.isEmpty {
+                                primary.upperEmbedding = secondary.upperEmbedding
+                            }
+                            clusters[i] = primary
+                            clusters.remove(at: j)
+                            changed = true
+                            break outer
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func cosine(_ a: [Float], _ b: [Float]) -> Float {
+        var dot: Float = 0
+        for i in 0..<min(a.count, b.count) { dot += a[i] * b[i] }
+        return dot
+    }
+
+    private func averageNormalized(_ a: [Float], _ b: [Float]) -> [Float] {
+        let count = min(a.count, b.count)
+        var out = [Float](repeating: 0, count: count)
+        var sumSq: Float = 0
+        for i in 0..<count {
+            let v = (a[i] + b[i]) * 0.5
+            out[i] = v
+            sumSq += v * v
+        }
+        let inv = sumSq > 1e-6 ? 1.0 / sqrt(sumSq) : 0
+        for i in 0..<count { out[i] *= inv }
+        return out
+    }
+
+    private func combineExemplars(_ a: [[Float]], _ b: [[Float]], sameKind: Bool) -> [[Float]] {
+        if !sameKind { return Array(a.prefix(6)) }
+        var out = Array(a.prefix(6))
+        for v in b {
+            if out.count >= 6 { break }
+            if out.allSatisfy({ $0.count == v.count && cosine($0, v) < 0.90 }) {
+                out.append(v)
+            }
+        }
+        return out
     }
 
     private func computeFaceDescriptor(cgImage: CGImage) -> [Float] {

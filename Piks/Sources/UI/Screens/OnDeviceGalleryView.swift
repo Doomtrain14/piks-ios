@@ -131,6 +131,33 @@ public struct OnDeviceFolderDetailView: View {
                                     .foregroundStyle(unsyncedCount == 0 && !items.isEmpty ? c.success : c.muted)
                             }
                             Spacer()
+                            // Grid size cycle button (matches GalleryScreen density toggle)
+                            Button {
+                                let order: [GridDensity] = [.dense, .condensed, .compact, .comfortable, .large]
+                                let idx = order.firstIndex(of: vm.settings.gridDensity) ?? 1
+                                let next = order[(idx + 1) % order.count]
+                                PiksHaptics.tick()
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
+                                    vm.settings.setGridDensity(next)
+                                }
+                                Task { await vm.syncProfilePreferences() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "square.grid.3x3")
+                                        .font(.piks(12, weight: .semibold))
+                                    Text("\(colsCount)")
+                                        .font(.piks(12, weight: .semibold))
+                                        .monospacedDigit()
+                                }
+                                .foregroundStyle(c.ink)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 6)
+                                .background(c.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+
                             if unsyncedCount > 0 {
                                 Button {
                                     PiksHaptics.tap()
@@ -220,6 +247,7 @@ public struct OnDeviceFolderDetailView: View {
                                         localMediaTile(
                                             asset: asset,
                                             isSynced: isSynced,
+                                            isAutoSynced: isAutoSynced,
                                             isSyncing: isSyncing,
                                             aspectRatio: aspectRatio,
                                             cornerRadius: cornerRadius,
@@ -229,6 +257,11 @@ public struct OnDeviceFolderDetailView: View {
                                             PiksHaptics.tick()
                                             lightboxStartIndex = flatIdx
                                         }
+                                        .piksBubbleReveal(
+                                            itemKey: asset.localIdentifier,
+                                            revealKey: "dev_\(folder.bucketId)_\(vm.settings.gridDensity.rawValue)",
+                                            staggerIndex: flatIdx < 18 ? flatIdx : 0
+                                        )
                                     }
                                 }
                                 .padding(.horizontal, hPad)
@@ -262,6 +295,7 @@ public struct OnDeviceFolderDetailView: View {
     private func localMediaTile(
         asset: ScannedDeviceAsset,
         isSynced: Bool,
+        isAutoSynced: Bool,
         isSyncing: Bool,
         aspectRatio: CGFloat,
         cornerRadius: CGFloat,
@@ -269,7 +303,13 @@ public struct OnDeviceFolderDetailView: View {
         showCloud: Bool,
         onTap: @escaping () -> Void
     ) -> some View {
-        Button(action: onTap) {
+        let syncColor: Color = {
+            if isSynced && isAutoSynced { return Color(hex: 0x10B981).opacity(0.92) }
+            if isSynced { return Color(hex: 0x0EA5E9).opacity(0.92) }
+            if isSyncing { return Color(hex: 0xF59E0B).opacity(0.92) }
+            return Color(hex: 0x64748B).opacity(0.75)
+        }()
+        return Button(action: onTap) {
             Color.clear
                 .aspectRatio(aspectRatio, contentMode: .fit)
                 .overlay {
@@ -282,11 +322,7 @@ public struct OnDeviceFolderDetailView: View {
                             .font(.piks(ultraCompact ? 10 : 11.5, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(width: ultraCompact ? 16 : 19, height: ultraCompact ? 16 : 19)
-                            .background(
-                                isSynced
-                                    ? Color(hex: 0x0D9488).opacity(0.85)
-                                    : (isSyncing ? c.accent.opacity(0.85) : Color.black.opacity(0.36))
-                            )
+                            .background(syncColor)
                             .clipShape(RoundedRectangle(cornerRadius: 4))
                             .padding(ultraCompact ? 3 : 5)
                     }

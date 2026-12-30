@@ -24,6 +24,8 @@ public struct LibraryScreen: View {
     @State private var activeSub: SubDestination? = nil
     @State private var mapSnapshotImage: UIImage? = nil
     @State private var mapSnapshotKey: String = ""
+    @State private var showFreeUpSpaceSheet = false
+    @State private var confirmCleanup = false
 
     private var allKnownMedia: [MediaItem] {
         var seen = Set<String>()
@@ -77,7 +79,13 @@ public struct LibraryScreen: View {
             if !allKnownMedia.isEmpty {
                 vm.container.faceClustering.scanLibrary(items: allKnownMedia, forceRescan: false)
             }
+            Task { await vm.scanLocalCleanup(clearSummary: false) }
             refreshMapSnapshotIfNeeded()
+        }
+        .sheet(isPresented: $showFreeUpSpaceSheet, onDismiss: {
+            if vm.localCleanupProgress == nil { vm.localCleanupSummary = nil }
+        }) {
+            libraryFreeUpSpaceSheet
         }
         .onChange(of: vm.placesItems.count) { _, _ in
             refreshMapSnapshotIfNeeded()
@@ -355,6 +363,45 @@ public struct LibraryScreen: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+
+                        Rectangle().fill(c.border).frame(height: 1).padding(.leading, 66)
+
+                        Button {
+                            PiksHaptics.tap()
+                            Task { await vm.scanLocalCleanup(clearSummary: true) }
+                            showFreeUpSpaceSheet = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "sparkles")
+                                    .font(.piks(18, weight: .semibold))
+                                    .foregroundStyle(c.success)
+                                    .frame(width: 40, height: 40)
+                                    .background(c.successSoft)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Free Up Device Space")
+                                        .font(.piks(.subheadline, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Text(
+                                        vm.scanningLocalCleanup
+                                            ? "Scanning backed-up media…"
+                                            : (!vm.localCleanupScan.items.isEmpty
+                                                ? "\(vm.localCleanupScan.items.count) backed-up items · \(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes)) reclaimable"
+                                                : "Remove local copies of safely backed-up media")
+                                    )
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                                    .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.piks(12, weight: .semibold))
+                                    .foregroundStyle(c.subtle)
+                            }
+                            .padding(14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                     .background(c.surface)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -486,6 +533,131 @@ public struct LibraryScreen: View {
         .padding(.vertical, 10)
         .background(c.surface)
         .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+    }
+
+    private var libraryFreeUpSpaceSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Removes local copies from your iPhone for photos and videos already safely backed up to Piks. Your cloud copies remain untouched.")
+                        .font(.piks(13))
+                        .foregroundStyle(c.muted)
+
+                    if let prog = vm.localCleanupProgress {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Removing local copies (\(prog.processed)/\(prog.total)) · \(FormatUtils.formatBytes(prog.freedBytes)) freed")
+                                .font(.piks(13, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            if prog.total > 0 {
+                                ProgressView(value: Double(prog.processed), total: Double(prog.total))
+                                    .tint(c.accent)
+                            } else {
+                                ProgressView().tint(c.accent)
+                            }
+                        }
+                        .padding(14)
+                        .background(c.surfaceSubtle)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    if let summary = vm.localCleanupSummary {
+                        HStack(spacing: 10) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.piks(20))
+                                .foregroundStyle(c.success)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Freed \(FormatUtils.formatBytes(summary.freedBytes))")
+                                    .font(.piks(15, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                Text("\(summary.deletedCount) local \(summary.deletedCount == 1 ? "item" : "items") removed from this iPhone.")
+                                    .font(.piks(12.5))
+                                    .foregroundStyle(c.muted)
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(c.successSoft)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    if vm.localCleanupProgress == nil {
+                        if vm.scanningLocalCleanup {
+                            HStack {
+                                Spacer()
+                                ProgressView("Scanning device library…").tint(c.accent)
+                                Spacer()
+                            }
+                            .padding(.vertical, 24)
+                        } else if vm.localCleanupScan.items.isEmpty {
+                            if vm.localCleanupSummary == nil {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("All clean!")
+                                        .font(.piks(14, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Text("No backed-up local files remaining on this iPhone to remove.")
+                                        .font(.piks(12.5))
+                                        .foregroundStyle(c.muted)
+                                }
+                                .padding(14)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(c.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                            }
+                            PiksPrimaryButton(title: "Done") {
+                                vm.localCleanupSummary = nil
+                                showFreeUpSpaceSheet = false
+                            }
+                        } else {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes))
+                                    .font(.piks(22, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                Text("\(vm.localCleanupScan.items.count) backed-up \(vm.localCleanupScan.items.count == 1 ? "item" : "items") ready to remove")
+                                    .font(.piks(12.5))
+                                    .foregroundStyle(c.muted)
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(c.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                            PiksPrimaryButton(
+                                title: "Free Up \(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes))",
+                                icon: "trash"
+                            ) {
+                                confirmCleanup = true
+                            }
+
+                            PiksSecondaryButton(title: "Rescan Device", icon: "magnifyingglass") {
+                                Task { await vm.scanLocalCleanup(clearSummary: true) }
+                            }
+                        }
+                    }
+                }
+                .padding(18)
+            }
+            .background(c.surface)
+            .navigationTitle("Free Up Device Space")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Close") {
+                        vm.localCleanupSummary = nil
+                        showFreeUpSpaceSheet = false
+                    }
+                    .disabled(vm.localCleanupProgress != nil)
+                }
+            }
+            .alert("Remove local copies?", isPresented: $confirmCleanup) {
+                Button("Cancel", role: .cancel) {}
+                Button("Free Up Space", role: .destructive) {
+                    Task { await vm.runLocalCleanup() }
+                }
+            } message: {
+                Text("Delete \(vm.localCleanupScan.items.count) backed-up local items (\(FormatUtils.formatBytes(vm.localCleanupScan.totalReclaimableBytes))) from this iPhone? Your cloud copies on Piks remain safe.")
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }
 
@@ -633,18 +805,125 @@ private struct LibraryPeopleSubView: View {
                 .background(c.canvas)
             }
         }
-        .alert("Name Person", isPresented: Binding(get: { renamingPerson != nil }, set: { if !$0 { renamingPerson = nil } })) {
-            TextField("Name", text: $renameText)
-            Button("Cancel", role: .cancel) { renamingPerson = nil }
-            Button("Save") {
-                if let target = renamingPerson {
-                    vm.container.faceClustering.renamePerson(id: target.id, name: renameText)
-                    if selectedPerson?.id == target.id {
-                        selectedPerson?.name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+        .sheet(item: $renamingPerson) { target in
+            let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let existingNamed = vm.container.faceClustering.people
+                .filter { $0.id != target.id && !$0.name.isEmpty }
+                .filter { trimmed.isEmpty || $0.name.localizedCaseInsensitiveContains(trimmed) }
+            let willMerge = existingNamed.contains { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }
+
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 12) {
+                            if let img = UIImage(contentsOfFile: target.cropPath) {
+                                Image(uiImage: img)
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 48, height: 48)
+                                    .clipShape(Circle())
+                                    .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                            }
+                            TextField("Type a name or pick below to merge", text: $renameText)
+                                .font(.piks(.body))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(c.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.borderStrong, lineWidth: 1))
+                        }
+
+                        if willMerge {
+                            Text("Matches an existing person — saving will merge their photos together.")
+                                .font(.piks(.caption, weight: .medium))
+                                .foregroundStyle(c.accent)
+                        }
+
+                        if !existingNamed.isEmpty {
+                            Text("EXISTING PEOPLE (TAP TO MERGE)")
+                                .font(.piks(.caption2, weight: .bold))
+                                .foregroundStyle(c.subtle)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(existingNamed.enumerated()), id: \.element.id) { idx, suggestion in
+                                    if idx > 0 {
+                                        Rectangle().fill(c.border).frame(height: 1).padding(.leading, 56)
+                                    }
+                                    Button {
+                                        PiksHaptics.tap()
+                                        let beforeCount = vm.container.faceClustering.people.count
+                                        let merged = vm.container.faceClustering.renamePerson(id: target.id, name: suggestion.name)
+                                        if let merged {
+                                            if selectedPerson?.id == target.id { selectedPerson = merged }
+                                            if vm.container.faceClustering.people.count < beforeCount {
+                                                vm.showToast("Merged into \(merged.name) (\(merged.photoCount) photos)")
+                                            }
+                                        }
+                                        renamingPerson = nil
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            if let img = UIImage(contentsOfFile: suggestion.cropPath) {
+                                                Image(uiImage: img)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 38, height: 38)
+                                                    .clipShape(Circle())
+                                                    .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                                            }
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(suggestion.name)
+                                                    .font(.piks(.subheadline, weight: .semibold))
+                                                    .foregroundStyle(c.ink)
+                                                    .lineLimit(1)
+                                                Text("\(suggestion.photoCount) \(suggestion.photoCount == 1 ? "photo" : "photos")")
+                                                    .font(.piks(.caption2))
+                                                    .foregroundStyle(c.muted)
+                                            }
+                                            Spacer()
+                                            Text("Merge")
+                                                .font(.piks(.caption2, weight: .bold))
+                                                .foregroundStyle(c.accentInk)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 4)
+                                                .background(c.accentSoft)
+                                                .clipShape(Capsule())
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .background(c.surfaceRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
+                        }
+
+                        PiksPrimaryButton(title: willMerge ? "Merge & Save" : "Save") {
+                            let beforeCount = vm.container.faceClustering.people.count
+                            let updated = vm.container.faceClustering.renamePerson(id: target.id, name: renameText)
+                            if let updated {
+                                if selectedPerson?.id == target.id { selectedPerson = updated }
+                                if !updated.name.isEmpty && vm.container.faceClustering.people.count < beforeCount {
+                                    vm.showToast("Merged into \(updated.name) (\(updated.photoCount) photos)")
+                                }
+                            }
+                            renamingPerson = nil
+                        }
+                    }
+                    .padding(16)
+                }
+                .background(c.surface)
+                .navigationTitle("Name Person")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { renamingPerson = nil }
                     }
                 }
-                renamingPerson = nil
             }
+            .presentationDetents([.medium, .large])
         }
     }
 }
@@ -1013,6 +1292,7 @@ private struct LibraryDeviceFoldersSubView: View {
     let onBack: () -> Void
 
     @State private var photoAuthStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @State private var contentWidth: CGFloat = 0
 
     private var hasPhotoPermission: Bool {
         photoAuthStatus == .authorized || photoAuthStatus == .limited
@@ -1022,8 +1302,32 @@ private struct LibraryDeviceFoldersSubView: View {
         Set(vm.savedBackupFolders.filter(\.enabled).map(\.bucketId))
     }
 
+    private var currentBaseCols: Int {
+        min(4, max(1, vm.settings.albumGridColumns))
+    }
+
+    private var effectiveCols: Int {
+        PiksAdaptiveGrid.columns(base: currentBaseCols, width: contentWidth)
+    }
+
+    private var gridGap: CGFloat {
+        currentBaseCols >= 3 ? 8 : 10
+    }
+
+    private var folderColumns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: gridGap), count: max(1, effectiveCols))
+    }
+
     var body: some View {
         let cardRadius: CGFloat = vm.settings.roundedGridCorners ? 10 : 0
+        let colIconName: String = {
+            switch currentBaseCols {
+            case 4: return "square.grid.3x3.fill"
+            case 3: return "square.grid.3x2.fill"
+            case 2: return "square.grid.2x2.fill"
+            default: return "rectangle.grid.1x2.fill"
+            }
+        }()
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button {
@@ -1042,7 +1346,28 @@ private struct LibraryDeviceFoldersSubView: View {
                     .font(.piks(.subheadline, weight: .bold))
                     .foregroundStyle(c.ink)
                 Spacer()
-                Color.clear.frame(width: 56, height: 1)
+                Button {
+                    let order = [4, 3, 2, 1]
+                    let idx = order.firstIndex(of: currentBaseCols) ?? 2
+                    let next = order[(idx + 1) % order.count]
+                    PiksHaptics.tick()
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.92)) {
+                        vm.settings.setAlbumGridColumns(next)
+                    }
+                    Task { await vm.syncProfilePreferences() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: colIconName).font(.piks(12))
+                        Text("\(effectiveCols)").font(.piks(12, weight: .semibold)).monospacedDigit()
+                    }
+                    .foregroundStyle(c.ink)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(c.surfaceSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
@@ -1051,6 +1376,14 @@ private struct LibraryDeviceFoldersSubView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    // 4-state sync color-coding legend
+                    HStack(spacing: 12) {
+                        syncLegendDot(Color(hex: 0x10B981), "Auto-synced")
+                        syncLegendDot(Color(hex: 0x0EA5E9), "Synced")
+                        syncLegendDot(Color(hex: 0xF59E0B), "Partial")
+                        syncLegendDot(Color(hex: 0x64748B), "Not synced")
+                    }
+
                     if !hasPhotoPermission {
                         HStack(spacing: 12) {
                             Image(systemName: "photo.on.rectangle")
@@ -1088,12 +1421,21 @@ private struct LibraryDeviceFoldersSubView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
                     } else {
-                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                            ForEach(vm.deviceFolders) { folder in
+                        LazyVGrid(columns: folderColumns, spacing: gridGap) {
+                            ForEach(Array(vm.deviceFolders.enumerated()), id: \.element.id) { idx, folder in
                                 let isAutoSynced = enabledBucketIds.contains(folder.bucketId)
                                 let folderIds = vm.onDeviceFolderAssetIds[folder.bucketId] ?? []
                                 let syncedCount = folderIds.intersection(vm.backedUpLocalIds).count
                                 let allSynced = folder.itemCount > 0 && syncedCount >= folder.itemCount
+                                let partial = syncedCount > 0 && !allSynced
+
+                                let badgeColor: Color = {
+                                    if allSynced && isAutoSynced { return Color(hex: 0x10B981) }
+                                    if allSynced { return Color(hex: 0x0EA5E9) }
+                                    if partial { return Color(hex: 0xF59E0B) }
+                                    return Color(hex: 0x64748B)
+                                }()
+                                let badgeIcon = allSynced ? "checkmark.icloud.fill" : (partial ? "icloud.and.arrow.up.fill" : "icloud.slash")
 
                                 VStack(alignment: .leading, spacing: 0) {
                                     Button {
@@ -1109,12 +1451,16 @@ private struct LibraryDeviceFoldersSubView: View {
                                                 }
                                                 .clipped()
 
-                                            Image(systemName: allSynced ? "checkmark.icloud.fill" : (isAutoSynced || syncedCount > 0 ? "icloud.and.arrow.up.fill" : "icloud.slash"))
-                                                .font(.piks(11, weight: .semibold))
+                                            Image(systemName: badgeIcon)
+                                                .font(.piks(11.5, weight: .semibold))
                                                 .foregroundStyle(.white)
-                                                .frame(width: 22, height: 22)
-                                                .background(allSynced ? Color(hex: 0x0D9488).opacity(0.85) : (isAutoSynced || syncedCount > 0 ? c.accent.opacity(0.85) : Color.black.opacity(0.5)))
-                                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                                .frame(width: 24, height: 24)
+                                                .background(badgeColor.opacity(0.92))
+                                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 6)
+                                                        .stroke(isAutoSynced ? Color.white.opacity(0.85) : Color.clear, lineWidth: 1.25)
+                                                )
                                                 .padding(6)
                                         }
                                     }
@@ -1129,10 +1475,16 @@ private struct LibraryDeviceFoldersSubView: View {
                                             Text(
                                                 folder.itemCount == 0
                                                     ? "0 items"
-                                                    : (allSynced ? "\(folder.itemCount) · Synced" : (syncedCount > 0 ? "\(syncedCount)/\(folder.itemCount) synced" : "\(folder.itemCount) items"))
+                                                    : (allSynced && isAutoSynced
+                                                        ? "\(folder.itemCount) · Auto-synced"
+                                                        : (allSynced
+                                                            ? "\(folder.itemCount) · Synced"
+                                                            : (partial
+                                                                ? "\(syncedCount)/\(folder.itemCount) synced"
+                                                                : "\(folder.itemCount) · Not synced")))
                                             )
                                             .font(.piks(.caption2))
-                                            .foregroundStyle(allSynced ? c.success : c.subtle)
+                                            .foregroundStyle(badgeColor)
                                             .lineLimit(1)
                                         }
                                         Spacer()
@@ -1160,6 +1512,11 @@ private struct LibraryDeviceFoldersSubView: View {
                                 .background(c.surface)
                                 .clipShape(RoundedRectangle(cornerRadius: cardRadius))
                                 .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(c.border, lineWidth: 1))
+                                .piksBubbleReveal(
+                                    itemKey: "lib_dev_\(folder.bucketId)",
+                                    revealKey: "lib_dev_cols_\(currentBaseCols)",
+                                    staggerIndex: idx < 12 ? idx : 0
+                                )
                             }
                         }
                     }
@@ -1168,12 +1525,20 @@ private struct LibraryDeviceFoldersSubView: View {
             }
             .background(c.canvas)
             .refreshable { await vm.loadDeviceFolders() }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
         }
         .onAppear {
             photoAuthStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
             if hasPhotoPermission && vm.deviceFolders.isEmpty && !vm.loadingFolders {
                 Task { await vm.loadDeviceFolders() }
             }
+        }
+    }
+
+    private func syncLegendDot(_ color: Color, _ label: String) -> some View {
+        HStack(spacing: 4) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label).font(.piks(.caption2)).foregroundStyle(c.muted).lineLimit(1)
         }
     }
 }

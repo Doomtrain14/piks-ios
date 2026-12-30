@@ -71,6 +71,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
     @ObservationIgnored private var downloadTask: Task<Void, Never>? = nil
     @ObservationIgnored private var indexingTask: Task<Void, Never>? = nil
     @ObservationIgnored private var cachedEntries: [LocalSearchIndexEntity]? = nil
+    @ObservationIgnored private var humanFaceProtoVecs: (pos: [[Float]], neg: [[Float]])? = nil
 
     public init(
         api: PiksApiClient,
@@ -562,6 +563,7 @@ public final class SmartSearchEngine: @unchecked Sendable {
             textModel = nil
             tokenizer = nil
             cachedEntries = nil
+            humanFaceProtoVecs = nil
             return t
         }
         dl?.cancel()
@@ -584,6 +586,60 @@ public final class SmartSearchEngine: @unchecked Sendable {
     }
 
     // MARK: - Public Helpers for People (Face Clustering) & ML Duplicate Detection
+
+    /// Zero-shot on-device MobileCLIP-S0 verifier that distinguishes real human photographs
+    /// from plastic action figures, collectible figurines, dolls, statues, mannequins, and cartoons.
+    /// Returns true when MobileCLIP is not downloaded (letting Vision quality/landmark checks decide).
+    public func isRealHumanFace(faceVec: [Float], contextCGImage: CGImage) -> Bool {
+        guard areCompiledModelsPresent(), faceVec.count == 512 else { return true }
+        guard let protos = getOrComputeHumanFacePrototypes() else { return true }
+        let ctxVec = encodeFaceCropEmbedding(cgImage: contextCGImage) ?? faceVec
+
+        func maxDot(_ v: [Float], _ list: [[Float]]) -> Float {
+            var best: Float = -1
+            for p in list where p.count == 512 {
+                var d: Float = 0
+                for i in 0..<512 { d += v[i] * p[i] }
+                if d > best { best = d }
+            }
+            return best
+        }
+
+        let posFace = maxDot(faceVec, protos.pos)
+        let negFace = maxDot(faceVec, protos.neg)
+        let posCtx = maxDot(ctxVec, protos.pos)
+        let negCtx = maxDot(ctxVec, protos.neg)
+
+        let humanScore = 0.45 * posFace + 0.55 * posCtx
+        let nonHumanScore = 0.45 * negFace + 0.55 * negCtx
+
+        if nonHumanScore > humanScore { return false }
+        if negCtx > posCtx + 0.012 { return false }
+        return true
+    }
+
+    private func getOrComputeHumanFacePrototypes() -> (pos: [[Float]], neg: [[Float]])? {
+        if let cached = lock.withLock({ humanFaceProtoVecs }) { return cached }
+        guard let (_, tm, tok) = try? ensureModelsLoaded() else { return nil }
+        let posPrompts = [
+            "a real photograph of a human person",
+            "a candid photo of a real person's face",
+            "a real human portrait photograph",
+        ]
+        let negPrompts = [
+            "a plastic action figure toy",
+            "a collectible anime figurine or doll",
+            "a statue sculpture or mannequin",
+            "a cartoon drawing anime illustration or poster",
+            "a stuffed toy plush doll or pet animal",
+        ]
+        let pos = posPrompts.compactMap { try? encodeSingleText(query: $0, model: tm, tokenizer: tok) }.filter { $0.count == 512 }
+        let neg = negPrompts.compactMap { try? encodeSingleText(query: $0, model: tm, tokenizer: tok) }.filter { $0.count == 512 }
+        guard !pos.isEmpty, !neg.isEmpty else { return nil }
+        let pair = (pos: pos, neg: neg)
+        lock.withLock { humanFaceProtoVecs = pair }
+        return pair
+    }
 
     /// Encodes a cropped face CGImage with MobileCLIP-S0 if compiled models are on device.
     public func encodeFaceCropEmbedding(cgImage: CGImage) -> [Float]? {

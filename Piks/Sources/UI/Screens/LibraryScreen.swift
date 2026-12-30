@@ -122,7 +122,8 @@ public struct LibraryScreen: View {
     private var libraryHomeScroll: some View {
         let cardRadius: CGFloat = vm.settings.roundedGridCorners ? 16 : 6
         let fc = vm.container.faceClustering
-        let uniqueFaces = Array(fc.people.prefix(9))
+        let namedFirst = fc.people.filter { !$0.name.isEmpty } + fc.people.filter { $0.name.isEmpty }
+        let uniqueFaces = Array(namedFirst.prefix(9))
         let gridDim = uniqueFaces.count >= 5 ? 3 : 2
         let placesInfo = topClusterCoordinate
 
@@ -1041,41 +1042,101 @@ private struct LibraryPeopleSubView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 44)
                             } else {
-                                LazyVGrid(
-                                    columns: Array(repeating: GridItem(.flexible(), spacing: peopleCols >= 4 ? 10 : 14), count: peopleCols),
-                                    spacing: peopleCols >= 4 ? 12 : 16
-                                ) {
-                                    ForEach(Array(fc.people.enumerated()), id: \.element.id) { idx, person in
-                                        Button {
-                                            PiksHaptics.tap()
-                                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
-                                                selectedPerson = person
-                                            }
-                                        } label: {
-                                            VStack(spacing: 6) {
-                                                if let img = UIImage(contentsOfFile: person.cropPath) {
-                                                    Image(uiImage: img)
-                                                        .resizable()
-                                                        .scaledToFill()
-                                                        .aspectRatio(1, contentMode: .fit)
-                                                        .clipShape(Circle())
-                                                        .overlay(Circle().stroke(c.borderStrong, lineWidth: 1.5))
+                                let namedPeople = fc.people.filter { !$0.name.isEmpty }
+                                let unnamedPeople = fc.people.filter { $0.name.isEmpty }
+                                let cols = Array(repeating: GridItem(.flexible(), spacing: peopleCols >= 4 ? 10 : 14), count: peopleCols)
+                                let rowSpacing: CGFloat = peopleCols >= 4 ? 12 : 16
+
+                                if !namedPeople.isEmpty {
+                                    Text("PEOPLE · \(namedPeople.count)")
+                                        .font(.piks(.caption2, weight: .bold))
+                                        .foregroundStyle(c.subtle)
+
+                                    LazyVGrid(columns: cols, spacing: rowSpacing) {
+                                        ForEach(Array(namedPeople.enumerated()), id: \.element.id) { idx, person in
+                                            Button {
+                                                PiksHaptics.tap()
+                                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                                    selectedPerson = person
                                                 }
-                                                Text(person.name.isEmpty ? "Add name" : person.name)
-                                                    .font(.piks(.caption, weight: .semibold))
-                                                    .foregroundStyle(person.name.isEmpty ? c.muted : c.ink)
-                                                    .lineLimit(1)
-                                                Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
-                                                    .font(.piks(.caption2))
-                                                    .foregroundStyle(c.subtle)
+                                            } label: {
+                                                VStack(spacing: 6) {
+                                                    if let img = UIImage(contentsOfFile: person.cropPath) {
+                                                        Image(uiImage: img)
+                                                            .resizable()
+                                                            .scaledToFill()
+                                                            .aspectRatio(1, contentMode: .fit)
+                                                            .clipShape(Circle())
+                                                            .overlay(Circle().stroke(c.accent.opacity(0.55), lineWidth: 1.5))
+                                                    }
+                                                    Text(person.name)
+                                                        .font(.piks(.caption, weight: .semibold))
+                                                        .foregroundStyle(c.ink)
+                                                        .lineLimit(1)
+                                                    Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
+                                                        .font(.piks(.caption2))
+                                                        .foregroundStyle(c.subtle)
+                                                }
+                                                .piksBubbleReveal(
+                                                    itemKey: "people_named_\(person.id)",
+                                                    revealKey: "people_cols_\(peopleCols)",
+                                                    staggerIndex: idx < 15 ? idx : 0
+                                                )
                                             }
-                                            .piksBubbleReveal(
-                                                itemKey: "people_face_\(person.id)",
-                                                revealKey: "people_cols_\(peopleCols)",
-                                                staggerIndex: idx < 15 ? idx : 0
-                                            )
+                                            .buttonStyle(.plain)
                                         }
-                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                if !unnamedPeople.isEmpty {
+                                    if !namedPeople.isEmpty {
+                                        Rectangle()
+                                            .fill(c.border)
+                                            .frame(height: 1)
+                                            .padding(.vertical, 4)
+                                    }
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("UNNAMED · \(unnamedPeople.count)")
+                                            .font(.piks(.caption2, weight: .bold))
+                                            .foregroundStyle(c.subtle)
+                                        Text("Tap a person to name them and help improve future grouping.")
+                                            .font(.piks(.caption2))
+                                            .foregroundStyle(c.muted)
+                                    }
+
+                                    LazyVGrid(columns: cols, spacing: rowSpacing) {
+                                        ForEach(Array(unnamedPeople.enumerated()), id: \.element.id) { idx, person in
+                                            Button {
+                                                PiksHaptics.tap()
+                                                withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                                    selectedPerson = person
+                                                }
+                                            } label: {
+                                                VStack(spacing: 6) {
+                                                    if let img = UIImage(contentsOfFile: person.cropPath) {
+                                                        Image(uiImage: img)
+                                                            .resizable()
+                                                            .scaledToFill()
+                                                            .aspectRatio(1, contentMode: .fit)
+                                                            .clipShape(Circle())
+                                                            .overlay(Circle().stroke(c.borderStrong, lineWidth: 1.5))
+                                                    }
+                                                    Text("Add name")
+                                                        .font(.piks(.caption, weight: .medium))
+                                                        .foregroundStyle(c.muted)
+                                                        .lineLimit(1)
+                                                    Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
+                                                        .font(.piks(.caption2))
+                                                        .foregroundStyle(c.subtle)
+                                                }
+                                                .piksBubbleReveal(
+                                                    itemKey: "people_unnamed_\(person.id)",
+                                                    revealKey: "people_cols_\(peopleCols)",
+                                                    staggerIndex: idx < 15 ? idx : 0
+                                                )
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
                                     }
                                 }
                             }

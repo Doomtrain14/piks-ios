@@ -130,12 +130,14 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         let valid = decoded.clusters.filter {
             FileManager.default.fileExists(atPath: $0.cropPath) && !$0.mediaIds.isEmpty
         }
+        var removedCrops: [String] = []
         lock.withLock {
             scannedIds = Set(decoded.scannedMediaIds)
             clusters = valid
+            removedCrops = enforceNamedPhotoExclusivityLocked()
         }
-        let sorted = valid.sorted { $0.mediaIds.count > $1.mediaIds.count }
-        Task { @MainActor in self.people = sorted }
+        for path in removedCrops { try? FileManager.default.removeItem(atPath: path) }
+        publishPeople()
     }
 
     private func savePersistedStore() {
@@ -153,19 +155,117 @@ public final class FaceClusteringEngine: @unchecked Sendable {
 
     private func publishPeople() {
         let sorted: [PersonCluster] = lock.withLock {
-            clusters.sorted { $0.mediaIds.count > $1.mediaIds.count }
+            clusters.sorted { a, b in
+                let aNamed = !a.name.isEmpty
+                let bNamed = !b.name.isEmpty
+                if aNamed != bNamed { return aNamed && !bNamed }
+                if a.mediaIds.count != b.mediaIds.count { return a.mediaIds.count > b.mediaIds.count }
+                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+            }
         }
         Task { @MainActor in self.people = sorted }
     }
 
+    /// Guarantees that any photo already assigned to a named person NEVER appears inside an unnamed cluster.
+    private func enforceNamedPhotoExclusivityLocked() -> [String] {
+        var namedMediaIds = Set<String>()
+        for c in clusters where !c.name.isEmpty {
+            namedMediaIds.formUnion(c.mediaIds)
+        }
+        guard !namedMediaIds.isEmpty else { return [] }
+
+        var cropsToDelete: [String] = []
+        var kept: [PersonCluster] = []
+        for var c in clusters {
+            if !c.name.isEmpty {
+                kept.append(c)
+                continue
+            }
+            if c.mediaIds.contains(where: { namedMediaIds.contains($0) }) {
+                let remaining = c.mediaIds.filter { !namedMediaIds.contains($0) }
+                if remaining.isEmpty {
+                    cropsToDelete.append(c.cropPath)
+                } else {
+                    c.mediaIds = remaining
+                    kept.append(c)
+                }
+            } else {
+                kept.append(c)
+            }
+        }
+        clusters = kept
+        return cropsToDelete
+    }
+
+    /// Uses a newly named (or merged) person's prototype exemplars to retroactively pull in
+    /// matching unnamed clusters, helping naming actively guide grouping across the library.
+    private func pullMatchingUnnamedIntoNamedLocked(namedId: String, thresholds: GroupingThresholds) -> [String] {
+        guard let namedIdx = clusters.firstIndex(where: { $0.id == namedId }) else { return [] }
+        var named = clusters[namedIdx]
+        guard !named.name.isEmpty else { return [] }
+
+        let baseFull: Float = (named.embeddingKind == "clip") ? thresholds.clipFull : thresholds.descFull
+        let guidedThresh = baseFull - 0.025
+        let overlapThresh = baseFull - 0.06
+        let upperThresh: Float = (named.embeddingKind == "clip") ? thresholds.clipUpper : thresholds.descUpper
+        let maskFloor: Float = (named.embeddingKind == "clip") ? thresholds.clipMaskFloor : thresholds.descMaskFloor
+
+        var cropsToDelete: [String] = []
+        var toRemove: [Int] = []
+        let namedPhotoSet = Set(named.mediaIds)
+
+        for i in clusters.indices {
+            let u = clusters[i]
+            if u.id == named.id || !u.name.isEmpty { continue }
+            guard u.embeddingKind == named.embeddingKind, u.embedding.count == named.embedding.count else { continue }
+            let exN = named.exemplars.isEmpty ? [named.embedding] : named.exemplars
+            let exU = u.exemplars.isEmpty ? [u.embedding] : u.exemplars
+            var maxSim: Float = 0
+            for vn in exN {
+                for vu in exU where vn.count == vu.count {
+                    maxSim = max(maxSim, cosine(vn, vu))
+                }
+            }
+            let upperSim: Float = (thresholds.allowUpperMask && !named.upperEmbedding.isEmpty && named.upperEmbedding.count == u.upperEmbedding.count)
+                ? cosine(named.upperEmbedding, u.upperEmbedding)
+                : 0
+            let sharesPhoto = u.mediaIds.contains(where: { namedPhotoSet.contains($0) })
+            let matches = maxSim >= guidedThresh ||
+                (sharesPhoto && maxSim >= overlapThresh) ||
+                (thresholds.allowUpperMask && upperSim >= upperThresh && maxSim >= maskFloor)
+            if matches {
+                for mid in u.mediaIds where !named.mediaIds.contains(mid) {
+                    named.mediaIds.append(mid)
+                }
+                named.embedding = averageNormalized(named.embedding, u.embedding)
+                named.exemplars = combineExemplars(exN, exU, sameKind: true, maxCount: 12)
+                if !named.upperEmbedding.isEmpty && named.upperEmbedding.count == u.upperEmbedding.count {
+                    named.upperEmbedding = averageNormalized(named.upperEmbedding, u.upperEmbedding)
+                } else if named.upperEmbedding.isEmpty {
+                    named.upperEmbedding = u.upperEmbedding
+                }
+                if u.cropPath != named.cropPath { cropsToDelete.append(u.cropPath) }
+                toRemove.append(i)
+            }
+        }
+        if let curIdx = clusters.firstIndex(where: { $0.id == named.id }) {
+            clusters[curIdx] = named
+        }
+        for idx in toRemove.sorted(by: >) {
+            clusters.remove(at: idx)
+        }
+        return cropsToDelete
+    }
+
     /// Renames a person cluster. If another cluster already has the same name (case-insensitive),
-    /// merges both clusters into one (combining photos + diverse face exemplars for masks/accessories)
-    /// and returns the resulting merged cluster.
+    /// merges both into one (combining photos + up to 12 diverse face exemplars), pulls matching
+    /// unnamed clusters into the named person, and ensures none of their photos remain unnamed.
     @discardableResult
     public func renamePerson(id: String, name: String) -> PersonCluster? {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var result: PersonCluster? = nil
-        var cropToDelete: String? = nil
+        var cropsToDelete: [String] = []
+        let thresholds = resolveThresholds()
 
         lock.withLock {
             guard let idx = clusters.firstIndex(where: { $0.id == id }) else { return }
@@ -183,13 +283,13 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 let exB = current.exemplars.isEmpty ? [current.embedding] : current.exemplars
                 target.name = trimmed
                 target.mediaIds = mergedMedia
-                target.exemplars = combineExemplars(exA, exB, sameKind: sameKind)
+                target.exemplars = combineExemplars(exA, exB, sameKind: sameKind, maxCount: 12)
                 if !target.customCover && current.customCover {
-                    cropToDelete = target.cropPath
+                    cropsToDelete.append(target.cropPath)
                     target.cropPath = current.cropPath
                     target.customCover = true
                 } else if current.cropPath != target.cropPath {
-                    cropToDelete = current.cropPath
+                    cropsToDelete.append(current.cropPath)
                 }
                 if sameKind && target.embedding.count == current.embedding.count {
                     target.embedding = averageNormalized(target.embedding, current.embedding)
@@ -206,8 +306,14 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 clusters[idx].name = trimmed
                 result = clusters[idx]
             }
+
+            if !trimmed.isEmpty, let namedId = result?.id {
+                cropsToDelete.append(contentsOf: pullMatchingUnnamedIntoNamedLocked(namedId: namedId, thresholds: thresholds))
+                cropsToDelete.append(contentsOf: enforceNamedPhotoExclusivityLocked())
+                result = clusters.first(where: { $0.id == namedId }) ?? result
+            }
         }
-        if let del = cropToDelete {
+        for del in cropsToDelete {
             try? FileManager.default.removeItem(atPath: del)
         }
         savePersistedStore()
@@ -367,18 +473,31 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             guard let self else { return }
             defer { self.scanTask = nil }
             if forceRescan {
+                // Preserve user-named people (names, custom covers, verified photos, and learned exemplars)
+                // as guiding anchors; clear only unnamed clusters so naming actively improves re-grouping!
+                var keptCropPaths = Set<String>()
                 self.lock.withLock {
-                    self.scannedIds.removeAll()
-                    self.clusters.removeAll()
+                    let namedAnchors = self.clusters.filter { !$0.name.isEmpty }
+                    self.clusters = namedAnchors
+                    var anchoredMediaIds = Set<String>()
+                    for anchor in namedAnchors {
+                        keptCropPaths.insert(anchor.cropPath)
+                        anchoredMediaIds.formUnion(anchor.mediaIds)
+                    }
+                    self.scannedIds = anchoredMediaIds
                 }
                 if let files = try? FileManager.default.contentsOfDirectory(at: self.cropsDir, includingPropertiesForKeys: nil) {
-                    for f in files { try? FileManager.default.removeItem(at: f) }
+                    for f in files where !keptCropPaths.contains(f.path) {
+                        try? FileManager.default.removeItem(at: f)
+                    }
                 }
             }
             let pending: [MediaItem] = self.lock.withLock {
                 Array(items.filter { !$0.isVideo && !self.scannedIds.contains($0.id) }.prefix(400))
             }
             if pending.isEmpty {
+                let removed = self.lock.withLock { self.enforceNamedPhotoExclusivityLocked() }
+                for p in removed { try? FileManager.default.removeItem(atPath: p) }
                 self.publishPeople()
                 return
             }
@@ -395,8 +514,19 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                    let cgImg = thumb.cgImage {
                     let boxes = self.detectFaceBoxes(cgImage: cgImg)
                     for (fIdx, box) in boxes.prefix(6).enumerated() {
-                        guard let cropCG = self.cropFace(cgImage: cgImg, normalizedBox: box) else { continue }
+                        guard let cropCG = self.cropFace(cgImage: cgImg, normalizedBox: box, padRatio: 0.28) else { continue }
+                        // Stage 1b: reject clearly unnatural bright neon plastic/toy faces even without CLIP
+                        if self.hasUnnaturalNeonPlasticColors(cgImage: cropCG) { continue }
+
                         let clipVec = self.smartSearch.encodeFaceCropEmbedding(cgImage: cropCG)
+                        // Stage 2: zero-shot MobileCLIP Real-Human vs Action Figure/Toy/Statue/Cartoon verifier
+                        if let clipVec {
+                            let ctxCG = self.cropFace(cgImage: cgImg, normalizedBox: box, padRatio: 0.72) ?? cropCG
+                            if !self.smartSearch.isRealHumanFace(faceVec: clipVec, contextCGImage: ctxCG) {
+                                continue
+                            }
+                        }
+
                         let kind = clipVec != nil ? "clip" : "desc"
                         let vec = clipVec ?? self.computeFaceDescriptor(cgImage: cropCG)
                         // Upper-face crop (top 58%: eyes, brows, forehead, hair) stays consistent under face masks
@@ -407,7 +537,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                             height: max(16, Int(Double(cropCG.height) * 0.58))
                         )
                         let upperVec: [Float]
-                        if let upperCG = cropCG.cropping(to: upperRect) {
+                        if thresholds.allowUpperMask, let upperCG = cropCG.cropping(to: upperRect) {
                             upperVec = (kind == "clip" ? self.smartSearch.encodeFaceCropEmbedding(cgImage: upperCG) : nil)
                                 ?? self.computeFaceDescriptor(cgImage: upperCG)
                         } else {
@@ -438,21 +568,107 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             if thresholds.allowConsolidate {
                 self.consolidateSimilarClusters(thresholds: thresholds)
             }
+            let cleanupCrops = self.lock.withLock { self.enforceNamedPhotoExclusivityLocked() }
+            for p in cleanupCrops { try? FileManager.default.removeItem(atPath: p) }
             self.savePersistedStore()
             self.publishPeople()
             await MainActor.run { self.scanning = false }
         }
     }
 
+    /// Stage 1 real-human geometry + Apple Vision face capture quality + landmark verification.
+    /// Rejects low-quality non-human false positives (action figures, figurines, statues, posters).
     private func detectFaceBoxes(cgImage: CGImage) -> [CGRect] {
-        let req = VNDetectFaceRectanglesRequest()
+        let qualityReq = VNDetectFaceCaptureQualityRequest()
+        let landmarksReq = VNDetectFaceLandmarksRequest()
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-        try? handler.perform([req])
-        let results = req.results ?? []
-        return results.map(\.boundingBox).filter { $0.width >= 0.05 && $0.height >= 0.05 }
+        try? handler.perform([qualityReq, landmarksReq])
+
+        let qualityObs = qualityReq.results ?? []
+        let landmarkObs = landmarksReq.results ?? []
+        let w = CGFloat(cgImage.width)
+        let h = CGFloat(cgImage.height)
+
+        var validBoxes: [CGRect] = []
+        let source = landmarkObs.isEmpty ? qualityObs : landmarkObs
+        for obs in source {
+            let box = obs.boundingBox
+            let pxW = box.width * w
+            let pxH = box.height * h
+            guard box.width >= 0.055, box.height >= 0.055, pxW >= 36, pxH >= 36 else { continue }
+            let aspect = pxW / max(1, pxH)
+            guard aspect >= 0.55 && aspect <= 1.65 else { continue }
+            guard obs.confidence >= 0.72 else { continue }
+            if let yaw = obs.yaw?.doubleValue, abs(yaw) > 0.95 { continue }
+
+            // Require real human facial landmarks when landmark detection succeeded
+            if let lm = obs.landmarks {
+                let hasEye = lm.leftEye != nil || lm.rightEye != nil
+                let hasLower = lm.nose != nil || lm.outerLips != nil
+                guard hasEye && hasLower else { continue }
+            }
+
+            // Match against VNDetectFaceCaptureQualityRequest score (trained on real human portraits)
+            if let matchedQuality = qualityObs.first(where: { q in
+                let inter = q.boundingBox.intersection(box)
+                guard !inter.isNull else { return false }
+                let area = max(1e-6, box.width * box.height)
+                return (inter.width * inter.height) / area >= 0.5
+            })?.faceCaptureQuality {
+                guard matchedQuality >= 0.18 else { continue }
+            }
+
+            validBoxes.append(box)
+        }
+        return validBoxes
     }
 
-    private func cropFace(cgImage: CGImage, normalizedBox: CGRect) -> CGImage? {
+    /// Rejects brightly painted non-skin synthetic plastic faces (e.g., green/blue/purple action figures).
+    private func hasUnnaturalNeonPlasticColors(cgImage: CGImage) -> Bool {
+        let size = 32
+        var bytes = [UInt8](repeating: 0, count: size * size * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &bytes,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: size * 4,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return false }
+        ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: size, height: size))
+
+        var total = 0
+        var neonNonSkin = 0
+        for y in 8..<24 {
+            for x in 8..<24 {
+                let off = (y * size + x) * 4
+                let r = Float(bytes[off]) / 255.0
+                let g = Float(bytes[off + 1]) / 255.0
+                let b = Float(bytes[off + 2]) / 255.0
+                let maxC = max(r, max(g, b))
+                let minC = min(r, min(g, b))
+                let delta = maxC - minC
+                let sat = maxC > 1e-5 ? delta / maxC : 0
+                var hue: Float = 0
+                if delta > 1e-5 {
+                    if maxC == r { hue = 60.0 * (((g - b) / delta).truncatingRemainder(dividingBy: 6.0)) }
+                    else if maxC == g { hue = 60.0 * (((b - r) / delta) + 2.0) }
+                    else { hue = 60.0 * (((r - g) / delta) + 4.0) }
+                    if hue < 0 { hue += 360.0 }
+                }
+                total += 1
+                let isHumanSkinHue = hue <= 55.0 || hue >= 330.0
+                if sat >= 0.55 && maxC >= 0.22 && !isHumanSkinHue {
+                    neonNonSkin += 1
+                }
+            }
+        }
+        return total > 0 && (Float(neonNonSkin) / Float(total)) > 0.52
+    }
+
+    private func cropFace(cgImage: CGImage, normalizedBox: CGRect, padRatio: CGFloat = 0.28) -> CGImage? {
         let w = CGFloat(cgImage.width)
         let h = CGFloat(cgImage.height)
         // Vision boundingBox uses bottom-left origin; CGImage cropping uses top-left origin
@@ -460,8 +676,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         let bw = normalizedBox.size.width * w
         let bh = normalizedBox.size.height * h
         let by = (1.0 - normalizedBox.origin.y - normalizedBox.size.height) * h
-        let padW = bw * 0.28
-        let padH = bh * 0.28
+        let padW = bw * padRatio
+        let padH = bh * padRatio
         let rect = CGRect(
             x: max(0, bx - padW),
             y: max(0, by - padH),
@@ -487,15 +703,18 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         thresholds: GroupingThresholds
     ) {
         let fullThresh: Float = (kind == "clip") ? thresholds.clipFull : thresholds.descFull
+        let namedFullThresh: Float = fullThresh - 0.02
         let upperThresh: Float = (kind == "clip") ? thresholds.clipUpper : thresholds.descUpper
         let maskFloor: Float = (kind == "clip") ? thresholds.clipMaskFloor : thresholds.descMaskFloor
 
-        var matched = false
-        lock.withLock {
+        func findBestMatchLocked(namedOnly: Bool) -> Int {
             var bestIdx = -1
             var bestScore: Float = -1
+            let activeFull = namedOnly ? namedFullThresh : fullThresh
             for i in clusters.indices {
                 let c = clusters[i]
+                if namedOnly && c.name.isEmpty { continue }
+                if !namedOnly && !c.name.isEmpty { continue }
                 guard c.embeddingKind == kind, c.embedding.count == vec.count else { continue }
                 let exList = c.exemplars.isEmpty ? [c.embedding] : c.exemplars
                 var maxFull = cosine(vec, c.embedding)
@@ -505,15 +724,35 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 let upperSim: Float = (thresholds.allowUpperMask && !upperVec.isEmpty && c.upperEmbedding.count == upperVec.count)
                     ? cosine(upperVec, c.upperEmbedding)
                     : 0
-                let isMatch = maxFull >= fullThresh || (thresholds.allowUpperMask && upperSim >= upperThresh && maxFull >= maskFloor)
+                let isMatch = maxFull >= activeFull || (thresholds.allowUpperMask && upperSim >= upperThresh && maxFull >= maskFloor)
                 let combined = max(maxFull, upperSim * 0.96)
                 if isMatch && combined > bestScore {
                     bestScore = combined
                     bestIdx = i
                 }
             }
-            if bestIdx >= 0 {
-                var ex = clusters[bestIdx]
+            return bestIdx
+        }
+
+        var handled = false
+        lock.withLock {
+            let isAlreadyNamedPhoto = clusters.contains { !$0.name.isEmpty && $0.mediaIds.contains(mediaId) }
+
+            // Pass 1: Match user-named people first so naming actively guides future grouping
+            let namedIdx = findBestMatchLocked(namedOnly: true)
+            let chosenIdx: Int
+            if namedIdx >= 0 {
+                chosenIdx = namedIdx
+            } else if isAlreadyNamedPhoto {
+                // Photo is already assigned to a named person: NEVER put it into an unnamed cluster
+                handled = true
+                return
+            } else {
+                chosenIdx = findBestMatchLocked(namedOnly: false)
+            }
+
+            if chosenIdx >= 0 {
+                var ex = clusters[chosenIdx]
                 if !ex.mediaIds.contains(mediaId) { ex.mediaIds.append(mediaId) }
                 let n = Float(max(1, ex.mediaIds.count))
                 var avg = [Float](repeating: 0, count: vec.count)
@@ -526,8 +765,9 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 let inv = sumSq > 1e-6 ? 1.0 / sqrt(sumSq) : 0
                 for k in 0..<vec.count { avg[k] *= inv }
                 ex.embedding = avg
+                let maxEx = ex.name.isEmpty ? 6 : 12
                 var nextEx = ex.exemplars.isEmpty ? [ex.embedding] : ex.exemplars
-                if nextEx.count < 6 && nextEx.allSatisfy({ $0.count == vec.count && cosine(vec, $0) < 0.90 }) {
+                if nextEx.count < maxEx && nextEx.allSatisfy({ $0.count == vec.count && cosine(vec, $0) < 0.90 }) {
                     nextEx.append(vec)
                 }
                 ex.exemplars = nextEx
@@ -536,16 +776,20 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 } else if ex.upperEmbedding.isEmpty {
                     ex.upperEmbedding = upperVec
                 }
-                clusters[bestIdx] = ex
-                matched = true
+                clusters[chosenIdx] = ex
+                handled = true
             }
         }
-        if matched { return }
+        if handled { return }
         let fname = "face_\(mediaId.prefix(12))_\(faceIdx)_\(UUID().uuidString.prefix(6)).jpg"
         let outURL = cropsDir.appendingPathComponent(fname)
         if let jpg = UIImage(cgImage: cropCG).jpegData(compressionQuality: 0.86),
            (try? jpg.write(to: outURL, options: .atomic)) != nil {
             lock.withLock {
+                if clusters.contains(where: { !$0.name.isEmpty && $0.mediaIds.contains(mediaId) }) {
+                    try? FileManager.default.removeItem(at: outURL)
+                    return
+                }
                 clusters.append(
                     PersonCluster(
                         id: "person_\(UUID().uuidString.prefix(8))",
@@ -637,11 +881,11 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         return out
     }
 
-    private func combineExemplars(_ a: [[Float]], _ b: [[Float]], sameKind: Bool) -> [[Float]] {
-        if !sameKind { return Array(a.prefix(6)) }
-        var out = Array(a.prefix(6))
+    private func combineExemplars(_ a: [[Float]], _ b: [[Float]], sameKind: Bool, maxCount: Int = 6) -> [[Float]] {
+        if !sameKind { return Array(a.prefix(maxCount)) }
+        var out = Array(a.prefix(maxCount))
         for v in b {
-            if out.count >= 6 { break }
+            if out.count >= maxCount { break }
             if out.allSatisfy({ $0.count == v.count && cosine($0, v) < 0.90 }) {
                 out.append(v)
             }

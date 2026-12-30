@@ -22,6 +22,7 @@ public struct SettingsScreen: View {
     @State private var showVaultSheet = false
     @State private var showAppLockSheet = false
     @State private var showSmartSearchSheet = false
+    @State private var showRegroupPeopleOptions = false
     @State private var showFreeUpSpaceSheet = false
     @State private var showFolderStructureSheet = false
     @State private var confirmCleanup = false
@@ -1701,7 +1702,7 @@ public struct SettingsScreen: View {
         return NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Search your photos and videos by objects, scenes, or words & QR codes inside them. Powered by MobileCLIP-S0 + Apple Vision running 100% locally with zero cloud AI and zero keyword blocks. Embeddings are end-to-end encrypted with your Vault key before syncing across your devices.")
+                    Text("Search your photos and videos by objects, scenes, or text inside them. Everything runs privately on your device.")
                         .font(.piks(12.5))
                         .foregroundStyle(c.muted)
 
@@ -1712,20 +1713,7 @@ public struct SettingsScreen: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Enable Smart Private Search")
                                 .font(.piks(14, weight: .semibold)).foregroundStyle(c.ink)
-                            Text("Opt-in local semantic, OCR & video thumbnail search")
-                                .font(.piks(11.5)).foregroundStyle(c.subtle)
-                        }
-                    }
-                    .tint(c.accent)
-
-                    Toggle(isOn: Binding(
-                        get: { vm.settings.smartSearchWifiOnly },
-                        set: { v in vm.settings.setSmartSearchWifiOnly(v) }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Download model on Wi-Fi only")
-                                .font(.piks(13.5, weight: .medium)).foregroundStyle(c.ink)
-                            Text("Avoids mobile data for the one-time ~110 MB download")
+                            Text("Private on-device search for photos & videos")
                                 .font(.piks(11.5)).foregroundStyle(c.subtle)
                         }
                     }
@@ -1735,7 +1723,7 @@ public struct SettingsScreen: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("AI Model (MobileCLIP-S0)")
+                            Text("Search Model")
                                 .font(.piks(13, weight: .semibold)).foregroundStyle(c.ink)
                             Spacer()
                             switch ss.modelState {
@@ -1744,7 +1732,7 @@ public struct SettingsScreen: View {
                             case .downloading(let p, _):
                                 statusBadge("\(Int((p * 100).rounded()))%", fg: c.accentInk, bg: c.accentSoft)
                             case .compiling:
-                                statusBadge("COMPILING", fg: c.accentInk, bg: c.accentSoft)
+                                statusBadge("PREPARING", fg: c.accentInk, bg: c.accentSoft)
                             case .failed:
                                 statusBadge("PAUSED", fg: c.warning, bg: c.warningSoft)
                             case .notDownloaded:
@@ -1758,10 +1746,10 @@ public struct SettingsScreen: View {
                             Text(stage).font(.piks(11.5)).foregroundStyle(c.muted)
                         case .compiling:
                             ProgressView().tint(c.accent)
-                            Text("Optimizing CoreML weights for Apple Neural Engine…")
+                            Text("Preparing search model on your iPhone…")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         case .ready:
-                            Text("Model on device: \(FormatUtils.formatBytes(diskBytes)) · \(ss.vectorIndexedCount) AI vectors (\(ss.indexedCount) items)")
+                            Text("Ready · \(ss.indexedCount) items indexed (\(FormatUtils.formatBytes(diskBytes)))")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         case .failed(let msg):
                             Text(msg).font(.piks(11.5)).foregroundStyle(c.warning)
@@ -1769,20 +1757,14 @@ public struct SettingsScreen: View {
                                 vm.downloadSmartSearchModel(forceOnCellular: true)
                             }
                         case .notDownloaded:
-                            Text("Downloads once (~110 MB) and compiles locally. Never sends media to any AI API.")
+                            Text("One-time download (~110 MB) stored locally on your iPhone.")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
-                            PiksPrimaryButton(title: "Download Model (~110 MB)", icon: "arrow.down.circle.fill") {
+                            PiksPrimaryButton(title: "Download Search Model (~110 MB)", icon: "arrow.down.circle.fill") {
                                 if !vm.settings.smartSearchEnabled {
                                     vm.settings.setSmartSearchEnabled(true)
                                 }
-                                vm.downloadSmartSearchModel(forceOnCellular: !vm.settings.smartSearchWifiOnly)
+                                vm.downloadSmartSearchModel(forceOnCellular: true)
                             }
-                        }
-
-                        if let summary = ss.lastQuerySummary, !summary.isEmpty {
-                            Text("Last search: \(summary)")
-                                .font(.piks(11.5))
-                                .foregroundStyle(c.muted)
                         }
 
                         if let err = ss.lastError, !err.isEmpty {
@@ -1792,12 +1774,10 @@ public struct SettingsScreen: View {
                         }
                     }
 
-                    Rectangle().fill(c.border).frame(height: 1)
-
                     // Local Search Index Storage Size & Configurable Cap
                     VStack(alignment: .leading, spacing: 8) {
                         HStack {
-                            Text("Search Index Storage")
+                            Text("Search Index Limit")
                                 .font(.piks(13, weight: .semibold)).foregroundStyle(c.ink)
                             Spacer()
                             Text(
@@ -1819,9 +1799,6 @@ public struct SettingsScreen: View {
                             }
                             .frame(height: 4)
                         }
-                        Text("Stored in local SQLite (~1 KB per photo or video) and synced encrypted to your server.")
-                            .font(.piks(11.5))
-                            .foregroundStyle(c.muted)
 
                         PiksSegmentedBar(
                             options: [
@@ -1841,25 +1818,24 @@ public struct SettingsScreen: View {
                         VStack(alignment: .leading, spacing: 6) {
                             ProgressView(value: Double(ss.indexingCompleted), total: Double(max(1, ss.indexingTotal)))
                                 .tint(c.accent)
-                            Text("Indexing privately on device: \(ss.indexingCompleted) / \(ss.indexingTotal) items")
+                            Text("Indexing on device: \(ss.indexingCompleted) / \(ss.indexingTotal) items")
                                 .font(.piks(11.5)).foregroundStyle(c.muted)
                         }
                     } else if vm.settings.smartSearchEnabled {
-                        HStack(spacing: 8) {
-                            PiksSecondaryButton(title: "Index Library", icon: "sparkles") {
-                                vm.indexSmartSearchNow()
-                            }
-                            if ss.indexedCount > 0 {
-                                PiksSecondaryButton(title: "Rebuild All", icon: "arrow.clockwise") {
-                                    vm.rebuildSmartSearchIndex()
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                PiksSecondaryButton(title: "Index New Items", icon: "sparkles") {
+                                    vm.indexSmartSearchNow()
+                                }
+                                if ss.indexedCount > 0 {
+                                    PiksSecondaryButton(title: "Full Rescan", icon: "arrow.clockwise") {
+                                        vm.rebuildSmartSearchIndex()
+                                    }
                                 }
                             }
-                        }
-                    }
-
-                    if ss.indexedCount > 0 || diskBytes > 0 {
-                        PiksPrimaryButton(title: "Delete Model & Search Index", icon: "trash", danger: true) {
-                            Task { await vm.deleteSmartSearchModelAndIndex() }
+                            Text("Index New Items scans only new photos & videos. Full Rescan re-indexes your entire library.")
+                                .font(.piks(11.5))
+                                .foregroundStyle(c.subtle)
                         }
                     }
 
@@ -1876,7 +1852,7 @@ public struct SettingsScreen: View {
                                 .foregroundStyle(c.ink)
                         }
 
-                        Text("Choose how careful Piks is before grouping two faces as the same person. Use Strict if different people are getting mixed together.")
+                        Text("Choose how strict face matching should be. Named people and cover photos sync end-to-end encrypted with your account.")
                             .font(.piks(12))
                             .foregroundStyle(c.muted)
 
@@ -1908,21 +1884,40 @@ public struct SettingsScreen: View {
                         .tint(c.accent)
 
                         PiksSecondaryButton(
-                            title: vm.container.faceClustering.scanning ? "Re-grouping People…" : "Re-group People Now",
+                            title: vm.container.faceClustering.scanning ? "Re-grouping People…" : "Re-group People…",
                             icon: "arrow.triangle.2.circlepath"
                         ) {
                             PiksHaptics.tap()
-                            vm.regroupPeopleNow()
+                            showRegroupPeopleOptions = true
                         }
                         .disabled(vm.container.faceClustering.scanning)
+
+                        Text("Keeps your existing named people by default, or lets you start fresh from scratch.")
+                            .font(.piks(11.5))
+                            .foregroundStyle(c.subtle)
                     }
                 }
                 .padding(20)
             }
             .background(c.surface)
-            .navigationTitle("Smart Private Search")
+            .navigationTitle("Smart Search & People")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { vm.container.smartSearch.refreshIndexStats() }
+            .confirmationDialog(
+                "Re-group People",
+                isPresented: $showRegroupPeopleOptions,
+                titleVisibility: .visible
+            ) {
+                Button("Keep Existing Names (Recommended)") {
+                    vm.regroupPeopleNow(preserveNamed: true)
+                }
+                Button("Start Fresh (Clear All Names)", role: .destructive) {
+                    vm.regroupPeopleNow(preserveNamed: false)
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Keep Existing Names preserves all named people, cover photos, and learned profiles while re-grouping unnamed faces. Start Fresh removes all names and re-detects every face from scratch.")
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { showSmartSearchSheet = false } }
             }

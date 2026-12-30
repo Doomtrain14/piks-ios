@@ -1502,6 +1502,30 @@ public struct SearchIndexSyncResponse: Codable, Sendable {
     public let hasMore: Bool
 }
 
+public struct PeopleSyncResponse: Codable, Sendable {
+    public let synced: Bool
+    public let encryptedBlobB64: String?
+    public let ivB64: String?
+    public let updatedAt: String?
+
+    enum CodingKeys: String, CodingKey {
+        case synced, encryptedBlobB64, ivB64, updatedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        synced = try c.decodeIfPresent(Bool.self, forKey: .synced) ?? false
+        encryptedBlobB64 = try c.decodeIfPresent(String.self, forKey: .encryptedBlobB64)
+        ivB64 = try c.decodeIfPresent(String.self, forKey: .ivB64)
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt)
+    }
+}
+
+public struct PeopleSyncPutResponse: Codable, Sendable {
+    public let ok: Bool
+    public let updatedAt: String
+}
+
 public struct CloudSubscriptionPlan: Codable, Equatable, Sendable, Identifiable {
     public let tier: String
     public let name: String

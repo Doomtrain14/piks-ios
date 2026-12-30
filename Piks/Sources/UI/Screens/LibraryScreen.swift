@@ -745,6 +745,10 @@ private struct LibraryPeopleSubView: View {
     @State private var renameText: String = ""
     @State private var coverPickerPerson: PersonCluster? = nil
     @State private var updatingCover = false
+    @State private var fixMode = false
+    @State private var fixingMediaItem: MediaItem? = nil
+    @State private var fixNewName: String = ""
+    @State private var fixingBusy = false
     @State private var peopleCols: Int = 3
     @State private var gridWidth: CGFloat = 0
     @State private var lastPinchScale: CGFloat = 1.0
@@ -793,6 +797,7 @@ private struct LibraryPeopleSubView: View {
                 Button {
                     PiksHaptics.tap()
                     if activePerson != nil {
+                        fixMode = false
                         withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
                             selectedPerson = nil
                         }
@@ -937,31 +942,54 @@ private struct LibraryPeopleSubView: View {
                                     Text(person.name.isEmpty ? "Unnamed Person" : person.name)
                                         .font(.piks(16, weight: .bold))
                                         .foregroundStyle(c.ink)
-                                    Text("\(personPhotos.count) \(personPhotos.count == 1 ? "photo" : "photos")")
+                                    Text("\(personPhotos.count) \(personPhotos.count == 1 ? "item" : "items")")
                                         .font(.piks(12.5))
                                         .foregroundStyle(c.muted)
                                 }
                                 Spacer()
-                                Button {
-                                    PiksHaptics.tap()
-                                    coverPickerPerson = person
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Image(systemName: "person.crop.rectangle").font(.piks(12, weight: .semibold))
-                                        Text("Cover").font(.piks(12, weight: .semibold))
+                                HStack(spacing: 6) {
+                                    Button {
+                                        PiksHaptics.tap()
+                                        fixMode.toggle()
+                                    } label: {
+                                        Text(fixMode ? "Done" : "Fix Face")
+                                            .font(.piks(11.5, weight: .semibold))
+                                            .foregroundStyle(fixMode ? .white : c.ink)
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 6)
+                                            .background(fixMode ? c.accent : c.surfaceSubtle)
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(fixMode ? c.accent : c.border, lineWidth: 1))
                                     }
-                                    .foregroundStyle(c.accentInk)
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(c.accentSoft)
-                                    .clipShape(Capsule())
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        PiksHaptics.tap()
+                                        coverPickerPerson = person
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: "person.crop.rectangle").font(.piks(12, weight: .semibold))
+                                            Text("Cover").font(.piks(11.5, weight: .semibold))
+                                        }
+                                        .foregroundStyle(c.accentInk)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(c.accentSoft)
+                                        .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                             .padding(12)
                             .background(c.surface)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
+
+                            if fixMode {
+                                Text("Tap any photo or video to move it to the right person or remove it from \(person.name.isEmpty ? "this group" : person.name).")
+                                    .font(.piks(12, weight: .medium))
+                                    .foregroundStyle(c.accent)
+                            }
 
                             LazyVGrid(
                                 columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: max(2, personPhotoCols)),
@@ -977,6 +1005,23 @@ private struct LibraryPeopleSubView: View {
                                         )
                                         .aspectRatio(1, contentMode: .fill)
                                         .clipped()
+
+                                        if fixMode {
+                                            VStack {
+                                                HStack {
+                                                    Spacer()
+                                                    Text("Fix")
+                                                        .font(.piks(10, weight: .bold))
+                                                        .foregroundStyle(.white)
+                                                        .padding(.horizontal, 6)
+                                                        .padding(.vertical, 2)
+                                                        .background(c.accent)
+                                                        .clipShape(Capsule())
+                                                }
+                                                Spacer()
+                                            }
+                                            .padding(4)
+                                        }
 
                                         if item.isVideo {
                                             HStack(spacing: 2) {
@@ -1000,8 +1045,18 @@ private struct LibraryPeopleSubView: View {
                                     )
                                     .onTapGesture {
                                         PiksHaptics.tap()
-                                        vm.customLightboxItems = personPhotos
-                                        vm.lightboxIndex = idx
+                                        if fixMode {
+                                            fixNewName = ""
+                                            fixingMediaItem = item
+                                        } else {
+                                            vm.customLightboxItems = personPhotos
+                                            vm.lightboxIndex = idx
+                                        }
+                                    }
+                                    .onLongPressGesture {
+                                        PiksHaptics.tap()
+                                        fixNewName = ""
+                                        fixingMediaItem = item
                                     }
                                 }
                             }
@@ -1171,6 +1226,170 @@ private struct LibraryPeopleSubView: View {
             .animation(.spring(response: 0.34, dampingFraction: 0.86), value: activePerson?.id)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+        .sheet(item: $fixingMediaItem) { item in
+            let source = activePerson
+            let otherNamed = vm.container.faceClustering.people.filter { p in
+                !p.name.isEmpty && p.id != source?.id
+            }
+            NavigationStack {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(spacing: 12) {
+                            PiksMediaThumbView(
+                                item: item,
+                                prefetcher: vm.container.prefetcher,
+                                vaultUnlocked: vm.vault.isUnlocked(),
+                                maxPixelSize: 220
+                            )
+                            .frame(width: 56, height: 56)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
+
+                            Text("Move this item to the right person or remove it from \(source.map { $0.name.isEmpty ? "this group" : $0.name } ?? "this group").")
+                                .font(.piks(12.5))
+                                .foregroundStyle(c.muted)
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("ASSIGN TO A NEW NAME")
+                                .font(.piks(.caption2, weight: .bold))
+                                .foregroundStyle(c.subtle)
+                            TextField("Type person's name", text: $fixNewName)
+                                .font(.piks(.body))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(c.surfaceSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.borderStrong, lineWidth: 1))
+
+                            let trimmedNew = fixNewName.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmedNew.isEmpty, let src = source {
+                                PiksPrimaryButton(title: fixingBusy ? "Moving…" : "Assign to \"\(trimmedNew)\"", loading: fixingBusy) {
+                                    guard !fixingBusy else { return }
+                                    fixingBusy = true
+                                    Task {
+                                        let updated = await vm.container.faceClustering.reassignMediaFromPerson(
+                                            fromPersonId: src.id,
+                                            item: item,
+                                            targetPersonId: nil,
+                                            newPersonName: trimmedNew
+                                        )
+                                        await MainActor.run {
+                                            fixingBusy = false
+                                            if selectedPerson?.id == src.id { selectedPerson = updated }
+                                            vm.showToast("Assigned to \(trimmedNew)")
+                                            fixingMediaItem = nil
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !otherNamed.isEmpty, let src = source {
+                            Text("OR MOVE TO EXISTING PERSON")
+                                .font(.piks(.caption2, weight: .bold))
+                                .foregroundStyle(c.subtle)
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(otherNamed.enumerated()), id: \.element.id) { idx, target in
+                                    if idx > 0 {
+                                        Rectangle().fill(c.border).frame(height: 1).padding(.leading, 56)
+                                    }
+                                    Button {
+                                        guard !fixingBusy else { return }
+                                        PiksHaptics.tap()
+                                        fixingBusy = true
+                                        Task {
+                                            let updated = await vm.container.faceClustering.reassignMediaFromPerson(
+                                                fromPersonId: src.id,
+                                                item: item,
+                                                targetPersonId: target.id,
+                                                newPersonName: nil
+                                            )
+                                            await MainActor.run {
+                                                fixingBusy = false
+                                                if selectedPerson?.id == src.id { selectedPerson = updated }
+                                                vm.showToast("Moved to \(target.name)")
+                                                fixingMediaItem = nil
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            if let img = UIImage(contentsOfFile: target.cropPath) {
+                                                Image(uiImage: img)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(width: 36, height: 36)
+                                                    .clipShape(Circle())
+                                                    .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                                            }
+                                            Text(target.name)
+                                                .font(.piks(.subheadline, weight: .semibold))
+                                                .foregroundStyle(c.ink)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Text("Move")
+                                                .font(.piks(.caption2, weight: .bold))
+                                                .foregroundStyle(c.accentInk)
+                                                .padding(.horizontal, 9)
+                                                .padding(.vertical, 4)
+                                                .background(c.accentSoft)
+                                                .clipShape(Capsule())
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 9)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(fixingBusy)
+                                }
+                            }
+                            .background(c.surfaceRaised)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
+                        }
+
+                        if let src = source {
+                            Rectangle().fill(c.border).frame(height: 1)
+                            PiksPrimaryButton(
+                                title: "Not \(src.name.isEmpty ? "this person" : src.name) (Remove)",
+                                icon: "person.badge.minus",
+                                danger: true
+                            ) {
+                                guard !fixingBusy else { return }
+                                fixingBusy = true
+                                Task {
+                                    let updated = await vm.container.faceClustering.reassignMediaFromPerson(
+                                        fromPersonId: src.id,
+                                        item: item,
+                                        targetPersonId: nil,
+                                        newPersonName: nil
+                                    )
+                                    await MainActor.run {
+                                        fixingBusy = false
+                                        if selectedPerson?.id == src.id { selectedPerson = updated }
+                                        vm.showToast("Removed from \(src.name.isEmpty ? "group" : src.name)")
+                                        fixingMediaItem = nil
+                                    }
+                                }
+                            }
+                            .disabled(fixingBusy)
+                        }
+                    }
+                    .padding(16)
+                }
+                .background(c.surface)
+                .navigationTitle("Fix Person Assignment")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { fixingMediaItem = nil }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
+        }
         .sheet(item: $coverPickerPerson) { target in
             let idSet = Set(target.mediaIds)
             let choices = knownMedia.filter { idSet.contains($0.id) }
@@ -1292,7 +1511,7 @@ private struct LibraryPeopleSubView: View {
                                     Button {
                                         PiksHaptics.tap()
                                         let beforeCount = vm.container.faceClustering.people.count
-                                        let merged = vm.container.faceClustering.renamePerson(id: target.id, name: suggestion.name)
+                                        let merged = vm.container.faceClustering.renamePerson(id: target.id, name: suggestion.name, knownLibraryItems: knownMedia)
                                         if let merged {
                                             if selectedPerson?.id == target.id { selectedPerson = merged }
                                             if vm.container.faceClustering.people.count < beforeCount {
@@ -1342,7 +1561,7 @@ private struct LibraryPeopleSubView: View {
 
                         PiksPrimaryButton(title: willMerge ? "Merge & Save" : "Save") {
                             let beforeCount = vm.container.faceClustering.people.count
-                            let updated = vm.container.faceClustering.renamePerson(id: target.id, name: renameText)
+                            let updated = vm.container.faceClustering.renamePerson(id: target.id, name: renameText, knownLibraryItems: knownMedia)
                             if let updated {
                                 if selectedPerson?.id == target.id { selectedPerson = updated }
                                 if !updated.name.isEmpty && vm.container.faceClustering.people.count < beforeCount {

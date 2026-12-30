@@ -446,6 +446,24 @@ public final class PiksApiClient: @unchecked Sendable {
         let _: OkResponse = try await requestJSON(method: "DELETE", path: "/api/media/search-index")
     }
 
+    // MARK: - Zero-Knowledge Encrypted People Sync
+
+    public func getPeopleSync() async throws -> PeopleSyncResponse {
+        try await requestJSON(method: "GET", path: "/api/media/people-sync")
+    }
+
+    public func putPeopleSync(encryptedBlobB64: String, ivB64: String) async throws -> PeopleSyncPutResponse {
+        try await requestJSONDict(
+            method: "PUT",
+            path: "/api/media/people-sync",
+            body: ["encryptedBlobB64": encryptedBlobB64, "ivB64": ivB64]
+        )
+    }
+
+    public func deletePeopleSync() async throws {
+        let _: OkResponse = try await requestJSON(method: "DELETE", path: "/api/media/people-sync")
+    }
+
     public func getTimelineBuckets() async throws -> [TimelineBucket] {
         let resp: TimelineBucketsResponse = try await requestJSON(method: "GET", path: "/api/media/timeline-buckets")
         return resp.buckets

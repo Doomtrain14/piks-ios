@@ -736,15 +736,22 @@ public final class PiksViewModel {
         openSettingsNonce += 1
     }
 
-    public func regroupPeopleNow() {
+    public func regroupPeopleNow(preserveNamed: Bool = true) {
         var seen = Set<String>()
         var all: [MediaItem] = []
         for item in items + placesItems {
             if seen.insert(item.id).inserted { all.append(item) }
         }
-        guard !all.isEmpty else { return }
-        container.faceClustering.scanLibrary(items: all, forceRescan: true)
-        showToast("Re-grouping People with updated settings…")
+        guard !all.isEmpty else {
+            showToast("Open Photos first so your library is loaded")
+            return
+        }
+        container.faceClustering.scanLibrary(items: all, forceRescan: true, preserveNamed: preserveNamed)
+        showToast(
+            preserveNamed
+                ? "Re-grouping unnamed faces while keeping your named people…"
+                : "Starting fresh and re-detecting all faces…"
+        )
     }
 
     public var namedPeople: [PersonCluster] {
@@ -1616,6 +1623,7 @@ public final class PiksViewModel {
         container.vaultManager.resetOnLogout()
         container.backupCoordinator.cancelActiveUploads()
         container.smartSearch.stopIndexing()
+        container.faceClustering.clearAll(alsoClearServer: false)
         container.database.clearSearchIndex()
         settings.setSmartSearchLastSyncIso("")
         smartSearchHits = []

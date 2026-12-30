@@ -119,6 +119,7 @@ public final class AppContainer: @unchecked Sendable {
         )
         self.faceClustering = FaceClusteringEngine(
             api: api,
+            vault: vaultManager,
             prefetcher: prefetcher,
             smartSearch: smartSearch,
             settings: settingsStore

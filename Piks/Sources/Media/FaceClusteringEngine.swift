@@ -14,6 +14,8 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
     public var exemplars: [[Float]]
     public var upperEmbedding: [Float]
     public var customCover: Bool
+    /// Spatial per-face identifiers ("<mediaId>@<cx20>_<cy20>") so multi-person photos/videos keep other distinct faces separate.
+    public var faceKeys: [String]
 
     public var photoCount: Int { mediaIds.count }
 
@@ -26,7 +28,8 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         embeddingKind: String = "clip",
         exemplars: [[Float]] = [],
         upperEmbedding: [Float] = [],
-        customCover: Bool = false
+        customCover: Bool = false,
+        faceKeys: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -37,10 +40,11 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         self.exemplars = exemplars
         self.upperEmbedding = upperEmbedding
         self.customCover = customCover
+        self.faceKeys = faceKeys
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, cropPath, mediaIds, embedding, embeddingKind, exemplars, upperEmbedding, customCover
+        case id, name, cropPath, mediaIds, embedding, embeddingKind, exemplars, upperEmbedding, customCover, faceKeys
     }
 
     public init(from decoder: Decoder) throws {
@@ -54,6 +58,7 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         exemplars = try c.decodeIfPresent([[Float]].self, forKey: .exemplars) ?? []
         upperEmbedding = try c.decodeIfPresent([Float].self, forKey: .upperEmbedding) ?? []
         customCover = try c.decodeIfPresent(Bool.self, forKey: .customCover) ?? false
+        faceKeys = try c.decodeIfPresent([String].self, forKey: .faceKeys) ?? []
     }
 }
 
@@ -134,7 +139,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         lock.withLock {
             scannedIds = Set(decoded.scannedMediaIds)
             clusters = valid
-            removedCrops = enforceNamedPhotoExclusivityLocked()
+            removedCrops = enforceNamedFaceExclusivityLocked()
         }
         for path in removedCrops { try? FileManager.default.removeItem(atPath: path) }
         publishPeople()
@@ -166,13 +171,14 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         Task { @MainActor in self.people = sorted }
     }
 
-    /// Guarantees that any photo already assigned to a named person NEVER appears inside an unnamed cluster.
-    private func enforceNamedPhotoExclusivityLocked() -> [String] {
-        var namedMediaIds = Set<String>()
-        for c in clusters where !c.name.isEmpty {
-            namedMediaIds.formUnion(c.mediaIds)
-        }
-        guard !namedMediaIds.isEmpty else { return [] }
+    /// Per-face exclusivity: ensures a specific face already assigned to a named person NEVER
+    /// appears inside an unnamed cluster, while keeping OTHER distinct people in the same group photo or video!
+    private func enforceNamedFaceExclusivityLocked() -> [String] {
+        let namedClusters = clusters.filter { !$0.name.isEmpty }
+        guard !namedClusters.isEmpty else { return [] }
+
+        var namedFaceKeys = Set<String>()
+        for nc in namedClusters { namedFaceKeys.formUnion(nc.faceKeys) }
 
         var cropsToDelete: [String] = []
         var kept: [PersonCluster] = []
@@ -181,16 +187,57 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 kept.append(c)
                 continue
             }
-            if c.mediaIds.contains(where: { namedMediaIds.contains($0) }) {
-                let remaining = c.mediaIds.filter { !namedMediaIds.contains($0) }
-                if remaining.isEmpty {
-                    cropsToDelete.append(c.cropPath)
+            if !c.faceKeys.isEmpty {
+                let remainingKeys = c.faceKeys.filter { !namedFaceKeys.contains($0) }
+                if remainingKeys.count != c.faceKeys.count {
+                    var seenIds = Set<String>()
+                    var remainingMedia: [String] = []
+                    for fk in remainingKeys {
+                        let mid = String(fk.split(separator: "@", maxSplits: 1).first ?? "")
+                        if !mid.isEmpty && seenIds.insert(mid).inserted {
+                            remainingMedia.append(mid)
+                        }
+                    }
+                    if remainingMedia.isEmpty {
+                        cropsToDelete.append(c.cropPath)
+                    } else {
+                        c.mediaIds = remainingMedia
+                        c.faceKeys = remainingKeys
+                        kept.append(c)
+                    }
                 } else {
-                    c.mediaIds = remaining
                     kept.append(c)
                 }
             } else {
-                kept.append(c)
+                // Legacy unnamed cluster without spatial faceKeys: only strip a shared photo if
+                // this unnamed face's embedding actually matches the named person on that photo.
+                let exU = c.exemplars.isEmpty ? [c.embedding] : c.exemplars
+                let remainingMedia = c.mediaIds.filter { mid in
+                    !namedClusters.contains { nc in
+                        guard nc.mediaIds.contains(mid),
+                              nc.embeddingKind == c.embeddingKind,
+                              nc.embedding.count == c.embedding.count else { return false }
+                        let thresh: Float = (c.embeddingKind == "clip") ? 0.72 : 0.83
+                        let exN = nc.exemplars.isEmpty ? [nc.embedding] : nc.exemplars
+                        var maxSim: Float = 0
+                        for vn in exN {
+                            for vu in exU where vn.count == vu.count {
+                                maxSim = max(maxSim, cosine(vn, vu))
+                            }
+                        }
+                        return maxSim >= thresh
+                    }
+                }
+                if remainingMedia.count != c.mediaIds.count {
+                    if remainingMedia.isEmpty {
+                        cropsToDelete.append(c.cropPath)
+                    } else {
+                        c.mediaIds = remainingMedia
+                        kept.append(c)
+                    }
+                } else {
+                    kept.append(c)
+                }
             }
         }
         clusters = kept
@@ -237,6 +284,9 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 for mid in u.mediaIds where !named.mediaIds.contains(mid) {
                     named.mediaIds.append(mid)
                 }
+                for fk in u.faceKeys where !named.faceKeys.contains(fk) {
+                    named.faceKeys.append(fk)
+                }
                 named.embedding = averageNormalized(named.embedding, u.embedding)
                 named.exemplars = combineExemplars(exN, exU, sameKind: true, maxCount: 12)
                 if !named.upperEmbedding.isEmpty && named.upperEmbedding.count == u.upperEmbedding.count {
@@ -278,11 +328,14 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 var target = clusters[targetIdx]
                 var mergedMedia = target.mediaIds
                 for mid in current.mediaIds where !mergedMedia.contains(mid) { mergedMedia.append(mid) }
+                var mergedKeys = target.faceKeys
+                for fk in current.faceKeys where !mergedKeys.contains(fk) { mergedKeys.append(fk) }
                 let sameKind = target.embeddingKind == current.embeddingKind
                 let exA = target.exemplars.isEmpty ? [target.embedding] : target.exemplars
                 let exB = current.exemplars.isEmpty ? [current.embedding] : current.exemplars
                 target.name = trimmed
                 target.mediaIds = mergedMedia
+                target.faceKeys = mergedKeys
                 target.exemplars = combineExemplars(exA, exB, sameKind: sameKind, maxCount: 12)
                 if !target.customCover && current.customCover {
                     cropsToDelete.append(target.cropPath)
@@ -309,7 +362,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
 
             if !trimmed.isEmpty, let namedId = result?.id {
                 cropsToDelete.append(contentsOf: pullMatchingUnnamedIntoNamedLocked(namedId: namedId, thresholds: thresholds))
-                cropsToDelete.append(contentsOf: enforceNamedPhotoExclusivityLocked())
+                cropsToDelete.append(contentsOf: enforceNamedFaceExclusivityLocked())
                 result = clusters.first(where: { $0.id == namedId }) ?? result
             }
         }
@@ -473,18 +526,17 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             guard let self else { return }
             defer { self.scanTask = nil }
             if forceRescan {
-                // Preserve user-named people (names, custom covers, verified photos, and learned exemplars)
-                // as guiding anchors; clear only unnamed clusters so naming actively improves re-grouping!
+                // Preserve user-named people (names, custom covers, verified photos/faces, and learned exemplars)
+                // as guiding anchors; clear unnamed clusters & scannedIds so multi-person photos/videos still
+                // recognize all other distinct unnamed faces without duplicating the already-named person!
                 var keptCropPaths = Set<String>()
                 self.lock.withLock {
                     let namedAnchors = self.clusters.filter { !$0.name.isEmpty }
                     self.clusters = namedAnchors
-                    var anchoredMediaIds = Set<String>()
                     for anchor in namedAnchors {
                         keptCropPaths.insert(anchor.cropPath)
-                        anchoredMediaIds.formUnion(anchor.mediaIds)
                     }
-                    self.scannedIds = anchoredMediaIds
+                    self.scannedIds.removeAll()
                 }
                 if let files = try? FileManager.default.contentsOfDirectory(at: self.cropsDir, includingPropertiesForKeys: nil) {
                     for f in files where !keptCropPaths.contains(f.path) {
@@ -492,11 +544,12 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                     }
                 }
             }
+            // Include BOTH photos AND videos (video thumbnails are decrypted & decoded locally)
             let pending: [MediaItem] = self.lock.withLock {
-                Array(items.filter { !$0.isVideo && !self.scannedIds.contains($0.id) }.prefix(400))
+                Array(items.filter { !self.scannedIds.contains($0.id) }.prefix(400))
             }
             if pending.isEmpty {
-                let removed = self.lock.withLock { self.enforceNamedPhotoExclusivityLocked() }
+                let removed = self.lock.withLock { self.enforceNamedFaceExclusivityLocked() }
                 for p in removed { try? FileManager.default.removeItem(atPath: p) }
                 self.publishPeople()
                 return
@@ -514,6 +567,11 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                    let cgImg = thumb.cgImage {
                     let boxes = self.detectFaceBoxes(cgImage: cgImg)
                     for (fIdx, box) in boxes.prefix(6).enumerated() {
+                        // Vision box uses bottom-left origin; convert Y to top-left for consistent spatial key
+                        let cx = max(0, min(20, Int((box.midX * 20.0).rounded(.down))))
+                        let cy = max(0, min(20, Int(((1.0 - box.midY) * 20.0).rounded(.down))))
+                        let faceKey = "\(item.id)@\(cx)_\(cy)"
+
                         guard let cropCG = self.cropFace(cgImage: cgImg, normalizedBox: box, padRatio: 0.28) else { continue }
                         // Stage 1b: reject clearly unnatural bright neon plastic/toy faces even without CLIP
                         if self.hasUnnaturalNeonPlasticColors(cgImage: cropCG) { continue }
@@ -545,6 +603,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         }
                         self.assignFace(
                             mediaId: item.id,
+                            faceKey: faceKey,
                             faceIdx: fIdx,
                             cropCG: cropCG,
                             vec: vec,
@@ -568,7 +627,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
             if thresholds.allowConsolidate {
                 self.consolidateSimilarClusters(thresholds: thresholds)
             }
-            let cleanupCrops = self.lock.withLock { self.enforceNamedPhotoExclusivityLocked() }
+            let cleanupCrops = self.lock.withLock { self.enforceNamedFaceExclusivityLocked() }
             for p in cleanupCrops { try? FileManager.default.removeItem(atPath: p) }
             self.savePersistedStore()
             self.publishPeople()
@@ -695,6 +754,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
 
     private func assignFace(
         mediaId: String,
+        faceKey: String,
         faceIdx: Int,
         cropCG: CGImage,
         vec: [Float],
@@ -736,24 +796,26 @@ public final class FaceClusteringEngine: @unchecked Sendable {
 
         var handled = false
         lock.withLock {
-            let isAlreadyNamedPhoto = clusters.contains { !$0.name.isEmpty && $0.mediaIds.contains(mediaId) }
+            // If this exact face in this photo/video is already claimed by a named person, do not duplicate it
+            if clusters.contains(where: { !$0.name.isEmpty && $0.faceKeys.contains(faceKey) }) {
+                handled = true
+                return
+            }
 
             // Pass 1: Match user-named people first so naming actively guides future grouping
             let namedIdx = findBestMatchLocked(namedOnly: true)
             let chosenIdx: Int
             if namedIdx >= 0 {
                 chosenIdx = namedIdx
-            } else if isAlreadyNamedPhoto {
-                // Photo is already assigned to a named person: NEVER put it into an unnamed cluster
-                handled = true
-                return
             } else {
+                // Pass 2: Distinct other people in the same photo/video are still recognized as unnamed!
                 chosenIdx = findBestMatchLocked(namedOnly: false)
             }
 
             if chosenIdx >= 0 {
                 var ex = clusters[chosenIdx]
                 if !ex.mediaIds.contains(mediaId) { ex.mediaIds.append(mediaId) }
+                if !ex.faceKeys.contains(faceKey) { ex.faceKeys.append(faceKey) }
                 let n = Float(max(1, ex.mediaIds.count))
                 var avg = [Float](repeating: 0, count: vec.count)
                 var sumSq: Float = 0
@@ -786,7 +848,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         if let jpg = UIImage(cgImage: cropCG).jpegData(compressionQuality: 0.86),
            (try? jpg.write(to: outURL, options: .atomic)) != nil {
             lock.withLock {
-                if clusters.contains(where: { !$0.name.isEmpty && $0.mediaIds.contains(mediaId) }) {
+                if clusters.contains(where: { !$0.name.isEmpty && $0.faceKeys.contains(faceKey) }) {
                     try? FileManager.default.removeItem(at: outURL)
                     return
                 }
@@ -799,7 +861,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         embedding: vec,
                         embeddingKind: kind,
                         exemplars: [vec],
-                        upperEmbedding: upperVec
+                        upperEmbedding: upperVec,
+                        faceKeys: [faceKey]
                     )
                 )
             }
@@ -842,6 +905,9 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                             if primary.name.isEmpty { primary.name = secondary.name }
                             for mid in secondary.mediaIds where !primary.mediaIds.contains(mid) {
                                 primary.mediaIds.append(mid)
+                            }
+                            for fk in secondary.faceKeys where !primary.faceKeys.contains(fk) {
+                                primary.faceKeys.append(fk)
                             }
                             primary.embedding = averageNormalized(primary.embedding, secondary.embedding)
                             primary.exemplars = combineExemplars(exA, exB, sameKind: true)

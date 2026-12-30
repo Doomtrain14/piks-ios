@@ -39,6 +39,8 @@
 	<false/>
 	<key>PiksCloudURL</key>
 	<string>$(PIKS_CLOUD_URL)</string>
+	<key>GoogleIOSClientID</key>
+	<string>$(GOOGLE_IOS_CLIENT_ID)</string>
 	<key>UIAppFonts</key>
 	<array>
 		<string>outfit_variable.ttf</string>

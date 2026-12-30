@@ -104,11 +104,11 @@ public final class PiksApiClient: @unchecked Sendable {
     // MARK: - Health & Auth
 
     public func getHealth(overrideBaseUrl: String? = nil) async throws -> HealthResponse {
-        try await requestJSON(method: "GET", path: "/api/health", overrideBaseUrl: overrideBaseUrl)
+        try await requestJSON(method: "GET", path: "/api/health", overrideBaseUrl: overrideBaseUrl, timeoutInterval: 10)
     }
 
     public func getSetupStatus(overrideBaseUrl: String? = nil) async throws -> SetupStatusResponse {
-        try await requestJSON(method: "GET", path: "/api/auth/setup-status", overrideBaseUrl: overrideBaseUrl)
+        try await requestJSON(method: "GET", path: "/api/auth/setup-status", overrideBaseUrl: overrideBaseUrl, timeoutInterval: 10)
     }
 
     public func getLoginParams(username: String, overrideBaseUrl: String? = nil) async throws -> LoginParamsResponse {
@@ -189,6 +189,12 @@ public final class PiksApiClient: @unchecked Sendable {
         if let nonce, !nonce.isEmpty { body["nonce"] = nonce }
         if let displayName, !displayName.isEmpty { body["displayName"] = displayName }
         return try await requestJSONDict(method: "POST", path: "/api/auth/oauth/apple", body: body)
+    }
+
+    public func oauthGoogle(idToken: String, displayName: String?) async throws -> OAuthAuthResponse {
+        var body: [String: Any] = ["idToken": idToken]
+        if let displayName, !displayName.isEmpty { body["displayName"] = displayName }
+        return try await requestJSONDict(method: "POST", path: "/api/auth/oauth/google", body: body)
     }
 
     public func verifyApplePurchase(signedTransaction: String) async throws -> AppleVerifyPurchaseResponse {
@@ -1371,11 +1377,15 @@ public final class PiksApiClient: @unchecked Sendable {
         method: String,
         path: String,
         queryItems: [URLQueryItem] = [],
-        overrideBaseUrl: String? = nil
+        overrideBaseUrl: String? = nil,
+        timeoutInterval: TimeInterval? = nil
     ) async throws -> T {
         let url = try buildURL(path: path, queryItems: queryItems, overrideBaseUrl: overrideBaseUrl)
         var req = URLRequest(url: url)
         req.httpMethod = method
+        if let timeoutInterval {
+            req.timeoutInterval = timeoutInterval
+        }
         attachCookies(to: &req)
         return try await executeAndParse(req)
     }

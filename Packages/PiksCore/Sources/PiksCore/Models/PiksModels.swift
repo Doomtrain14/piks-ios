@@ -1539,6 +1539,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     public let cloudMode: Bool
     public let oauthProviders: [String]
     public let appleServiceId: String?
+    public let googleClientId: String?
+    public let googleIosClientId: String?
     public let freeQuotaBytes: Int64
     public let defaultUserQuotaBytes: Int64
     public let requireEncryption: Bool
@@ -1578,7 +1580,7 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, freeQuotaBytes, defaultUserQuotaBytes, requireEncryption, plans
+        case needsSetup, allowRegistration, cloudMode, oauthProviders, appleServiceId, googleClientId, googleIosClientId, freeQuotaBytes, defaultUserQuotaBytes, requireEncryption, plans
     }
 
     public init(
@@ -1587,6 +1589,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         cloudMode: Bool = false,
         oauthProviders: [String] = [],
         appleServiceId: String? = nil,
+        googleClientId: String? = nil,
+        googleIosClientId: String? = nil,
         freeQuotaBytes: Int64 = 0,
         defaultUserQuotaBytes: Int64 = 0,
         requireEncryption: Bool = true,
@@ -1597,6 +1601,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         self.cloudMode = cloudMode
         self.oauthProviders = oauthProviders
         self.appleServiceId = appleServiceId
+        self.googleClientId = googleClientId
+        self.googleIosClientId = googleIosClientId
         self.freeQuotaBytes = freeQuotaBytes
         self.defaultUserQuotaBytes = defaultUserQuotaBytes
         self.requireEncryption = requireEncryption
@@ -1610,6 +1616,8 @@ public struct SetupStatusResponse: Codable, Equatable, Sendable {
         cloudMode = try c.decodeIfPresent(Bool.self, forKey: .cloudMode) ?? false
         oauthProviders = try c.decodeIfPresent([String].self, forKey: .oauthProviders) ?? []
         appleServiceId = try c.decodeIfPresent(String.self, forKey: .appleServiceId)
+        googleClientId = try c.decodeIfPresent(String.self, forKey: .googleClientId)
+        googleIosClientId = try c.decodeIfPresent(String.self, forKey: .googleIosClientId)
         freeQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .freeQuotaBytes) ?? 0
         defaultUserQuotaBytes = try c.decodeIfPresent(Int64.self, forKey: .defaultUserQuotaBytes) ?? 0
         requireEncryption = try c.decodeIfPresent(Bool.self, forKey: .requireEncryption) ?? true

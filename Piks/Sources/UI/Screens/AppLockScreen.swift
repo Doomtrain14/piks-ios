@@ -9,6 +9,7 @@ public struct AppLockScreen: View {
     @State private var errorMessage: String? = nil
     @State private var shakeOffset: CGFloat = 0
     @State private var unlockedAnim: Bool = false
+    @State private var bioRunning: Bool = false
 
     private var expectedLen: Int {
         let saved = vm.container.appLockManager.getPinLength()
@@ -130,6 +131,10 @@ public struct AppLockScreen: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             if canBio {
+                // Wait briefly if scene is still finishing foreground transition so Face ID never system-cancels
+                if UIApplication.shared.applicationState != .active {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                }
                 await triggerBiometrics()
             }
         }
@@ -168,6 +173,9 @@ public struct AppLockScreen: View {
         guard !unlockedAnim else { return }
         unlockedAnim = true
         errorMessage = nil
+        // Clear any stale background timer immediately BEFORE the 570ms unlock animation
+        // so Face ID modal dismissal can never re-lock the app.
+        vm.container.appLockManager.markUnlockedNow()
         PiksHaptics.success()
         vm.container.appLockManager.playUnlockChime()
         Task {
@@ -196,7 +204,9 @@ public struct AppLockScreen: View {
     }
 
     private func triggerBiometrics() async {
-        guard !unlockedAnim else { return }
+        guard !unlockedAnim, !bioRunning else { return }
+        bioRunning = true
+        defer { bioRunning = false }
         let ok = await vm.container.appLockManager.authenticateBiometrics(reason: "Unlock Piks")
         if ok {
             completeUnlock()

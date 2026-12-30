@@ -233,7 +233,10 @@ public final class PiksViewModel {
     public var serverConnected = false
     public var serverConnecting = false
     public var serverError: String? = nil
+    public var lastCheckedServerUrl = ""
+    public var serverCheckLatencyMs: Int? = nil
     public var setupStatus: SetupStatusResponse? = nil
+    @ObservationIgnored public let googleOAuth = GoogleOAuthSession()
     public var authSubmitting = false
     public var authError: String? = nil
     public var user: UserProfile? = nil
@@ -1007,15 +1010,14 @@ public final class PiksViewModel {
         endBackgroundStreamTask()
         let lockCfg = settings.appLockSettings
         let appLockActive = lockCfg.enabled && container.appLockManager.hasPin()
-        if appLockActive && container.appLockManager.shouldLockOnForeground(timeoutSeconds: lockCfg.timeoutSeconds) {
+        // App Lock is strictly governed by the user's configured App Lock timer (never by legacy Vault auto-lock)
+        if appLockActive && !isAppLocked && container.appLockManager.shouldLockOnForeground(timeoutSeconds: lockCfg.timeoutSeconds) {
             vault.lockVault()
             isAppLocked = true
         }
-        if vault.checkAutoLockExpiration() {
+        if !appLockActive && vault.checkAutoLockExpiration() {
             refreshCacheStats()
-            if appLockActive {
-                isAppLocked = true
-            } else if vault.hasPersistedDeviceVaultKey() {
+            if vault.hasPersistedDeviceVaultKey() {
                 if vault.unlockFromAppLockLink() {
                     onVaultUnlocked()
                 }
@@ -1044,7 +1046,10 @@ public final class PiksViewModel {
     public func onAppBackgrounded() {
         isAppActive = false
         keepRealtimeStreamBriefly()
-        container.appLockManager.onAppBackgrounded()
+        // Never stamp a background timer if the app is already locked (or while a biometric prompt is open)
+        if !isAppLocked {
+            container.appLockManager.onAppBackgrounded()
+        }
         container.backupCoordinator.extendExecutionOnAppBackground()
     }
 
@@ -1328,28 +1333,90 @@ public final class PiksViewModel {
     public func connectServer(_ rawUrl: String) async {
         let normalized = SettingsStore.normalizeServerUrl(rawUrl)
         guard !normalized.isEmpty else {
-            serverError = "Enter your Piks server URL"
+            serverConnected = false
+            lastCheckedServerUrl = ""
+            serverCheckLatencyMs = nil
+            serverError = "Enter a valid server URL (e.g. https://photos.example.com)"
             return
         }
         serverConnecting = true
         serverError = nil
+        serverCheckLatencyMs = nil
         defer { serverConnecting = false }
 
+        let startTime = ContinuousClock.now
         do {
             _ = try await container.api.getHealth(overrideBaseUrl: normalized)
+            let status = try await container.api.getSetupStatus(overrideBaseUrl: normalized)
+            let elapsed = startTime.duration(to: ContinuousClock.now)
+            let ms = max(1, Int(elapsed.components.seconds * 1000) + Int(elapsed.components.attoseconds / 1_000_000_000_000_000))
             settings.setServerUrl(normalized)
             serverUrl = normalized
             serverConnected = true
             serverUnreachable = false
-            setupStatus = try? await container.api.getSetupStatus(overrideBaseUrl: normalized)
-            container.diagnostics.log("Auth", "Connected to \(PiksCoreInfo.displayServerLabel(for: normalized))")
+            lastCheckedServerUrl = normalized
+            serverCheckLatencyMs = ms
+            setupStatus = status
+            container.diagnostics.log("Auth", "Connected to \(PiksCoreInfo.displayServerLabel(for: normalized)) in \(ms)ms")
         } catch {
             serverConnected = false
+            lastCheckedServerUrl = normalized
+            serverCheckLatencyMs = nil
             if PiksCoreInfo.isCloudServerURL(normalized) {
                 serverError = "Couldn't reach Piks Cloud right now. Check your connection and try again."
             } else {
-                serverError = "Could not reach Piks server: \(error.localizedDescription)"
+                let nsErr = error as NSError
+                if nsErr.domain == NSURLErrorDomain {
+                    switch nsErr.code {
+                    case NSURLErrorTimedOut:
+                        serverError = "Connection timed out reaching \(normalized). Check the URL, port, and firewall."
+                    case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+                        serverError = "Could not find host for \(normalized). Check the domain name or IP address."
+                    case NSURLErrorCannotConnectToHost:
+                        serverError = "Connection refused by \(normalized). Make sure your Piks server is running."
+                    case NSURLErrorSecureConnectionFailed, NSURLErrorServerCertificateUntrusted, NSURLErrorServerCertificateHasBadDate:
+                        serverError = "SSL/TLS error connecting to \(normalized). Check your HTTPS certificate or try http:// on LAN."
+                    default:
+                        serverError = "Could not reach \(normalized): \(error.localizedDescription)"
+                    }
+                } else {
+                    serverError = "Could not reach Piks server: \(error.localizedDescription)"
+                }
             }
+        }
+    }
+
+    public func signInWithGoogle(serverUrl rawUrl: String? = nil) async {
+        authSubmitting = true
+        authError = nil
+        defer { authSubmitting = false }
+        let targetUrl = SettingsStore.normalizeServerUrl(rawUrl ?? PiksCoreInfo.defaultCloudURL)
+        guard !targetUrl.isEmpty else {
+            authError = "Enter a valid server URL first."
+            return
+        }
+        let clientID = await MainActor.run {
+            GoogleOAuthSession.resolveIOSClientID(serverProvided: setupStatus?.googleIosClientId)
+        }
+        guard !clientID.isEmpty else {
+            authError = "Google Sign-In is not configured on this server yet (missing GOOGLE_IOS_CLIENT_ID)."
+            return
+        }
+        container.appLockManager.suppressNextLockOnce()
+        do {
+            let idToken = try await googleOAuth.signIn(clientID: clientID)
+            if targetUrl != serverUrl || !serverConnected {
+                settings.setServerUrl(targetUrl)
+                serverUrl = targetUrl
+            }
+            let resp = try await container.api.oauthGoogle(idToken: idToken, displayName: nil)
+            serverConnected = true
+            await onAuthenticated(resp.user)
+        } catch let oauthErr as PiksOAuthError {
+            if case .cancelled = oauthErr { return }
+            authError = oauthErr.localizedDescription
+        } catch {
+            authError = error.localizedDescription
         }
     }
 
@@ -3670,6 +3737,7 @@ public final class PiksViewModel {
     }
 
     public func unlockAppLockSuccess(playChime: Bool = true) {
+        container.appLockManager.markUnlockedNow()
         if playChime {
             container.appLockManager.playUnlockChime()
         }
@@ -3769,6 +3837,7 @@ public final class PiksViewModel {
 
     public func purchaseCloudPlan(tier: String, yearly: Bool) async {
         guard let pid = PiksCloudProductID.productId(tier: tier, yearly: yearly) else { return }
+        container.appLockManager.suppressNextLockOnce()
         let ok = await billing.purchase(productId: pid, userUUIDString: user?.id)
         if ok {
             PiksHaptics.success()

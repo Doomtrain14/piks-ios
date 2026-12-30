@@ -15,7 +15,9 @@ public final class AppLockManager: @unchecked Sendable {
     private var chimePlayer: AVAudioPlayer? = nil
     /// Uses `ContinuousClock` (`mach_continuous_time`), which advances even while the iPhone is asleep.
     private var backgroundedAt: ContinuousClock.Instant? = nil
-    private var suppressNextBackgroundLock = false
+    private var suppressUntil: ContinuousClock.Instant? = nil
+    private var biometricPromptActive: Bool = false
+    private var lastUnlockedAt: ContinuousClock.Instant? = nil
 
     public init(keychain: KeychainHelper) {
         self.keychain = keychain
@@ -79,6 +81,17 @@ public final class AppLockManager: @unchecked Sendable {
         var err: NSError?
         guard ctx.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &err) else {
             return false
+        }
+        // Guard against Face ID system modal causing scenePhase transitions to stamp backgroundedAt
+        lock.lock()
+        biometricPromptActive = true
+        backgroundedAt = nil
+        lock.unlock()
+        defer {
+            lock.lock()
+            biometricPromptActive = false
+            backgroundedAt = nil
+            lock.unlock()
         }
         do {
             return try await ctx.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: reason)
@@ -163,33 +176,61 @@ public final class AppLockManager: @unchecked Sendable {
         return data
     }
 
-    public func suppressNextLockOnce() {
+    /// Temporarily suppresses background locking while an external system sheet/OAuth/picker runs.
+    /// Automatically expires after `windowSeconds` if the flow didn't trigger `.background`.
+    public func suppressNextLockOnce(windowSeconds: Int = 90) {
         lock.lock()
-        suppressNextBackgroundLock = true
+        suppressUntil = ContinuousClock.now.advanced(by: .seconds(max(5, windowSeconds)))
+        lock.unlock()
+    }
+
+    /// Clears any stale background timestamp and starts a 2.5s post-unlock grace window so
+    /// Face ID sheet dismissal or lifecycle bounce can never immediately re-lock the app.
+    public func markUnlockedNow() {
+        lock.lock()
+        backgroundedAt = nil
+        biometricPromptActive = false
+        lastUnlockedAt = ContinuousClock.now
         lock.unlock()
     }
 
     public func onAppBackgrounded() {
         lock.lock()
         defer { lock.unlock() }
-        if suppressNextBackgroundLock {
+        let now = ContinuousClock.now
+        if biometricPromptActive {
             backgroundedAt = nil
             return
         }
-        backgroundedAt = ContinuousClock.now
+        if let until = suppressUntil, now < until {
+            backgroundedAt = nil
+            return
+        }
+        backgroundedAt = now
     }
 
     public func shouldLockOnForeground(timeoutSeconds: Int) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        if suppressNextBackgroundLock {
-            suppressNextBackgroundLock = false
+        let now = ContinuousClock.now
+        if biometricPromptActive {
+            backgroundedAt = nil
+            return false
+        }
+        if let until = suppressUntil {
+            suppressUntil = nil
+            if now < until {
+                backgroundedAt = nil
+                return false
+            }
+        }
+        if let unlockedAt = lastUnlockedAt, unlockedAt.duration(to: now) < .milliseconds(2500) {
             backgroundedAt = nil
             return false
         }
         guard let bgAt = backgroundedAt else { return false }
         backgroundedAt = nil
-        let elapsed = bgAt.duration(to: ContinuousClock.now)
+        let elapsed = bgAt.duration(to: now)
         return elapsed >= .seconds(max(0, timeoutSeconds))
     }
 }

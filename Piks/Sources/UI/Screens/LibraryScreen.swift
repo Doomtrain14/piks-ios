@@ -968,14 +968,30 @@ private struct LibraryPeopleSubView: View {
                                 spacing: gap
                             ) {
                                 ForEach(Array(personPhotos.enumerated()), id: \.element.id) { idx, item in
-                                    PiksMediaThumbView(
-                                        item: item,
-                                        prefetcher: vm.container.prefetcher,
-                                        vaultUnlocked: vm.vault.isUnlocked(),
-                                        maxPixelSize: 360
-                                    )
-                                    .aspectRatio(1, contentMode: .fill)
-                                    .clipped()
+                                    ZStack(alignment: .bottomTrailing) {
+                                        PiksMediaThumbView(
+                                            item: item,
+                                            prefetcher: vm.container.prefetcher,
+                                            vaultUnlocked: vm.vault.isUnlocked(),
+                                            maxPixelSize: 360
+                                        )
+                                        .aspectRatio(1, contentMode: .fill)
+                                        .clipped()
+
+                                        if item.isVideo {
+                                            HStack(spacing: 2) {
+                                                Image(systemName: "play.fill").font(.piks(8, weight: .bold))
+                                                Text(FormatUtils.formatDuration(item.durationSec))
+                                                    .font(.piks(10, weight: .semibold))
+                                            }
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 2)
+                                            .background(Color.black.opacity(0.65))
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            .padding(4)
+                                        }
+                                    }
                                     .clipShape(RoundedRectangle(cornerRadius: cornerR))
                                     .piksBubbleReveal(
                                         itemKey: "person_\(person.id)_\(item.id)",

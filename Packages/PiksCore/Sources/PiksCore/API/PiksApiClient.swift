@@ -379,6 +379,10 @@ public final class PiksApiClient: @unchecked Sendable {
 
     // MARK: - Media
 
+    public func getDuplicates() async throws -> DuplicatesResponse {
+        try await requestJSON(method: "GET", path: "/api/media/duplicates")
+    }
+
     public func listMedia(
         cursor: String? = nil,
         limit: Int = 120,

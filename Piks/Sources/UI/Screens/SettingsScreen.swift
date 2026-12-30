@@ -64,21 +64,46 @@ public struct SettingsScreen: View {
     }
 
     public var body: some View {
+        let cardAccentBg = LinearGradient(
+            colors: [c.accent.opacity(c.isDark ? 0.14 : 0.08), c.surface],
+            startPoint: .top,
+            endPoint: .bottom
+        )
         Form {
             Section {
                 accountSectionContent
             }
+            .listRowBackground(cardAccentBg)
 
             libraryAndWorkspaceSection
+                .listRowBackground(cardAccentBg)
             appearanceSection
+                .listRowBackground(cardAccentBg)
             notificationsSection
+                .listRowBackground(cardAccentBg)
             backupAndStorageSection
+                .listRowBackground(cardAccentBg)
             securityAndPrivacySection
+                .listRowBackground(cardAccentBg)
             aboutSection
+                .listRowBackground(cardAccentBg)
             signOutSection
+                .listRowBackground(cardAccentBg)
         }
         .scrollContentBackground(.hidden)
-        .background(c.canvas)
+        .background(
+            LinearGradient(
+                stops: [
+                    .init(color: c.accent.opacity(c.isDark ? 0.14 : 0.09), location: 0.0),
+                    .init(color: c.accent.opacity(0.025), location: 0.28),
+                    .init(color: c.canvas, location: 0.55),
+                    .init(color: c.canvas, location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+        )
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.width
         } action: { width in

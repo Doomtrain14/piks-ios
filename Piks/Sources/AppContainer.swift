@@ -50,6 +50,7 @@ public final class AppContainer: @unchecked Sendable {
     public let uploadPipeline: UploadPipeline
     public let localSpaceCleaner: LocalSpaceCleaner
     public let smartSearch: SmartSearchEngine
+    public let faceClustering: FaceClusteringEngine
     public let diagnostics: DiagnosticLogger
     public private(set) var backupCoordinator: BackgroundBackupCoordinator!
     public private(set) var mediaScanner: DeviceMediaScanner!
@@ -115,6 +116,11 @@ public final class AppContainer: @unchecked Sendable {
             settings: settingsStore,
             prefetcher: prefetcher,
             diagnostics: diagnostics
+        )
+        self.faceClustering = FaceClusteringEngine(
+            api: api,
+            prefetcher: prefetcher,
+            smartSearch: smartSearch
         )
 
         let apiRef = self.api

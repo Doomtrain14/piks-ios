@@ -583,6 +583,74 @@ public final class SmartSearchEngine: @unchecked Sendable {
         }
     }
 
+    // MARK: - Public Helpers for People (Face Clustering) & ML Duplicate Detection
+
+    /// Encodes a cropped face CGImage with MobileCLIP-S0 if compiled models are on device.
+    public func encodeFaceCropEmbedding(cgImage: CGImage) -> [Float]? {
+        guard areCompiledModelsPresent() else { return nil }
+        guard let model = try? ensureModelsLoaded().0 else { return nil }
+        let inputName = model.modelDescription.inputDescriptionsByName.keys.first(where: { $0 == "image" })
+            ?? model.modelDescription.inputDescriptionsByName.keys.first
+            ?? "image"
+        guard let pb = try? makeRenderedARGBPixelBuffer(cgImage: cgImage, size: 256, aspectFit: false),
+              let provider = try? MLDictionaryFeatureProvider(dictionary: [inputName: MLFeatureValue(pixelBuffer: pb)]),
+              let out = try? model.prediction(from: provider) else {
+            return nil
+        }
+        let arr = out.featureValue(for: "final_emb_1")?.multiArrayValue
+            ?? out.featureNames.compactMap { out.featureValue(for: $0)?.multiArrayValue }.first
+        guard let arr else { return nil }
+        let raw = extractFloatArray(arr)
+        guard raw.count == 512 else { return nil }
+        var sumSq: Float = 0
+        for v in raw { sumSq += v * v }
+        let norm = max(sqrt(sumSq), 1e-8)
+        return raw.map { $0 / norm }
+    }
+
+    /// Finds visually near-duplicate photo pairs from local MobileCLIP-S0 int8 embeddings.
+    public func findMlDuplicatePairs(minCosine: Float = 0.945) -> [(String, String, Float)] {
+        let entries: [LocalSearchIndexEntity] = lock.withLock {
+            if let c = cachedEntries { return c }
+            let loaded = db.getAllSearchIndexEntries()
+            cachedEntries = loaded
+            return loaded
+        }.filter { $0.modelId == Self.modelId && $0.embeddingInt8?.count == 512 }
+
+        guard entries.count >= 2 else { return [] }
+        let vecs: [(String, [Float])] = entries.compactMap { entry in
+            guard let data = entry.embeddingInt8, data.count == 512 else { return nil }
+            var f = [Float](repeating: 0, count: 512)
+            var sumSq: Float = 0
+            data.withUnsafeBytes { raw in
+                let ptr = raw.bindMemory(to: Int8.self)
+                for i in 0..<512 {
+                    let v = Float(ptr[i])
+                    f[i] = v
+                    sumSq += v * v
+                }
+            }
+            let inv = sumSq > 1e-6 ? 1.0 / sqrt(sumSq) : 0
+            for i in 0..<512 { f[i] *= inv }
+            return (entry.mediaId, f)
+        }
+
+        var pairs: [(String, String, Float)] = []
+        for i in 0..<vecs.count {
+            let (idA, vecA) = vecs[i]
+            for j in (i + 1)..<vecs.count {
+                let (idB, vecB) = vecs[j]
+                var dot: Float = 0
+                for k in 0..<512 { dot += vecA[k] * vecB[k] }
+                if dot >= minCosine {
+                    pairs.append((idA, idB, min(1.0, dot)))
+                    if pairs.count >= 200 { return pairs }
+                }
+            }
+        }
+        return pairs
+    }
+
     // MARK: - CoreML Inference & Vision OCR/Barcode Helpers
 
     /// Multi-crop CLIP image encoder matching Apple's official `MobileCLIPExplore` `32ARGB` pipeline:

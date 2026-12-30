@@ -150,46 +150,11 @@ public struct AlbumsScreen: View {
                         }
                         .zIndex(2)
 
-                        // Smart Cloud Albums: Recently Uploaded & Favorites (exact same 4:3 card style + bubble-reveal animation)
-                        LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
-                            smartCloudAlbumCard(
-                                title: "Recently Uploaded",
-                                count: vm.recentlyUploadedCount,
-                                coverItem: vm.recentlyUploadedCover,
-                                icon: "clock",
-                                tint: c.accent
-                            ) {
-                                PiksHaptics.tap()
-                                vm.openSmartAlbum(.recentlyUploaded)
-                            }
-                            .piksBubbleReveal(
-                                itemKey: "smart_recently_uploaded",
-                                revealKey: albumsRevealKey,
-                                staggerIndex: 0
-                            )
-
-                            smartCloudAlbumCard(
-                                title: "Favorites",
-                                count: vm.favoritesCount,
-                                coverItem: vm.favoritesCover,
-                                icon: "heart.fill",
-                                tint: Color(hex: 0xF43F5E)
-                            ) {
-                                PiksHaptics.tap()
-                                vm.openSmartAlbum(.favorites)
-                            }
-                            .piksBubbleReveal(
-                                itemKey: "smart_favorites",
-                                revealKey: albumsRevealKey,
-                                staggerIndex: 1
-                            )
-                        }
-
                         if !vm.sortedAlbums.isEmpty {
-                            Text("Your Albums")
+                            Text("My Albums")
                                 .font(.piks(.headline, weight: .bold))
                                 .foregroundStyle(c.ink)
-                                .padding(.top, 6)
+                                .padding(.top, 4)
 
                             LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
                                 ForEach(Array(vm.sortedAlbums.enumerated()), id: \.element.id) { idx, album in
@@ -244,84 +209,11 @@ public struct AlbumsScreen: View {
                                 }
                             }
                         }
-
-                        // On Device Folders section (clean label without icon, matching Your Albums)
-                        HStack(spacing: 8) {
-                            Text("On Device Folders")
-                                .font(.piks(.headline, weight: .bold))
-                                .foregroundStyle(c.ink)
-                            Spacer()
-                            if hasPhotoPermission && !vm.deviceFolders.isEmpty {
-                                Text("\(vm.deviceFolders.count)")
-                                    .font(.piks(.caption, weight: .medium))
-                                    .foregroundStyle(c.subtle)
-                                    .monospacedDigit()
-                            }
-                        }
-                        .padding(.top, 10)
-
-                        if !hasPhotoPermission {
-                            HStack(spacing: 12) {
-                                Image(systemName: "photo.on.rectangle")
-                                    .font(.piks(.title3))
-                                    .foregroundStyle(c.accent)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Allow photo access")
-                                        .font(.piks(.subheadline, weight: .semibold))
-                                        .foregroundStyle(c.ink)
-                                    Text("Browse local folders & sync them to Piks.")
-                                        .font(.piks(.caption))
-                                        .foregroundStyle(c.muted)
-                                }
-                                Spacer()
-                                Button {
-                                    Task {
-                                        vm.container.appLockManager.suppressNextLockOnce()
-                                        let next = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-                                        photoAuthStatus = next
-                                        if next == .authorized || next == .limited {
-                                            await vm.loadDeviceFolders()
-                                        }
-                                    }
-                                } label: {
-                                    Text("Allow")
-                                        .font(.piks(.footnote, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 8)
-                                        .background(c.accent)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .padding(14)
-                            .background(c.surface)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(c.border, lineWidth: 1))
-                        } else {
-                            LazyVGrid(columns: albumColumns, spacing: albumGridGap) {
-                                ForEach(Array(vm.deviceFolders.enumerated()), id: \.element.id) { idx, folder in
-                                    deviceFolderCard(folder)
-                                        .piksBubbleReveal(
-                                            itemKey: "dev_\(folder.bucketId)",
-                                            revealKey: albumsRevealKey,
-                                            staggerIndex: idx < 10 ? idx : 0
-                                        )
-                                }
-                            }
-                        }
                     }
                     .padding(14)
                 }
                 .refreshable {
                     await vm.loadAlbums()
-                    await vm.loadDeviceFolders()
-                }
-                .onAppear {
-                    photoAuthStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-                    if hasPhotoPermission && vm.deviceFolders.isEmpty && !vm.loadingFolders {
-                        Task { await vm.loadDeviceFolders() }
-                    }
                 }
                 .onGeometryChange(for: CGFloat.self) { proxy in
                     proxy.size.width

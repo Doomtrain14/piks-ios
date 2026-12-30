@@ -6,9 +6,13 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let username: String
     public let displayName: String
+    public let email: String?
     public let role: String // "admin" | "user"
     public let quotaBytes: Int64
     public let usedBytes: Int64
+    public let photoBytes: Int64
+    public let videoBytes: Int64
+    public let serverVersion: String?
     public let encryptByDefault: Bool
     public let autoLockMinutes: Int
     public let themePreference: String
@@ -42,9 +46,13 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         id: String,
         username: String,
         displayName: String,
+        email: String? = nil,
         role: String,
         quotaBytes: Int64 = 0,
         usedBytes: Int64 = 0,
+        photoBytes: Int64 = 0,
+        videoBytes: Int64 = 0,
+        serverVersion: String? = nil,
         encryptByDefault: Bool = false,
         autoLockMinutes: Int = 30,
         themePreference: String = "system",
@@ -75,9 +83,13 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         self.id = id
         self.username = username
         self.displayName = displayName
+        self.email = email
         self.role = role
         self.quotaBytes = quotaBytes
         self.usedBytes = usedBytes
+        self.photoBytes = photoBytes
+        self.videoBytes = videoBytes
+        self.serverVersion = serverVersion
         self.encryptByDefault = encryptByDefault
         self.autoLockMinutes = autoLockMinutes
         self.themePreference = themePreference
@@ -107,7 +119,7 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, username, displayName, role, quotaBytes, usedBytes, encryptByDefault
+        case id, username, displayName, email, role, quotaBytes, usedBytes, photoBytes, videoBytes, serverVersion, encryptByDefault
         case autoLockMinutes, themePreference, accentColor, gridDensity, albumGridColumns, gridAspect
         case gridSpacing, roundedGridCorners, mapTheme, hasAvatar, avatarUpdatedAt
         case hasVault, authKeyVersion, authKdfSaltB64, hasPassword, requireEncryption
@@ -120,9 +132,13 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
         id = try c.decode(String.self, forKey: .id)
         username = try c.decode(String.self, forKey: .username)
         displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? username
+        email = try c.decodeIfPresent(String.self, forKey: .email)
         role = try c.decodeIfPresent(String.self, forKey: .role) ?? "user"
         quotaBytes = try c.decodeIfPresent(Int64.self, forKey: .quotaBytes) ?? 0
         usedBytes = try c.decodeIfPresent(Int64.self, forKey: .usedBytes) ?? 0
+        photoBytes = try c.decodeIfPresent(Int64.self, forKey: .photoBytes) ?? 0
+        videoBytes = try c.decodeIfPresent(Int64.self, forKey: .videoBytes) ?? 0
+        serverVersion = try c.decodeIfPresent(String.self, forKey: .serverVersion)
         encryptByDefault = try c.decodeIfPresent(Bool.self, forKey: .encryptByDefault) ?? false
         autoLockMinutes = try c.decodeIfPresent(Int.self, forKey: .autoLockMinutes) ?? 30
         themePreference = try c.decodeIfPresent(String.self, forKey: .themePreference) ?? "system"
@@ -154,6 +170,28 @@ public struct UserProfile: Codable, Equatable, Sendable, Identifiable {
 }
 
 // MARK: - Vault
+
+public struct ExactDuplicateGroupDto: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let reason: String
+    public let similarity: Double
+    public let items: [MediaItem]
+
+    public init(id: String, reason: String = "exact", similarity: Double = 1.0, items: [MediaItem] = []) {
+        self.id = id
+        self.reason = reason
+        self.similarity = similarity
+        self.items = items
+    }
+}
+
+public struct DuplicatesResponse: Codable, Equatable, Sendable {
+    public let groups: [ExactDuplicateGroupDto]
+
+    public init(groups: [ExactDuplicateGroupDto] = []) {
+        self.groups = groups
+    }
+}
 
 public struct VaultKdfParams: Codable, Equatable, Sendable {
     public let algorithm: String
@@ -422,6 +460,7 @@ public struct MediaItem: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let ownerUsername: String?
 
     public var isVideo: Bool { mediaType == "video" }
+    public var effectiveSizeBytes: Int64 { encryptedSizeBytes ?? sizeBytes }
 
     public func addingAlbumId(_ albumId: String) -> MediaItem {
         let existing = albumIds ?? []

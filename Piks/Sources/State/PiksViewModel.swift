@@ -8,8 +8,10 @@ import PiksCore
 
 public enum NavSection: String, CaseIterable, Sendable {
     case photos
-    case favorites
     case albums
+    case library
+    case recent
+    case favorites
     case places
     case search
     case trash
@@ -1711,7 +1713,7 @@ public final class PiksViewModel {
     public var navTransitionIsSubPage: Bool = false
 
     private static let navTabOrder: [NavSection] = [
-        .photos, .favorites, .albums, .places, .search, .trash, .settings, .backup, .admin
+        .photos, .albums, .library, .search, .recent, .favorites, .places, .trash, .settings, .backup, .admin
     ]
 
     private func updateNavTransition(fromSection: NavSection, toSection: NavSection, fromAlbumId: String?, toAlbumId: String?) {
@@ -1761,8 +1763,13 @@ public final class PiksViewModel {
         }
         section = target
         switch target {
-        case .photos, .favorites, .trash:
+        case .photos, .recent, .favorites, .trash:
             Task { await loadMedia(reset: true) }
+        case .library:
+            Task {
+                await loadPlaces()
+                await loadDeviceFolders()
+            }
         case .search:
             if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 triggerImmediateSmartSearch()
@@ -1888,6 +1895,41 @@ public final class PiksViewModel {
         let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, settings.smartSearchEnabled else { return }
         runOnDeviceSmartSearch(query: trimmed)
+    }
+
+    public func loadLargestFiles() async -> [MediaItem] {
+        do {
+            let resp = try await container.api.listMedia(limit: 20, sort: "largest")
+            if vault.isUnlocked() {
+                vault.warmDecryptedMetadata(for: resp.items)
+            }
+            return resp.items
+        } catch {
+            showToast("Failed to load largest files")
+            return []
+        }
+    }
+
+    public func trashMediaIdsFromLibrary(_ ids: [String]) async -> Bool {
+        guard !ids.isEmpty else { return false }
+        do {
+            _ = try await container.api.bulkMediaAction(
+                ids: ids,
+                action: "trash",
+                vaultUnlocked: vault.isUnlocked()
+            )
+            let idSet = Set(ids)
+            items.removeAll { idSet.contains($0.id) }
+            placesItems.removeAll { idSet.contains($0.id) }
+            showToast("Moved \(ids.count) \(ids.count == 1 ? "item" : "items") to Trash")
+            if let fresh = try? await container.api.me() {
+                user = fresh
+            }
+            return true
+        } catch {
+            showToast(error.localizedDescription)
+            return false
+        }
     }
 
     public func toggleSmartSearch(_ enabled: Bool) {
@@ -2039,7 +2081,7 @@ public final class PiksViewModel {
         do {
             let trimmedQuery = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
             let isFavQuery = targetSection == .favorites || (targetSection == .albums && targetSmartAlbum == .favorites)
-            let isRecentQuery = targetSection == .albums && targetSmartAlbum == .recentlyUploaded
+            let isRecentQuery = targetSection == .recent || (targetSection == .albums && targetSmartAlbum == .recentlyUploaded)
             // When searching with an unlocked vault, avoid sending `q` only if server drops encrypted items;
             // send server query as normal (Piks server returns matching unencrypted + encrypted candidates)
             let resp = try await container.api.listMedia(

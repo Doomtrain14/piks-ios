@@ -14,14 +14,17 @@ public struct PiksAppShell: View {
     @Bindable var vm: PiksViewModel
 
     @State private var showActivityPopover = false
+    @State private var showProfileMenu = false
+    @State private var showSettingsModal = false
+    @State private var showAdminModal = false
+    @State private var showSignOutConfirm = false
     @State private var vaultCountdownText: String = "Unlocked"
     @State private var vaultNearExpiry = false
 
     private enum RootTab: Hashable {
         case photos
         case albums
-        case places
-        case settings
+        case library
         case search
     }
 
@@ -36,15 +39,15 @@ public struct PiksAppShell: View {
     private var activeTab: RootTab {
         switch vm.section {
         case .photos: return .photos
-        case .albums, .favorites: return .albums
-        case .places: return .places
+        case .albums: return .albums
+        case .library, .recent, .favorites, .places, .trash: return .library
         case .search: return .search
-        case .settings, .backup, .trash, .admin: return .settings
+        case .settings, .backup, .admin: return .library
         }
     }
 
     private var isInAlbumsSubView: Bool {
-        vm.selectedAlbumId != nil || vm.activeSmartAlbum != nil || vm.selectedOnDeviceFolder != nil
+        vm.selectedAlbumId != nil || vm.activeSmartAlbum != nil
     }
 
     private var tabSelectionBinding: Binding<RootTab> {
@@ -61,12 +64,11 @@ public struct PiksAppShell: View {
                     } else {
                         vm.navigate(to: .albums)
                     }
-                case .places:
-                    vm.navigate(to: .places)
+                case .library:
+                    vm.closeOnDeviceFolder()
+                    vm.navigate(to: .library)
                 case .search:
                     vm.navigate(to: .search)
-                case .settings:
-                    vm.navigate(to: .settings)
                 }
             }
         )
@@ -88,9 +90,87 @@ public struct PiksAppShell: View {
             }
         }
         .tint(c.accent)
+        .sheet(isPresented: $showProfileMenu) {
+            PiksProfileMenuSheet(
+                vm: vm,
+                onOpenUpload: {
+                    showProfileMenu = false
+                    vm.openUploadsSheet()
+                },
+                onOpenSettings: {
+                    showProfileMenu = false
+                    if usesSidebar {
+                        vm.navigate(to: .settings)
+                    } else {
+                        showSettingsModal = true
+                    }
+                },
+                onOpenAdmin: {
+                    showProfileMenu = false
+                    if usesSidebar {
+                        vm.navigate(to: .admin)
+                    } else {
+                        showAdminModal = true
+                    }
+                },
+                onRequestSignOut: {
+                    showProfileMenu = false
+                    showSignOutConfirm = true
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        .sheet(isPresented: $showSettingsModal) {
+            NavigationStack {
+                Group {
+                    if vm.section == .backup {
+                        BackupSettingsScreen(vm: vm)
+                    } else {
+                        SettingsScreen(vm: vm)
+                    }
+                }
+                .navigationTitle(vm.section == .backup ? "Auto Backup" : "Settings")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        if vm.section == .backup {
+                            Button("Back") { vm.navigate(to: .settings) }
+                        }
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Done") { showSettingsModal = false }
+                            .fontWeight(.semibold)
+                    }
+                }
+            }
+            .tint(c.accent)
+        }
+        .sheet(isPresented: $showAdminModal) {
+            NavigationStack {
+                AdminScreen(vm: vm)
+                    .navigationTitle("Administration")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            Button("Done") { showAdminModal = false }
+                                .fontWeight(.semibold)
+                        }
+                    }
+            }
+            .tint(c.accent)
+        }
+        .alert("Sign out of Piks?", isPresented: $showSignOutConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Sign out", role: .destructive) {
+                Task { await vm.logout() }
+            }
+        } message: {
+            Text("You will need to sign in again to access your encrypted library on this iPhone.")
+        }
     }
 
-    // MARK: - iPhone Native Liquid Glass Tab Bar Shell (separated AI Search orb on iOS 26+)
+    // MARK: - iPhone Native Liquid Glass Tab Bar Shell (Photos, Albums, Library + separated Search orb on iOS 26+)
 
     @ViewBuilder
     private var tabShell: some View {
@@ -112,12 +192,10 @@ public struct PiksAppShell: View {
                     }
                 }
 
-                Tab("Places", systemImage: activeTab == .places ? "map.fill" : "map", value: RootTab.places) {
-                    placesStack
-                }
-
-                Tab("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape", value: RootTab.settings) {
-                    settingsTabStack
+                Tab("Library", systemImage: activeTab == .library ? "folder.fill" : "folder", value: RootTab.library) {
+                    libraryTab(title: "Library", section: .library) {
+                        LibraryScreen(vm: vm)
+                    }
                 }
 
                 // Native iOS 26 detached Liquid Glass Search button on the right-most side
@@ -127,7 +205,7 @@ public struct PiksAppShell: View {
                     Label("Search", systemImage: "sparkle.magnifyingglass")
                 }
             }
-            .piksTabBarMinimizeOnScroll(enabled: activeTab != .places)
+            .piksTabBarMinimizeOnScroll(enabled: vm.section != .places)
         } else {
             TabView(selection: tabSelectionBinding) {
                 libraryTab(title: "Photos", section: .photos) {
@@ -150,17 +228,13 @@ public struct PiksAppShell: View {
                 }
                 .tag(RootTab.albums)
 
-                placesStack
-                    .tabItem {
-                        Label("Places", systemImage: activeTab == .places ? "map.fill" : "map")
-                    }
-                    .tag(RootTab.places)
-
-                settingsTabStack
-                    .tabItem {
-                        Label("Settings", systemImage: activeTab == .settings ? "gearshape.fill" : "gearshape")
-                    }
-                    .tag(RootTab.settings)
+                libraryTab(title: "Library", section: .library) {
+                    LibraryScreen(vm: vm)
+                }
+                .tabItem {
+                    Label("Library", systemImage: activeTab == .library ? "folder.fill" : "folder")
+                }
+                .tag(RootTab.library)
 
                 searchTabStack
                     .tabItem {
@@ -199,8 +273,8 @@ public struct PiksAppShell: View {
                     Label("Albums", systemImage: "rectangle.stack")
                         .badge(vm.albums.count + vm.sharedAlbums.count)
                         .tag(NavSection.albums)
-                    Label("Places", systemImage: "map")
-                        .tag(NavSection.places)
+                    Label("Library", systemImage: "folder")
+                        .tag(NavSection.library)
                     Label("Search", systemImage: "sparkle.magnifyingglass")
                         .tag(NavSection.search)
                 }
@@ -310,6 +384,10 @@ public struct PiksAppShell: View {
             libraryTab(title: "Photos", section: .photos) {
                 GalleryScreen(vm: vm)
             }
+        case .recent:
+            libraryTab(title: "Recently Uploaded", section: .recent) {
+                GalleryScreen(vm: vm)
+            }
         case .favorites:
             libraryTab(title: "Favorites", section: .favorites) {
                 GalleryScreen(vm: vm)
@@ -321,6 +399,10 @@ public struct PiksAppShell: View {
                 showAlbumBackButton: vm.selectedAlbumId != nil
             ) {
                 AlbumsScreen(vm: vm)
+            }
+        case .library:
+            libraryTab(title: "Library", section: .library) {
+                LibraryScreen(vm: vm)
             }
         case .places:
             placesStack
@@ -606,29 +688,35 @@ public struct PiksAppShell: View {
                 .accessibilityLabel("Active downloads")
             }
 
-            // Flat Upload button with non-wrapping live pending count (iPad uses the lower-right floating button)
-            if !usesSidebar {
-            Button {
-                PiksHaptics.tap()
-                vm.openUploadsSheet()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.circle.fill")
-                        .font(.piks(20, weight: .semibold))
-                    if vm.pendingUploadCount > 0 {
-                        Text("\(vm.pendingUploadCount)")
-                            .font(.piks(11.5, weight: .bold))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
+            // User Profile Photo button (replaces Upload button; opens Profile Menu sheet)
+            if let u = vm.user {
+                Button {
+                    PiksHaptics.tap()
+                    showProfileMenu = true
+                } label: {
+                    ZStack(alignment: .bottomTrailing) {
+                        PiksAvatarView(
+                            userId: u.id,
+                            displayName: u.displayName,
+                            hasAvatar: u.hasAvatar,
+                            avatarVersion: u.avatarUpdatedAt,
+                            prefetcher: vm.container.prefetcher,
+                            size: 32
+                        )
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+
+                        if vm.pendingUploadCount > 0 {
+                            Circle()
+                                .fill(c.accent)
+                                .frame(width: 10, height: 10)
+                                .overlay(Circle().stroke(c.surface, lineWidth: 1.5))
+                        }
                     }
+                    .contentShape(Circle())
                 }
-                .foregroundStyle(c.accent)
-                .fixedSize(horizontal: true, vertical: false)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Upload")
+                .buttonStyle(.plain)
+                .accessibilityLabel("Account and Profile")
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -888,5 +976,250 @@ public struct PiksAppShell: View {
         case .notSetup: return "Set up Encryption Vault"
         case .loading: return "Checking Vault"
         }
+    }
+}
+
+// MARK: - Profile Photo Menu Sheet (User Card, Segmented Photo/Video Storage Bar, Versions, Settings, Sign Out)
+
+private struct PiksProfileMenuSheet: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+
+    let onOpenUpload: () -> Void
+    let onOpenSettings: () -> Void
+    let onOpenAdmin: () -> Void
+    let onRequestSignOut: () -> Void
+
+    private var appVersion: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.1.51"
+    }
+
+    var body: some View {
+        let user = vm.user
+        let emailOrHandle = (user?.email?.isEmpty == false ? user?.email : nil) ?? "@\(user?.username ?? "")"
+        let photoBytes = max(Int64(0), user?.photoBytes ?? 0)
+        let videoBytes = max(Int64(0), user?.videoBytes ?? 0)
+        let usedBytes = max(Int64(0), user?.usedBytes ?? 0)
+        let quotaBytes = user?.quotaBytes ?? 0
+        let denom = Double(quotaBytes > 0 ? quotaBytes : max(Int64(1), photoBytes + videoBytes, usedBytes))
+        let photoFrac = min(1.0, max(0.0, Double(photoBytes) / denom))
+        let videoFrac = min(max(0.0, 1.0 - photoFrac), max(0.0, Double(videoBytes) / denom))
+        let serverVer = (user?.serverVersion?.isEmpty == false ? user?.serverVersion : nil) ?? appVersion
+
+        ScrollView {
+            VStack(spacing: 14) {
+                // User Card + Segmented Storage Bar with Sanka accent gradient wash
+                VStack(alignment: .leading, spacing: 12) {
+                    if let u = user {
+                        HStack(spacing: 12) {
+                            PiksAvatarView(
+                                userId: u.id,
+                                displayName: u.displayName,
+                                hasAvatar: u.hasAvatar,
+                                avatarVersion: u.avatarUpdatedAt,
+                                prefetcher: vm.container.prefetcher,
+                                size: 50
+                            )
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(u.displayName.isEmpty ? u.username : u.displayName)
+                                    .font(.piks(.headline, weight: .bold))
+                                    .foregroundStyle(c.ink)
+                                    .lineLimit(1)
+                                Text(emailOrHandle)
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                    }
+
+                    // Segmented Storage Usage Bar (Photos vs Videos portions)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Label("Storage", systemImage: "internaldrive")
+                                .font(.piks(.footnote, weight: .semibold))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            Text(
+                                quotaBytes > 0
+                                    ? "\(FormatUtils.formatBytes(usedBytes)) / \(FormatUtils.formatBytes(quotaBytes))"
+                                    : "\(FormatUtils.formatBytes(usedBytes)) · Unlimited"
+                            )
+                            .font(.piks(.caption, weight: .semibold))
+                            .foregroundStyle(c.ink)
+                            .monospacedDigit()
+                        }
+
+                        GeometryReader { geo in
+                            let w = max(1, geo.size.width)
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(c.border)
+                                HStack(spacing: 0) {
+                                    if photoFrac > 0 {
+                                        Rectangle()
+                                            .fill(c.accent)
+                                            .frame(width: max(4, w * photoFrac))
+                                    }
+                                    if videoFrac > 0 {
+                                        Rectangle()
+                                            .fill(Color(hex: 0x8B5CF6))
+                                            .frame(width: max(4, w * videoFrac))
+                                    }
+                                    Spacer(minLength: 0)
+                                }
+                                .clipShape(Capsule())
+                            }
+                        }
+                        .frame(height: 8)
+
+                        HStack {
+                            HStack(spacing: 5) {
+                                Circle().fill(c.accent).frame(width: 8, height: 8)
+                                Text("Photos \(FormatUtils.formatBytes(photoBytes))")
+                                    .font(.piks(.caption2))
+                                    .foregroundStyle(c.muted)
+                            }
+                            Spacer()
+                            HStack(spacing: 5) {
+                                Circle().fill(Color(hex: 0x8B5CF6)).frame(width: 8, height: 8)
+                                Text("Videos \(FormatUtils.formatBytes(videoBytes))")
+                                    .font(.piks(.caption2))
+                                    .foregroundStyle(c.muted)
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .background(c.surfaceSubtle.opacity(0.85))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
+                }
+                .padding(14)
+                .background(
+                    ZStack(alignment: .top) {
+                        c.surfaceRaised
+                        LinearGradient(
+                            colors: [c.accent.opacity(c.isDark ? 0.18 : 0.11), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 70)
+                    }
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.border, lineWidth: 1))
+
+                // Action Rows
+                VStack(spacing: 0) {
+                    Button {
+                        PiksHaptics.tap()
+                        onOpenUpload()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.piks(18, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                            Text("Upload Photos & Videos")
+                                .font(.piks(.subheadline, weight: .medium))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            if vm.pendingUploadCount > 0 {
+                                Text("\(vm.pendingUploadCount) active")
+                                    .font(.piks(.caption2, weight: .bold))
+                                    .foregroundStyle(c.accentInk)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(c.accentSoft)
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Rectangle().fill(c.border).frame(height: 1).padding(.leading, 14)
+
+                    Button {
+                        PiksHaptics.tap()
+                        onOpenSettings()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "gearshape")
+                                .font(.piks(18))
+                                .foregroundStyle(c.muted)
+                            Text("Settings")
+                                .font(.piks(.subheadline, weight: .medium))
+                                .foregroundStyle(c.ink)
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.piks(12, weight: .semibold))
+                                .foregroundStyle(c.subtle)
+                        }
+                        .padding(14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if user?.isAdmin == true {
+                        Rectangle().fill(c.border).frame(height: 1).padding(.leading, 14)
+                        Button {
+                            PiksHaptics.tap()
+                            onOpenAdmin()
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.badge.shield.checkmark")
+                                    .font(.piks(18))
+                                    .foregroundStyle(c.muted)
+                                Text("Administration")
+                                    .font(.piks(.subheadline, weight: .medium))
+                                    .foregroundStyle(c.ink)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.piks(12, weight: .semibold))
+                                    .foregroundStyle(c.subtle)
+                            }
+                            .padding(14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Rectangle().fill(c.border).frame(height: 1).padding(.leading, 14)
+
+                    Button {
+                        PiksHaptics.tap()
+                        onRequestSignOut()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "rectangle.portrait.and.arrow.right")
+                                .font(.piks(18, weight: .semibold))
+                                .foregroundStyle(c.danger)
+                            Text("Sign out")
+                                .font(.piks(.subheadline, weight: .semibold))
+                                .foregroundStyle(c.danger)
+                            Spacer()
+                        }
+                        .padding(14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .background(c.surfaceRaised)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
+
+                Text("App v\(appVersion) · Server v\(serverVer)")
+                    .font(.piks(.caption2))
+                    .foregroundStyle(c.subtle)
+                    .monospacedDigit()
+                    .padding(.top, 2)
+            }
+            .padding(16)
+        }
+        .background(c.surface)
     }
 }

@@ -1,0 +1,1179 @@
+import SwiftUI
+import MapKit
+import Photos
+import PiksCore
+
+/// Dedicated Library tab featuring 2×2 quick button pills (Recently Uploaded, Favorites,
+/// Device Folders, Trash), People (AI face folder collage) & Places (native MKMapSnapshotter
+/// map snapshot with pin indicator), and Utilities (ML Duplicate Photo Detection + Top-20 Large File Finder).
+public struct LibraryScreen: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+
+    private enum SubDestination: Hashable {
+        case deviceFolders
+        case people
+        case duplicates
+        case largeFiles
+        case recent
+        case favorites
+        case trash
+        case places
+    }
+
+    @State private var activeSub: SubDestination? = nil
+    @State private var mapSnapshotImage: UIImage? = nil
+    @State private var mapSnapshotKey: String = ""
+
+    private var allKnownMedia: [MediaItem] {
+        var seen = Set<String>()
+        var merged: [MediaItem] = []
+        for item in vm.items + vm.placesItems {
+            if seen.insert(item.id).inserted { merged.append(item) }
+        }
+        return merged
+    }
+
+    private var topClusterCoordinate: (coord: CLLocationCoordinate2D, count: Int)? {
+        let unlocked = vm.vault.isUnlocked()
+        _ = vm.vault.metaVersion
+        var pts: [(Double, Double)] = []
+        for item in vm.placesItems {
+            let exif: MediaExifInfo? = item.isEncrypted
+                ? (unlocked ? vm.vault.getCachedMetadata(mediaId: item.id)?.exif : nil)
+                : item.exif
+            if let lat = exif?.latitude, let lng = exif?.longitude,
+               lat.isFinite, lng.isFinite, abs(lat) <= 90, abs(lng) <= 180,
+               !(lat == 0 && lng == 0) {
+                pts.append((lat, lng))
+            }
+        }
+        guard !pts.isEmpty else { return nil }
+        var buckets: [String: [(Double, Double)]] = [:]
+        for p in pts {
+            let key = "\(Int((p.0 * 10).rounded())),\(Int((p.1 * 10).rounded()))"
+            buckets[key, default: []].append(p)
+        }
+        let best = buckets.values.max(by: { $0.count < $1.count }) ?? pts
+        let avgLat = best.reduce(0.0) { $0 + $1.0 } / Double(best.count)
+        let avgLng = best.reduce(0.0) { $0 + $1.1 } / Double(best.count)
+        return (CLLocationCoordinate2D(latitude: avgLat, longitude: avgLng), pts.count)
+    }
+
+    public var body: some View {
+        Group {
+            if let deviceFolder = vm.selectedOnDeviceFolder {
+                OnDeviceFolderDetailView(vm: vm, folder: deviceFolder)
+            } else if let dest = activeSub {
+                subViewContent(for: dest)
+            } else {
+                libraryHomeScroll
+            }
+        }
+        .onAppear {
+            if vm.placesItems.isEmpty {
+                Task { await vm.loadPlaces() }
+            }
+            if !allKnownMedia.isEmpty {
+                vm.container.faceClustering.scanLibrary(items: allKnownMedia, forceRescan: false)
+            }
+            refreshMapSnapshotIfNeeded()
+        }
+        .onChange(of: vm.placesItems.count) { _, _ in
+            refreshMapSnapshotIfNeeded()
+        }
+        .onChange(of: c.isDark) { _, _ in
+            refreshMapSnapshotIfNeeded()
+        }
+        .onChange(of: vm.section) { _, sec in
+            if sec == .library && activeSub != nil && vm.selectedOnDeviceFolder == nil {
+                activeSub = nil
+            }
+        }
+    }
+
+    // MARK: - Library Home
+
+    private var libraryHomeScroll: some View {
+        let cardRadius: CGFloat = vm.settings.roundedGridCorners ? 16 : 6
+        let fc = vm.container.faceClustering
+        let uniqueFaces = Array(fc.people.prefix(9))
+        let gridDim = uniqueFaces.count >= 5 ? 3 : 2
+        let placesInfo = topClusterCoordinate
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // 2x2 Quick Library Button Pills
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        libraryPillButton(title: "Recently Uploaded", icon: "clock", tint: c.accent) {
+                            vm.navigate(to: .recent)
+                            activeSub = .recent
+                        }
+                        libraryPillButton(title: "Favorites", icon: "heart.fill", tint: Color(hex: 0xF43F5E)) {
+                            vm.navigate(to: .favorites)
+                            activeSub = .favorites
+                        }
+                    }
+                    HStack(spacing: 10) {
+                        libraryPillButton(title: "Device Folders", icon: "iphone", tint: Color(hex: 0x0EA5E9)) {
+                            activeSub = .deviceFolders
+                        }
+                        let trashCount = vm.user?.trashCount ?? 0
+                        libraryPillButton(
+                            title: "Trash",
+                            icon: "trash",
+                            tint: c.danger,
+                            badge: trashCount > 0 ? "\(trashCount)" : nil
+                        ) {
+                            vm.navigate(to: .trash)
+                            activeSub = .trash
+                        }
+                    }
+                }
+
+                // People & Places 2-column visual folder cards
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("PEOPLE & PLACES")
+                        .font(.piks(.caption2, weight: .bold))
+                        .foregroundStyle(c.subtle)
+
+                    HStack(spacing: 12) {
+                        // People folder card (2x2 or 3x3 face collage)
+                        Button {
+                            PiksHaptics.tap()
+                            activeSub = .people
+                        } label: {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ZStack(alignment: .topTrailing) {
+                                    Color.clear
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .background(c.surfaceSubtle)
+                                        .overlay {
+                                            VStack(spacing: 4) {
+                                                ForEach(0..<gridDim, id: \.self) { row in
+                                                    HStack(spacing: 4) {
+                                                        ForEach(0..<gridDim, id: \.self) { col in
+                                                            let idx = row * gridDim + col
+                                                            let person = idx < uniqueFaces.count ? uniqueFaces[idx] : nil
+                                                            ZStack {
+                                                                c.surface
+                                                                if let person, let uiImg = UIImage(contentsOfFile: person.cropPath) {
+                                                                    Image(uiImage: uiImg)
+                                                                        .resizable()
+                                                                        .scaledToFill()
+                                                                } else {
+                                                                    Image(systemName: "face.smiling")
+                                                                        .font(.piks(gridDim == 3 ? 13 : 18))
+                                                                        .foregroundStyle(c.subtle.opacity(0.45))
+                                                                }
+                                                            }
+                                                            .clipShape(RoundedRectangle(cornerRadius: gridDim == 3 ? 6 : 10))
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            .padding(6)
+                                        }
+                                        .clipped()
+
+                                    if fc.scanning {
+                                        Text("Scanning…")
+                                            .font(.piks(.caption2, weight: .semibold))
+                                            .foregroundStyle(.white)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .background(Color.black.opacity(0.60))
+                                            .clipShape(Capsule())
+                                            .padding(6)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("People")
+                                        .font(.piks(.subheadline, weight: .bold))
+                                        .foregroundStyle(c.ink)
+                                    Text(
+                                        !fc.people.isEmpty
+                                            ? "\(fc.people.count) \(fc.people.count == 1 ? "person" : "people")"
+                                            : (fc.scanning ? "Detecting faces…" : "Tap to scan faces")
+                                    )
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                                    .lineLimit(1)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                            }
+                            .background(c.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: cardRadius))
+                            .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(c.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        // Places Map Snapshot Card (native MKMapSnapshotter + pin indicator)
+                        Button {
+                            PiksHaptics.tap()
+                            vm.navigate(to: .places)
+                            activeSub = .places
+                        } label: {
+                            VStack(alignment: .leading, spacing: 0) {
+                                ZStack {
+                                    Color.clear
+                                        .aspectRatio(1, contentMode: .fit)
+                                        .overlay {
+                                            if let snap = mapSnapshotImage {
+                                                Image(uiImage: snap)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                            } else {
+                                                LinearGradient(
+                                                    colors: [
+                                                        c.accent.opacity(c.isDark ? 0.24 : 0.14),
+                                                        Color(hex: 0x10B981).opacity(c.isDark ? 0.18 : 0.12),
+                                                    ],
+                                                    startPoint: .topLeading,
+                                                    endPoint: .bottomTrailing
+                                                )
+                                            }
+                                        }
+                                        .clipped()
+
+                                    // Center map pin indicator
+                                    ZStack {
+                                        Circle()
+                                            .fill(c.accent)
+                                            .frame(width: 40, height: 40)
+                                            .overlay(Circle().stroke(Color.white.opacity(0.9), lineWidth: 2.5))
+                                            .shadow(color: .black.opacity(0.28), radius: 6, y: 3)
+                                        Image(systemName: "mappin.and.ellipse")
+                                            .font(.piks(18, weight: .bold))
+                                            .foregroundStyle(.white)
+                                    }
+
+                                    if let info = placesInfo {
+                                        VStack {
+                                            HStack {
+                                                Spacer()
+                                                Text("\(info.count) pins")
+                                                    .font(.piks(.caption2, weight: .semibold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(Color.black.opacity(0.62))
+                                                    .clipShape(Capsule())
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(7)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Places")
+                                        .font(.piks(.subheadline, weight: .bold))
+                                        .foregroundStyle(c.ink)
+                                    Text(placesInfo != nil ? "\(placesInfo!.count) geotagged" : "Open photo map")
+                                        .font(.piks(.caption))
+                                        .foregroundStyle(c.muted)
+                                        .lineLimit(1)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                            }
+                            .background(c.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: cardRadius))
+                            .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(c.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Utilities Section (Duplicate Photo Detection + Large File Finder)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("UTILITIES")
+                        .font(.piks(.caption2, weight: .bold))
+                        .foregroundStyle(c.subtle)
+
+                    VStack(spacing: 0) {
+                        Button {
+                            PiksHaptics.tap()
+                            activeSub = .duplicates
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "square.on.square")
+                                    .font(.piks(18, weight: .semibold))
+                                    .foregroundStyle(c.accent)
+                                    .frame(width: 40, height: 40)
+                                    .background(c.accentSoft)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Duplicate Photo Detection")
+                                        .font(.piks(.subheadline, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Text("AI & exact match scan to clean up copies")
+                                        .font(.piks(.caption))
+                                        .foregroundStyle(c.muted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.piks(12, weight: .semibold))
+                                    .foregroundStyle(c.subtle)
+                            }
+                            .padding(14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        Rectangle().fill(c.border).frame(height: 1).padding(.leading, 66)
+
+                        Button {
+                            PiksHaptics.tap()
+                            activeSub = .largeFiles
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "externaldrive.fill")
+                                    .font(.piks(18, weight: .semibold))
+                                    .foregroundStyle(c.warning)
+                                    .frame(width: 40, height: 40)
+                                    .background(c.warningSoft)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("Large File Finder")
+                                        .font(.piks(.subheadline, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Text("Top 20 largest files in descending order")
+                                        .font(.piks(.caption))
+                                        .foregroundStyle(c.muted)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.piks(12, weight: .semibold))
+                                    .foregroundStyle(c.subtle)
+                            }
+                            .padding(14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .background(c.surface)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.border, lineWidth: 1))
+                }
+            }
+            .padding(14)
+        }
+        .background(c.canvas)
+    }
+
+    private func libraryPillButton(
+        title: String,
+        icon: String,
+        tint: Color,
+        badge: String? = nil,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            PiksHaptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.piks(15, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 32, height: 32)
+                    .background(tint.opacity(0.14))
+                    .clipShape(Circle())
+                Text(title)
+                    .font(.piks(13.5, weight: .semibold))
+                    .foregroundStyle(c.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
+                Spacer(minLength: 0)
+                if let badge {
+                    Text(badge)
+                        .font(.piks(11.5, weight: .bold))
+                        .foregroundStyle(c.subtle)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 54)
+            .frame(maxWidth: .infinity)
+            .background(c.surface)
+            .clipShape(Capsule())
+            .overlay(Capsule().stroke(c.border, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func refreshMapSnapshotIfNeeded() {
+        guard let info = topClusterCoordinate else { return }
+        let key = "\(String(format: "%.3f,%.3f", info.coord.latitude, info.coord.longitude))_\(c.isDark)"
+        if key == mapSnapshotKey && mapSnapshotImage != nil { return }
+        mapSnapshotKey = key
+
+        let opts = MKMapSnapshotter.Options()
+        opts.region = MKCoordinateRegion(
+            center: info.coord,
+            span: MKCoordinateSpan(latitudeDelta: 0.14, longitudeDelta: 0.14)
+        )
+        opts.size = CGSize(width: 360, height: 360)
+        opts.traitCollection = UITraitCollection(userInterfaceStyle: c.isDark ? .dark : .light)
+        let snapshotter = MKMapSnapshotter(options: opts)
+        snapshotter.start { snap, _ in
+            if let img = snap?.image {
+                DispatchQueue.main.async { self.mapSnapshotImage = img }
+            }
+        }
+    }
+
+    // MARK: - Sub-Views
+
+    @ViewBuilder
+    private func subViewContent(for dest: SubDestination) -> some View {
+        switch dest {
+        case .recent, .favorites, .trash:
+            VStack(spacing: 0) {
+                subHeader(
+                    title: dest == .recent ? "Recently Uploaded" : (dest == .favorites ? "Favorites" : "Trash")
+                ) {
+                    activeSub = nil
+                    vm.navigate(to: .library)
+                }
+                GalleryScreen(vm: vm)
+            }
+        case .places:
+            VStack(spacing: 0) {
+                subHeader(title: "Places") {
+                    activeSub = nil
+                    vm.navigate(to: .library)
+                }
+                PlacesScreen(vm: vm)
+            }
+        case .deviceFolders:
+            LibraryDeviceFoldersSubView(vm: vm) { activeSub = nil }
+        case .people:
+            LibraryPeopleSubView(vm: vm, knownMedia: allKnownMedia) { activeSub = nil }
+        case .duplicates:
+            LibraryDuplicatesSubView(vm: vm, knownMedia: allKnownMedia) { activeSub = nil }
+        case .largeFiles:
+            LibraryLargeFilesSubView(vm: vm) { activeSub = nil }
+        }
+    }
+
+    private func subHeader(title: String, onBack: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                PiksHaptics.tap()
+                onBack()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left").font(.piks(14, weight: .semibold))
+                    Text("Library").font(.piks(14, weight: .medium))
+                }
+                .foregroundStyle(c.accent)
+            }
+            .buttonStyle(.plain)
+            Spacer()
+            Text(title)
+                .font(.piks(.subheadline, weight: .bold))
+                .foregroundStyle(c.ink)
+            Spacer()
+            Color.clear.frame(width: 60, height: 1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(c.surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+    }
+}
+
+// MARK: - People Sub-View
+
+private struct LibraryPeopleSubView: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+    let knownMedia: [MediaItem]
+    let onBack: () -> Void
+
+    @State private var selectedPerson: PersonCluster? = nil
+    @State private var renamingPerson: PersonCluster? = nil
+    @State private var renameText: String = ""
+
+    var body: some View {
+        let fc = vm.container.faceClustering
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    PiksHaptics.tap()
+                    if selectedPerson != nil { selectedPerson = nil } else { onBack() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.piks(14, weight: .semibold))
+                        Text(selectedPerson != nil ? "People" : "Library").font(.piks(14, weight: .medium))
+                    }
+                    .foregroundStyle(c.accent)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text(selectedPerson.map { $0.name.isEmpty ? "Unnamed Person" : $0.name } ?? "People")
+                    .font(.piks(.subheadline, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Spacer()
+                if let p = selectedPerson {
+                    Button {
+                        renamingPerson = p
+                        renameText = p.name
+                    } label: {
+                        Image(systemName: "pencil").font(.piks(15, weight: .semibold)).foregroundStyle(c.accent)
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Button {
+                        fc.scanLibrary(items: knownMedia, forceRescan: true)
+                    } label: {
+                        Image(systemName: "arrow.clockwise").font(.piks(15, weight: .semibold)).foregroundStyle(c.accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(fc.scanning)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(c.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+
+            if let person = selectedPerson {
+                let idSet = Set(person.mediaIds)
+                let personPhotos = knownMedia.filter { idSet.contains($0.id) }
+                let cornerR: CGFloat = vm.settings.roundedGridCorners ? 8 : 0
+                ScrollView {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
+                        ForEach(Array(personPhotos.enumerated()), id: \.element.id) { idx, item in
+                            PiksMediaThumbView(
+                                item: item,
+                                prefetcher: vm.container.prefetcher,
+                                vaultUnlocked: vm.vault.isUnlocked(),
+                                maxPixelSize: 360
+                            )
+                            .aspectRatio(1, contentMode: .fill)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: cornerR))
+                            .onTapGesture {
+                                vm.customLightboxItems = personPhotos
+                                vm.lightboxIndex = idx
+                            }
+                        }
+                    }
+                    .padding(12)
+                }
+                .background(c.canvas)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if fc.scanning {
+                            HStack(spacing: 8) {
+                                ProgressView().tint(c.accent)
+                                Text("Scanning faces on device (\(fc.scannedCount)/\(fc.totalToScan))…")
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                            }
+                        }
+                        if fc.people.isEmpty && !fc.scanning {
+                            VStack(spacing: 10) {
+                                Image(systemName: "face.smiling")
+                                    .font(.piks(38, weight: .light))
+                                    .foregroundStyle(c.subtle)
+                                Text("No faces detected yet")
+                                    .font(.piks(.headline, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                Text("Face detection runs 100% locally on your iPhone using Apple Vision.")
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                                    .multilineTextAlignment(.center)
+                                PiksPrimaryButton(title: "Scan Photos") {
+                                    fc.scanLibrary(items: knownMedia, forceRescan: true)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 44)
+                        } else {
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 16) {
+                                ForEach(fc.people) { person in
+                                    Button {
+                                        PiksHaptics.tap()
+                                        selectedPerson = person
+                                    } label: {
+                                        VStack(spacing: 6) {
+                                            if let img = UIImage(contentsOfFile: person.cropPath) {
+                                                Image(uiImage: img)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .aspectRatio(1, contentMode: .fit)
+                                                    .clipShape(Circle())
+                                                    .overlay(Circle().stroke(c.borderStrong, lineWidth: 1.5))
+                                            }
+                                            Text(person.name.isEmpty ? "Add name" : person.name)
+                                                .font(.piks(.caption, weight: .semibold))
+                                                .foregroundStyle(person.name.isEmpty ? c.muted : c.ink)
+                                                .lineLimit(1)
+                                            Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
+                                                .font(.piks(.caption2))
+                                                .foregroundStyle(c.subtle)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                    }
+                    .padding(14)
+                }
+                .background(c.canvas)
+            }
+        }
+        .alert("Name Person", isPresented: Binding(get: { renamingPerson != nil }, set: { if !$0 { renamingPerson = nil } })) {
+            TextField("Name", text: $renameText)
+            Button("Cancel", role: .cancel) { renamingPerson = nil }
+            Button("Save") {
+                if let target = renamingPerson {
+                    vm.container.faceClustering.renamePerson(id: target.id, name: renameText)
+                    if selectedPerson?.id == target.id {
+                        selectedPerson?.name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+                renamingPerson = nil
+            }
+        }
+    }
+}
+
+// MARK: - Duplicate Photo Detection Sub-View
+
+private struct LibraryDuplicatesSubView: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+    let knownMedia: [MediaItem]
+    let onBack: () -> Void
+
+    @State private var loading = true
+    @State private var groups: [DuplicateGroupUI] = []
+    @State private var selectedIds = Set<String>()
+    @State private var trashing = false
+
+    private var selectedBytes: Int64 {
+        groups.flatMap(\.items).filter { selectedIds.contains($0.id) }.reduce(0) { $0 + $1.effectiveSizeBytes }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    PiksHaptics.tap()
+                    onBack()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.piks(14, weight: .semibold))
+                        Text("Library").font(.piks(14, weight: .medium))
+                    }
+                    .foregroundStyle(c.accent)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("Duplicates")
+                    .font(.piks(.subheadline, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Spacer()
+                if !selectedIds.isEmpty {
+                    Button {
+                        Task {
+                            trashing = true
+                            if await vm.trashMediaIdsFromLibrary(Array(selectedIds)) {
+                                await rescan()
+                            }
+                            trashing = false
+                        }
+                    } label: {
+                        Text("Trash \(selectedIds.count)")
+                            .font(.piks(12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(c.danger)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(trashing)
+                } else {
+                    Color.clear.frame(width: 56, height: 1)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(c.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !selectedIds.isEmpty {
+                        Text("Selected \(selectedIds.count) duplicates · Reclaim \(FormatUtils.formatBytes(selectedBytes))")
+                            .font(.piks(.caption, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                    }
+                    if loading {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(c.accent)
+                            Text("Scanning with ML for duplicate photos…")
+                                .font(.piks(.subheadline))
+                                .foregroundStyle(c.muted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 48)
+                    } else if groups.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .font(.piks(34, weight: .light))
+                                .foregroundStyle(c.accent)
+                            Text("No duplicates found")
+                                .font(.piks(.headline, weight: .bold))
+                                .foregroundStyle(c.ink)
+                            Text("Your library looks clean with no duplicate copies detected.")
+                                .font(.piks(.caption))
+                                .foregroundStyle(c.muted)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(28)
+                        .background(c.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(c.border, lineWidth: 1))
+                    } else {
+                        ForEach(groups) { group in
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("\(group.items.count) similar items")
+                                        .font(.piks(.footnote, weight: .bold))
+                                        .foregroundStyle(c.ink)
+                                    Spacer()
+                                    Text(group.reason == "exact" ? "Exact match" : "\(Int((group.similarity * 100).rounded()))% AI match")
+                                        .font(.piks(.caption2, weight: .semibold))
+                                        .foregroundStyle(c.accentInk)
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(c.accentSoft)
+                                        .clipShape(Capsule())
+                                }
+                                HStack(spacing: 8) {
+                                    ForEach(Array(group.items.prefix(3).enumerated()), id: \.element.id) { idx, item in
+                                        let isSel = selectedIds.contains(item.id)
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            ZStack {
+                                                PiksMediaThumbView(
+                                                    item: item,
+                                                    prefetcher: vm.container.prefetcher,
+                                                    vaultUnlocked: vm.vault.isUnlocked(),
+                                                    maxPixelSize: 320
+                                                )
+                                                .aspectRatio(1, contentMode: .fill)
+                                                .clipped()
+                                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 10)
+                                                        .stroke(isSel ? c.danger : c.border, lineWidth: isSel ? 2 : 1)
+                                                )
+
+                                                VStack {
+                                                    HStack {
+                                                        Text(idx == 0 ? "Best" : (isSel ? "Trash" : "Keep"))
+                                                            .font(.piks(10, weight: .bold))
+                                                            .foregroundStyle(.white)
+                                                            .padding(.horizontal, 5)
+                                                            .padding(.vertical, 2)
+                                                            .background(idx == 0 ? c.success : (isSel ? c.danger : Color.black.opacity(0.6)))
+                                                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                                                        Spacer()
+                                                        Image(systemName: isSel ? "checkmark.circle.fill" : "circle")
+                                                            .font(.piks(17))
+                                                            .foregroundStyle(isSel ? c.danger : .white)
+                                                    }
+                                                    Spacer()
+                                                }
+                                                .padding(5)
+                                            }
+                                            .onTapGesture {
+                                                PiksHaptics.tick()
+                                                if isSel { selectedIds.remove(item.id) } else { selectedIds.insert(item.id) }
+                                            }
+
+                                            Text(FormatUtils.formatBytes(item.effectiveSizeBytes))
+                                                .font(.piks(.caption2))
+                                                .foregroundStyle(c.muted)
+                                                .onTapGesture {
+                                                    vm.customLightboxItems = group.items
+                                                    vm.lightboxIndex = idx
+                                                }
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(12)
+                            .background(c.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(c.canvas)
+        }
+        .task { await rescan() }
+    }
+
+    private func rescan() async {
+        loading = true
+        let found = await vm.container.faceClustering.scanDuplicates(knownItems: knownMedia)
+        groups = found
+        selectedIds = Set(found.flatMap { $0.items.dropFirst().map(\.id) })
+        loading = false
+    }
+}
+
+// MARK: - Large File Finder (Top 20 Largest Files Descending)
+
+private struct LibraryLargeFilesSubView: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+    let onBack: () -> Void
+
+    @State private var loading = true
+    @State private var files: [MediaItem] = []
+    @State private var trashingId: String? = nil
+
+    var body: some View {
+        let total = files.reduce(Int64(0)) { $0 + $1.effectiveSizeBytes }
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    PiksHaptics.tap()
+                    onBack()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.piks(14, weight: .semibold))
+                        Text("Library").font(.piks(14, weight: .medium))
+                    }
+                    .foregroundStyle(c.accent)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("Large File Finder")
+                    .font(.piks(.subheadline, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Spacer()
+                Color.clear.frame(width: 56, height: 1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(c.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !loading && !files.isEmpty {
+                        Text("Top \(files.count) largest files · \(FormatUtils.formatBytes(total)) total")
+                            .font(.piks(.caption, weight: .semibold))
+                            .foregroundStyle(c.muted)
+                    }
+
+                    if loading {
+                        HStack(spacing: 10) {
+                            ProgressView().tint(c.accent)
+                            Text("Finding your 20 largest files…")
+                                .font(.piks(.subheadline))
+                                .foregroundStyle(c.muted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 48)
+                    } else if files.isEmpty {
+                        Text("No files in your library yet.")
+                            .font(.piks(.subheadline))
+                            .foregroundStyle(c.muted)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 48)
+                    } else {
+                        ForEach(Array(files.enumerated()), id: \.element.id) { idx, item in
+                            let resolvedName: String = {
+                                if item.isEncrypted && vm.vault.isUnlocked(),
+                                   let meta = vm.vault.getCachedMetadata(mediaId: item.id),
+                                   !meta.filename.isEmpty {
+                                    return meta.filename
+                                }
+                                return item.filename?.isEmpty == false ? item.filename! : (item.isVideo ? "Video" : "Photo")
+                            }()
+                            HStack(spacing: 10) {
+                                Text("#\(idx + 1)")
+                                    .font(.piks(.caption, weight: .bold))
+                                    .foregroundStyle(c.subtle)
+                                    .frame(width: 26)
+                                    .monospacedDigit()
+
+                                ZStack(alignment: .bottomTrailing) {
+                                    PiksMediaThumbView(
+                                        item: item,
+                                        prefetcher: vm.container.prefetcher,
+                                        vaultUnlocked: vm.vault.isUnlocked(),
+                                        maxPixelSize: 200
+                                    )
+                                    .frame(width: 48, height: 48)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                                    if item.isVideo {
+                                        Image(systemName: "play.fill")
+                                            .font(.piks(8, weight: .bold))
+                                            .foregroundStyle(.white)
+                                            .padding(4)
+                                            .background(Color.black.opacity(0.65))
+                                            .clipShape(Circle())
+                                            .padding(3)
+                                    }
+                                }
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(resolvedName)
+                                        .font(.piks(.subheadline, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                        .lineLimit(1)
+                                    Text(
+                                        (item.isVideo ? "Video" : "Photo") +
+                                        (item.width != nil && item.height != nil ? " · \(item.width!)×\(item.height!)" : "")
+                                    )
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                                }
+                                Spacer(minLength: 4)
+
+                                Text(FormatUtils.formatBytes(item.effectiveSizeBytes))
+                                    .font(.piks(.caption2, weight: .bold))
+                                    .foregroundStyle(c.accentInk)
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 4)
+                                    .background(c.accentSoft)
+                                    .clipShape(Capsule())
+                                    .monospacedDigit()
+
+                                Button {
+                                    Task {
+                                        trashingId = item.id
+                                        if await vm.trashMediaIdsFromLibrary([item.id]) {
+                                            files.removeAll { $0.id == item.id }
+                                        }
+                                        trashingId = nil
+                                    }
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.piks(14))
+                                        .foregroundStyle(c.subtle)
+                                        .frame(width: 30, height: 30)
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(trashingId != nil)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(c.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                vm.customLightboxItems = files
+                                vm.lightboxIndex = idx
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(c.canvas)
+        }
+        .task {
+            loading = true
+            files = await vm.loadLargestFiles()
+            loading = false
+        }
+    }
+}
+
+// MARK: - Device Folders Sub-View
+
+private struct LibraryDeviceFoldersSubView: View {
+    @Environment(\.piksColors) private var c
+    @Bindable var vm: PiksViewModel
+    let onBack: () -> Void
+
+    @State private var photoAuthStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+
+    private var hasPhotoPermission: Bool {
+        photoAuthStatus == .authorized || photoAuthStatus == .limited
+    }
+
+    private var enabledBucketIds: Set<String> {
+        Set(vm.savedBackupFolders.filter(\.enabled).map(\.bucketId))
+    }
+
+    var body: some View {
+        let cardRadius: CGFloat = vm.settings.roundedGridCorners ? 10 : 0
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Button {
+                    PiksHaptics.tap()
+                    onBack()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left").font(.piks(14, weight: .semibold))
+                        Text("Library").font(.piks(14, weight: .medium))
+                    }
+                    .foregroundStyle(c.accent)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+                Text("Device Folders")
+                    .font(.piks(.subheadline, weight: .bold))
+                    .foregroundStyle(c.ink)
+                Spacer()
+                Color.clear.frame(width: 56, height: 1)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(c.surface)
+            .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if !hasPhotoPermission {
+                        HStack(spacing: 12) {
+                            Image(systemName: "photo.on.rectangle")
+                                .font(.piks(.title3))
+                                .foregroundStyle(c.accent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Allow photo access")
+                                    .font(.piks(.subheadline, weight: .semibold))
+                                    .foregroundStyle(c.ink)
+                                Text("Browse local folders & sync them to Piks.")
+                                    .font(.piks(.caption))
+                                    .foregroundStyle(c.muted)
+                            }
+                            Spacer()
+                            Button("Allow") {
+                                Task {
+                                    vm.container.appLockManager.suppressNextLockOnce()
+                                    let next = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                                    photoAuthStatus = next
+                                    if next == .authorized || next == .limited {
+                                        await vm.loadDeviceFolders()
+                                    }
+                                }
+                            }
+                            .font(.piks(.footnote, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(c.accent)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .buttonStyle(.plain)
+                        }
+                        .padding(14)
+                        .background(c.surface)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
+                    } else {
+                        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                            ForEach(vm.deviceFolders) { folder in
+                                let isAutoSynced = enabledBucketIds.contains(folder.bucketId)
+                                let folderIds = vm.onDeviceFolderAssetIds[folder.bucketId] ?? []
+                                let syncedCount = folderIds.intersection(vm.backedUpLocalIds).count
+                                let allSynced = folder.itemCount > 0 && syncedCount >= folder.itemCount
+
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Button {
+                                        PiksHaptics.tap()
+                                        Task { await vm.openOnDeviceFolder(folder) }
+                                    } label: {
+                                        ZStack(alignment: .topLeading) {
+                                            Color.clear
+                                                .aspectRatio(4.0 / 3.0, contentMode: .fit)
+                                                .overlay {
+                                                    LocalPhotoAssetThumb(localIdentifier: folder.coverAssetLocalId, size: CGSize(width: 320, height: 240))
+                                                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                                }
+                                                .clipped()
+
+                                            Image(systemName: allSynced ? "checkmark.icloud.fill" : (isAutoSynced || syncedCount > 0 ? "icloud.and.arrow.up.fill" : "icloud.slash"))
+                                                .font(.piks(11, weight: .semibold))
+                                                .foregroundStyle(.white)
+                                                .frame(width: 22, height: 22)
+                                                .background(allSynced ? Color(hex: 0x0D9488).opacity(0.85) : (isAutoSynced || syncedCount > 0 ? c.accent.opacity(0.85) : Color.black.opacity(0.5)))
+                                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                                .padding(6)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(folder.displayName)
+                                                .font(.piks(.footnote, weight: .semibold))
+                                                .foregroundStyle(c.ink)
+                                                .lineLimit(1)
+                                            Text(
+                                                folder.itemCount == 0
+                                                    ? "0 items"
+                                                    : (allSynced ? "\(folder.itemCount) · Synced" : (syncedCount > 0 ? "\(syncedCount)/\(folder.itemCount) synced" : "\(folder.itemCount) items"))
+                                            )
+                                            .font(.piks(.caption2))
+                                            .foregroundStyle(allSynced ? c.success : c.subtle)
+                                            .lineLimit(1)
+                                        }
+                                        Spacer()
+                                        Menu {
+                                            Button {
+                                                vm.syncOnDeviceFolderToPiks(folder)
+                                            } label: {
+                                                Label("Sync to Piks now", systemImage: "icloud.and.arrow.up")
+                                            }
+                                            Button {
+                                                vm.setOnDeviceFolderAutoSync(folder, enabled: !isAutoSynced)
+                                            } label: {
+                                                Label(isAutoSynced ? "Turn off Auto-sync" : "Turn on Auto-sync", systemImage: isAutoSynced ? "icloud.slash" : "checkmark.icloud")
+                                            }
+                                        } label: {
+                                            Image(systemName: "ellipsis")
+                                                .font(.piks(14, weight: .semibold))
+                                                .foregroundStyle(c.muted)
+                                                .frame(width: 28, height: 28)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                }
+                                .background(c.surface)
+                                .clipShape(RoundedRectangle(cornerRadius: cardRadius))
+                                .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(c.border, lineWidth: 1))
+                            }
+                        }
+                    }
+                }
+                .padding(14)
+            }
+            .background(c.canvas)
+            .refreshable { await vm.loadDeviceFolders() }
+        }
+        .onAppear {
+            photoAuthStatus = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+            if hasPhotoPermission && vm.deviceFolders.isEmpty && !vm.loadingFolders {
+                Task { await vm.loadDeviceFolders() }
+            }
+        }
+    }
+}

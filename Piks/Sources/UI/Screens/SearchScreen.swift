@@ -68,6 +68,53 @@ public struct SearchScreen: View {
                 }
             }
 
+            // Named People circular portrait strip (shows each person's chosen cover photo)
+            if !vm.namedPeople.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("People")
+                        .font(.piks(13, weight: .bold))
+                        .foregroundStyle(c.muted)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(vm.namedPeople.prefix(15)) { person in
+                                Button {
+                                    PiksHaptics.tap()
+                                    vm.setSearchQuery(person.name)
+                                    vm.triggerImmediateSmartSearch()
+                                } label: {
+                                    VStack(spacing: 5) {
+                                        if let img = UIImage(contentsOfFile: person.cropPath) {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 54, height: 54)
+                                                .clipShape(Circle())
+                                                .overlay(Circle().stroke(c.borderStrong, lineWidth: 1.5))
+                                        } else {
+                                            Circle()
+                                                .fill(c.surfaceSubtle)
+                                                .frame(width: 54, height: 54)
+                                                .overlay {
+                                                    Image(systemName: "person.fill")
+                                                        .font(.piks(20))
+                                                        .foregroundStyle(c.subtle)
+                                                }
+                                        }
+                                        Text(person.name)
+                                            .font(.piks(11.5, weight: .semibold))
+                                            .foregroundStyle(c.ink)
+                                            .lineLimit(1)
+                                            .frame(width: 62)
+                                    }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Compact single-line horizontal AI suggestion strip
             if vm.settings.smartSearchEnabled {
                 VStack(alignment: .leading, spacing: 8) {
@@ -253,6 +300,51 @@ public struct SearchScreen: View {
                         .padding(.vertical, 6)
                         .background(c.successSoft)
                         .clipShape(Capsule())
+                    }
+                }
+            }
+
+            // Matching People horizontal strip (uses each person's custom cover photo)
+            if !vm.matchingPeople.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Matching People")
+                        .font(.piks(13, weight: .bold))
+                        .foregroundStyle(c.muted)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(vm.matchingPeople) { person in
+                                Button {
+                                    PiksHaptics.tap()
+                                    vm.setSearchQuery(person.name)
+                                } label: {
+                                    HStack(spacing: 9) {
+                                        if let img = UIImage(contentsOfFile: person.cropPath) {
+                                            Image(uiImage: img)
+                                                .resizable()
+                                                .scaledToFill()
+                                                .frame(width: 36, height: 36)
+                                                .clipShape(Circle())
+                                                .overlay(Circle().stroke(c.borderStrong, lineWidth: 1))
+                                        }
+                                        VStack(alignment: .leading, spacing: 1) {
+                                            Text(person.name)
+                                                .font(.piks(13, weight: .semibold))
+                                                .foregroundStyle(c.ink)
+                                                .lineLimit(1)
+                                            Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
+                                                .font(.piks(11.5))
+                                                .foregroundStyle(c.muted)
+                                        }
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 7)
+                                    .background(c.surface)
+                                    .clipShape(Capsule())
+                                    .overlay(Capsule().stroke(c.border, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
                     }
                 }
             }

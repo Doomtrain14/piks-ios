@@ -7,12 +7,13 @@ import PiksCore
 public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
     public let id: String
     public var name: String
-    public let cropPath: String
+    public var cropPath: String
     public var mediaIds: [String]
     public var embedding: [Float]
     public let embeddingKind: String // "clip" (512-d) or "desc" (64-d)
     public var exemplars: [[Float]]
     public var upperEmbedding: [Float]
+    public var customCover: Bool
 
     public var photoCount: Int { mediaIds.count }
 
@@ -24,7 +25,8 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         embedding: [Float],
         embeddingKind: String = "clip",
         exemplars: [[Float]] = [],
-        upperEmbedding: [Float] = []
+        upperEmbedding: [Float] = [],
+        customCover: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -34,10 +36,11 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         self.embeddingKind = embeddingKind
         self.exemplars = exemplars
         self.upperEmbedding = upperEmbedding
+        self.customCover = customCover
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, cropPath, mediaIds, embedding, embeddingKind, exemplars, upperEmbedding
+        case id, name, cropPath, mediaIds, embedding, embeddingKind, exemplars, upperEmbedding, customCover
     }
 
     public init(from decoder: Decoder) throws {
@@ -50,6 +53,7 @@ public struct PersonCluster: Codable, Equatable, Identifiable, Sendable {
         embeddingKind = try c.decodeIfPresent(String.self, forKey: .embeddingKind) ?? "clip"
         exemplars = try c.decodeIfPresent([[Float]].self, forKey: .exemplars) ?? []
         upperEmbedding = try c.decodeIfPresent([Float].self, forKey: .upperEmbedding) ?? []
+        customCover = try c.decodeIfPresent(Bool.self, forKey: .customCover) ?? false
     }
 }
 
@@ -78,6 +82,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
     @ObservationIgnored private let api: PiksApiClient
     @ObservationIgnored private let prefetcher: MediaPrefetcher
     @ObservationIgnored private let smartSearch: SmartSearchEngine
+    @ObservationIgnored private let settings: SettingsStore
     @ObservationIgnored private let lock = NSLock()
     @ObservationIgnored private var scannedIds = Set<String>()
     @ObservationIgnored private var clusters: [PersonCluster] = []
@@ -86,10 +91,27 @@ public final class FaceClusteringEngine: @unchecked Sendable {
     @ObservationIgnored private let storeURL: URL
     @ObservationIgnored private let cropsDir: URL
 
-    public init(api: PiksApiClient, prefetcher: MediaPrefetcher, smartSearch: SmartSearchEngine) {
+    private struct GroupingThresholds {
+        let clipFull: Float
+        let descFull: Float
+        let clipUpper: Float
+        let descUpper: Float
+        let clipMaskFloor: Float
+        let descMaskFloor: Float
+        let allowUpperMask: Bool
+        let allowConsolidate: Bool
+    }
+
+    public init(
+        api: PiksApiClient,
+        prefetcher: MediaPrefetcher,
+        smartSearch: SmartSearchEngine,
+        settings: SettingsStore
+    ) {
         self.api = api
         self.prefetcher = prefetcher
         self.smartSearch = smartSearch
+        self.settings = settings
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
         let baseDir = appSupport.appendingPathComponent("PiksPeople", isDirectory: true)
@@ -162,6 +184,13 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 target.name = trimmed
                 target.mediaIds = mergedMedia
                 target.exemplars = combineExemplars(exA, exB, sameKind: sameKind)
+                if !target.customCover && current.customCover {
+                    cropToDelete = target.cropPath
+                    target.cropPath = current.cropPath
+                    target.customCover = true
+                } else if current.cropPath != target.cropPath {
+                    cropToDelete = current.cropPath
+                }
                 if sameKind && target.embedding.count == current.embedding.count {
                     target.embedding = averageNormalized(target.embedding, current.embedding)
                 }
@@ -172,7 +201,6 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 }
                 clusters[targetIdx] = target
                 clusters.remove(at: idx)
-                if current.cropPath != target.cropPath { cropToDelete = current.cropPath }
                 result = target
             } else {
                 clusters[idx].name = trimmed
@@ -185,6 +213,132 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         savePersistedStore()
         publishPeople()
         return result
+    }
+
+    /// Sets the user's chosen cover photo for a person from one of their photos.
+    /// Automatically crops around the matching face (or center square fallback) and writes a
+    /// fresh unique JPEG filename so UI previews in People and Search update immediately.
+    @discardableResult
+    public func setPersonCoverFromMedia(personId: String, item: MediaItem) async -> PersonCluster? {
+        guard let thumb = await prefetcher.loadThumbnail(for: item, maxPixelSize: 1024),
+              let cgImg = thumb.cgImage else {
+            return nil
+        }
+
+        let targetSnapshot: PersonCluster? = lock.withLock {
+            clusters.first(where: { $0.id == personId })
+        }
+        guard let target = targetSnapshot else { return nil }
+
+        let boxes = detectFaceBoxes(cgImage: cgImg)
+        let chosenCG: CGImage?
+        if boxes.count == 1 {
+            chosenCG = cropFace(cgImage: cgImg, normalizedBox: boxes[0])
+        } else if boxes.count > 1 {
+            let exList = target.exemplars.isEmpty ? [target.embedding] : target.exemplars
+            var bestCrop: CGImage? = nil
+            var bestScore: Float = -2
+            for box in boxes.prefix(6) {
+                guard let cImg = cropFace(cgImage: cgImg, normalizedBox: box) else { continue }
+                let score: Float
+                if target.embeddingKind == "clip", let vec = smartSearch.encodeFaceCropEmbedding(cgImage: cImg) {
+                    score = exList.filter { $0.count == vec.count }.map { cosine(vec, $0) }.max() ?? -1
+                } else {
+                    let vec = computeFaceDescriptor(cgImage: cImg)
+                    score = exList.filter { $0.count == vec.count }.map { cosine(vec, $0) }.max() ?? -1
+                }
+                if score > bestScore {
+                    bestScore = score
+                    bestCrop = cImg
+                }
+            }
+            chosenCG = bestCrop ?? cropCenterSquare(cgImage: cgImg)
+        } else {
+            chosenCG = cropCenterSquare(cgImage: cgImg)
+        }
+
+        guard let finalCG = chosenCG,
+              let jpg = UIImage(cgImage: finalCG).jpegData(compressionQuality: 0.88) else {
+            return nil
+        }
+
+        let ts = Int64(Date().timeIntervalSince1970 * 1000)
+        let newURL = cropsDir.appendingPathComponent("cover_\(personId)_\(ts).jpg")
+        guard (try? jpg.write(to: newURL, options: .atomic)) != nil else { return nil }
+
+        var oldCropToDelete: String? = nil
+        var updatedCluster: PersonCluster? = nil
+        lock.withLock {
+            if let idx = clusters.firstIndex(where: { $0.id == personId }) {
+                let oldPath = clusters[idx].cropPath
+                if oldPath != newURL.path { oldCropToDelete = oldPath }
+                clusters[idx].cropPath = newURL.path
+                clusters[idx].customCover = true
+                updatedCluster = clusters[idx]
+            }
+        }
+        if let del = oldCropToDelete {
+            try? FileManager.default.removeItem(atPath: del)
+        }
+        savePersistedStore()
+        publishPeople()
+        return updatedCluster
+    }
+
+    private func cropCenterSquare(cgImage: CGImage) -> CGImage? {
+        let side = min(cgImage.width, cgImage.height)
+        let rect = CGRect(
+            x: (cgImage.width - side) / 2,
+            y: (cgImage.height - side) / 2,
+            width: side,
+            height: side
+        )
+        guard let cropped = cgImage.cropping(to: rect) else { return nil }
+        let target = CGSize(width: 160, height: 160)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        return renderer.image { _ in
+            UIImage(cgImage: cropped).draw(in: CGRect(origin: .zero, size: target))
+        }.cgImage
+    }
+
+    private func resolveThresholds() -> GroupingThresholds {
+        let strictness = settings.faceGroupingStrictness
+        let matchAccessories = settings.faceMatchAccessories
+        switch strictness {
+        case .strict:
+            return GroupingThresholds(
+                clipFull: 0.84,
+                descFull: 0.91,
+                clipUpper: 0.87,
+                descUpper: 0.93,
+                clipMaskFloor: 0.75,
+                descMaskFloor: 0.83,
+                allowUpperMask: matchAccessories,
+                allowConsolidate: false
+            )
+        case .balanced:
+            return GroupingThresholds(
+                clipFull: 0.78,
+                descFull: 0.88,
+                clipUpper: 0.83,
+                descUpper: 0.90,
+                clipMaskFloor: 0.70,
+                descMaskFloor: 0.79,
+                allowUpperMask: matchAccessories,
+                allowConsolidate: false
+            )
+        case .relaxed:
+            return GroupingThresholds(
+                clipFull: 0.72,
+                descFull: 0.83,
+                clipUpper: 0.77,
+                descUpper: 0.86,
+                clipMaskFloor: 0.62,
+                descMaskFloor: 0.72,
+                allowUpperMask: true,
+                allowConsolidate: true
+            )
+        }
     }
 
     public func clearAll() {
@@ -233,6 +387,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 self.scannedCount = 0
                 self.totalToScan = pending.count
             }
+            let thresholds = self.resolveThresholds()
             var done = 0
             for item in pending {
                 if Task.isCancelled { break }
@@ -264,7 +419,8 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                             cropCG: cropCG,
                             vec: vec,
                             upperVec: upperVec,
-                            kind: kind
+                            kind: kind,
+                            thresholds: thresholds
                         )
                     }
                 }
@@ -279,7 +435,9 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                     self.savePersistedStore()
                 }
             }
-            self.consolidateSimilarClusters()
+            if thresholds.allowConsolidate {
+                self.consolidateSimilarClusters(thresholds: thresholds)
+            }
             self.savePersistedStore()
             self.publishPeople()
             await MainActor.run { self.scanning = false }
@@ -325,11 +483,12 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         cropCG: CGImage,
         vec: [Float],
         upperVec: [Float],
-        kind: String
+        kind: String,
+        thresholds: GroupingThresholds
     ) {
-        let fullThresh: Float = (kind == "clip") ? 0.72 : 0.83
-        let upperThresh: Float = (kind == "clip") ? 0.77 : 0.86
-        let maskFloor: Float = (kind == "clip") ? 0.62 : 0.72
+        let fullThresh: Float = (kind == "clip") ? thresholds.clipFull : thresholds.descFull
+        let upperThresh: Float = (kind == "clip") ? thresholds.clipUpper : thresholds.descUpper
+        let maskFloor: Float = (kind == "clip") ? thresholds.clipMaskFloor : thresholds.descMaskFloor
 
         var matched = false
         lock.withLock {
@@ -343,10 +502,10 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                 for ex in exList where ex.count == vec.count {
                     maxFull = max(maxFull, cosine(vec, ex))
                 }
-                let upperSim: Float = (!upperVec.isEmpty && c.upperEmbedding.count == upperVec.count)
+                let upperSim: Float = (thresholds.allowUpperMask && !upperVec.isEmpty && c.upperEmbedding.count == upperVec.count)
                     ? cosine(upperVec, c.upperEmbedding)
                     : 0
-                let isMatch = maxFull >= fullThresh || (upperSim >= upperThresh && maxFull >= maskFloor)
+                let isMatch = maxFull >= fullThresh || (thresholds.allowUpperMask && upperSim >= upperThresh && maxFull >= maskFloor)
                 let combined = max(maxFull, upperSim * 0.96)
                 if isMatch && combined > bestScore {
                     bestScore = combined
@@ -403,7 +562,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
         }
     }
 
-    private func consolidateSimilarClusters() {
+    private func consolidateSimilarClusters(thresholds: GroupingThresholds) {
         lock.withLock {
             var changed = true
             var passes = 0
@@ -418,7 +577,7 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                         if !a.name.isEmpty && !b.name.isEmpty && a.name.caseInsensitiveCompare(b.name) != .orderedSame {
                             continue
                         }
-                        let thresh: Float = (a.embeddingKind == "clip") ? 0.74 : 0.85
+                        let thresh: Float = (a.embeddingKind == "clip") ? (thresholds.clipFull + 0.02) : (thresholds.descFull + 0.02)
                         let exA = a.exemplars.isEmpty ? [a.embedding] : a.exemplars
                         let exB = b.exemplars.isEmpty ? [b.embedding] : b.exemplars
                         var maxSim: Float = 0
@@ -427,10 +586,12 @@ public final class FaceClusteringEngine: @unchecked Sendable {
                                 maxSim = max(maxSim, cosine(va, vb))
                             }
                         }
-                        let upperSim: Float = (!a.upperEmbedding.isEmpty && a.upperEmbedding.count == b.upperEmbedding.count)
+                        let upperSim: Float = (thresholds.allowUpperMask && !a.upperEmbedding.isEmpty && a.upperEmbedding.count == b.upperEmbedding.count)
                             ? cosine(a.upperEmbedding, b.upperEmbedding)
                             : 0
-                        if maxSim >= thresh || (upperSim >= 0.80 && maxSim >= 0.65) {
+                        let upperThresh: Float = (a.embeddingKind == "clip") ? (thresholds.clipUpper + 0.03) : (thresholds.descUpper + 0.03)
+                        let maskFloor: Float = (a.embeddingKind == "clip") ? (thresholds.clipMaskFloor + 0.03) : (thresholds.descMaskFloor + 0.03)
+                        if maxSim >= thresh || (thresholds.allowUpperMask && upperSim >= upperThresh && maxSim >= maskFloor) {
                             let keepA = a.mediaIds.count >= b.mediaIds.count || (!a.name.isEmpty && b.name.isEmpty)
                             var primary = keepA ? a : b
                             let secondary = keepA ? b : a

@@ -1,11 +1,27 @@
 import SwiftUI
-import MapKit
+import CoreLocation
+import MapLibre
 import Photos
 import PiksCore
 
+private let libOpenFreeMapLightURL = URL(string: "https://tiles.openfreemap.org/styles/liberty")!
+private let libOpenFreeMapDarkURL = URL(string: "https://tiles.openfreemap.org/styles/fiord")!
+
+@MainActor
+private enum LibraryOpenFreeMapSnapshotCache {
+    private static var cache: [String: UIImage] = [:]
+    static func get(_ key: String) -> UIImage? { cache[key] }
+    static func put(_ key: String, _ image: UIImage) {
+        if cache.count > 6, let oldest = cache.keys.first {
+            cache.removeValue(forKey: oldest)
+        }
+        cache[key] = image
+    }
+}
+
 /// Dedicated Library tab featuring 2×2 quick button pills (Recently Uploaded, Favorites,
-/// Device Folders, Trash), People (AI face folder collage) & Places (native MKMapSnapshotter
-/// map snapshot with pin indicator), and Utilities (ML Duplicate Photo Detection + Top-20 Large File Finder).
+/// Device Folders, Trash), People (AI face folder collage) & Places (OpenFreeMap / OpenStreetMap
+/// MLNMapSnapshotter map snapshot with pin indicator, zero API key), and Utilities.
 public struct LibraryScreen: View {
     @Environment(\.piksColors) private var c
     @Bindable var vm: PiksViewModel
@@ -24,6 +40,7 @@ public struct LibraryScreen: View {
     @State private var activeSub: SubDestination? = nil
     @State private var mapSnapshotImage: UIImage? = nil
     @State private var mapSnapshotKey: String = ""
+    @State private var activeSnapshotter: MLNMapSnapshotter? = nil
     @State private var showFreeUpSpaceSheet = false
     @State private var confirmCleanup = false
 
@@ -216,10 +233,15 @@ public struct LibraryScreen: View {
                             .background(c.surface)
                             .clipShape(RoundedRectangle(cornerRadius: cardRadius))
                             .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(c.border, lineWidth: 1))
+                            .piksBubbleReveal(
+                                itemKey: "lib_card_people",
+                                revealKey: "lib_home_\(fc.people.count)",
+                                staggerIndex: 0
+                            )
                         }
                         .buttonStyle(.plain)
 
-                        // Places Map Snapshot Card (native MKMapSnapshotter + pin indicator)
+                        // Places Map Snapshot Card (OpenFreeMap / OpenStreetMap MLNMapSnapshotter + pin indicator)
                         Button {
                             PiksHaptics.tap()
                             vm.navigate(to: .places)
@@ -292,6 +314,11 @@ public struct LibraryScreen: View {
                             .background(c.surface)
                             .clipShape(RoundedRectangle(cornerRadius: cardRadius))
                             .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(c.border, lineWidth: 1))
+                            .piksBubbleReveal(
+                                itemKey: "lib_card_places",
+                                revealKey: "lib_home_\(placesInfo?.count ?? 0)",
+                                staggerIndex: 1
+                            )
                         }
                         .buttonStyle(.plain)
                     }
@@ -457,20 +484,63 @@ public struct LibraryScreen: View {
     private func refreshMapSnapshotIfNeeded() {
         guard let info = topClusterCoordinate else { return }
         let key = "\(String(format: "%.3f,%.3f", info.coord.latitude, info.coord.longitude))_\(c.isDark)"
-        if key == mapSnapshotKey && mapSnapshotImage != nil { return }
+        if let cached = LibraryOpenFreeMapSnapshotCache.get(key) {
+            mapSnapshotKey = key
+            mapSnapshotImage = cached
+            return
+        }
+        if key == mapSnapshotKey && activeSnapshotter != nil { return }
         mapSnapshotKey = key
+        activeSnapshotter?.cancel()
 
-        let opts = MKMapSnapshotter.Options()
-        opts.region = MKCoordinateRegion(
-            center: info.coord,
-            span: MKCoordinateSpan(latitudeDelta: 0.14, longitudeDelta: 0.14)
+        // Native OpenFreeMap vector snapshot via MapLibre (backed by OpenStreetMap, zero API key)
+        let styleURL = c.isDark ? libOpenFreeMapDarkURL : libOpenFreeMapLightURL
+        let camera = MLNMapCamera(
+            lookingAtCenter: info.coord,
+            altitude: 10000,
+            pitch: 0,
+            heading: 0
         )
-        opts.size = CGSize(width: 360, height: 360)
-        opts.traitCollection = UITraitCollection(userInterfaceStyle: c.isDark ? .dark : .light)
-        let snapshotter = MKMapSnapshotter(options: opts)
+        let opts = MLNMapSnapshotOptions(
+            styleURL: styleURL,
+            camera: camera,
+            size: CGSize(width: 240, height: 240)
+        )
+        opts.zoomLevel = 11
+        opts.showsLogo = false
+        opts.showsAttribution = false
+
+        let snapshotter = MLNMapSnapshotter(options: opts)
+        activeSnapshotter = snapshotter
+        let coordCopy = info.coord
         snapshotter.start { snap, _ in
             if let img = snap?.image {
-                DispatchQueue.main.async { self.mapSnapshotImage = img }
+                LibraryOpenFreeMapSnapshotCache.put(key, img)
+                self.mapSnapshotImage = img
+                self.activeSnapshotter = nil
+                return
+            }
+            self.activeSnapshotter = nil
+            // Graceful OpenStreetMap raster tile fallback if vector style fetch failed
+            let z = 11
+            let n = Double(1 << z)
+            let x = max(0, min((1 << z) - 1, Int(floor((coordCopy.longitude + 180.0) / 360.0 * n))))
+            let latRad = coordCopy.latitude * .pi / 180.0
+            let y = max(0, min((1 << z) - 1, Int(floor((1.0 - log(tan(latRad) + 1.0 / cos(latRad)) / .pi) / 2.0 * n))))
+            if let tileURL = URL(string: "https://tile.openstreetmap.org/\(z)/\(x)/\(y).png") {
+                Task {
+                    var req = URLRequest(url: tileURL)
+                    req.setValue("Piks/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
+                    if let (data, _) = try? await URLSession.shared.data(for: req),
+                       let tileImg = UIImage(data: data) {
+                        await MainActor.run {
+                            LibraryOpenFreeMapSnapshotCache.put(key, tileImg)
+                            if self.mapSnapshotKey == key {
+                                self.mapSnapshotImage = tileImg
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -672,43 +742,170 @@ private struct LibraryPeopleSubView: View {
     @State private var selectedPerson: PersonCluster? = nil
     @State private var renamingPerson: PersonCluster? = nil
     @State private var renameText: String = ""
+    @State private var coverPickerPerson: PersonCluster? = nil
+    @State private var updatingCover = false
+    @State private var peopleCols: Int = 3
+    @State private var gridWidth: CGFloat = 0
+    @State private var lastPinchScale: CGFloat = 1.0
+
+    private var personPhotoCols: Int {
+        PiksAdaptiveGrid.columns(base: vm.settings.gridDensity.columns, width: gridWidth)
+    }
+
+    private func cyclePersonPhotoDensity() {
+        let densities: [GridDensity] = [.comfortable, .compact, .condensed, .dense, .large]
+        let cur = densities.firstIndex(of: vm.settings.gridDensity) ?? 0
+        let next = densities[(cur + 1) % densities.count]
+        PiksHaptics.tick()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
+            vm.settings.setGridDensity(next)
+        }
+        Task { await vm.syncProfilePreferences() }
+    }
+
+    private func stepPersonPhotoDensity(zoomIn: Bool) {
+        let cols = vm.settings.gridDensity.columns
+        let nextCols = zoomIn ? max(2, cols - 1) : min(6, cols + 1)
+        guard nextCols != cols else { return }
+        PiksHaptics.tick()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
+            vm.settings.setGridDensity(GridDensity.fromColumns(nextCols))
+        }
+    }
 
     var body: some View {
         let fc = vm.container.faceClustering
+        // Always reflect live cluster updates (rename / custom cover) even while viewing a person
+        let activePerson: PersonCluster? = selectedPerson.flatMap { sel in
+            fc.people.first(where: { $0.id == sel.id }) ?? sel
+        }
+        let peopleColIcon: String = {
+            switch peopleCols {
+            case 4: return "square.grid.3x3.fill"
+            case 3: return "square.grid.3x2.fill"
+            default: return "square.grid.2x2.fill"
+            }
+        }()
+
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Button {
                     PiksHaptics.tap()
-                    if selectedPerson != nil { selectedPerson = nil } else { onBack() }
+                    if activePerson != nil {
+                        withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                            selectedPerson = nil
+                        }
+                    } else {
+                        onBack()
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "chevron.left").font(.piks(14, weight: .semibold))
-                        Text(selectedPerson != nil ? "People" : "Library").font(.piks(14, weight: .medium))
+                        Text(activePerson != nil ? "People" : "Library").font(.piks(14, weight: .medium))
                     }
                     .foregroundStyle(c.accent)
                 }
                 .buttonStyle(.plain)
+
                 Spacer()
-                Text(selectedPerson.map { $0.name.isEmpty ? "Unnamed Person" : $0.name } ?? "People")
+
+                Text(activePerson.map { $0.name.isEmpty ? "Unnamed Person" : $0.name } ?? "People")
                     .font(.piks(.subheadline, weight: .bold))
                     .foregroundStyle(c.ink)
+                    .lineLimit(1)
+
                 Spacer()
-                if let p = selectedPerson {
-                    Button {
-                        renamingPerson = p
-                        renameText = p.name
-                    } label: {
-                        Image(systemName: "pencil").font(.piks(15, weight: .semibold)).foregroundStyle(c.accent)
+
+                if let p = activePerson {
+                    HStack(spacing: 6) {
+                        Button {
+                            cyclePersonPhotoDensity()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "square.grid.3x3").font(.piks(11.5))
+                                Text("\(personPhotoCols)").font(.piks(11.5, weight: .semibold)).monospacedDigit()
+                            }
+                            .foregroundStyle(c.ink)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(c.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(c.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            PiksHaptics.tap()
+                            coverPickerPerson = p
+                        } label: {
+                            Image(systemName: "person.crop.rectangle")
+                                .font(.piks(15, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Choose cover photo")
+
+                        Button {
+                            PiksHaptics.tap()
+                            renamingPerson = p
+                            renameText = p.name
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.piks(15, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Rename person")
                     }
-                    .buttonStyle(.plain)
                 } else {
-                    Button {
-                        fc.scanLibrary(items: knownMedia, forceRescan: true)
-                    } label: {
-                        Image(systemName: "arrow.clockwise").font(.piks(15, weight: .semibold)).foregroundStyle(c.accent)
+                    HStack(spacing: 6) {
+                        Button {
+                            PiksHaptics.tick()
+                            let order = [3, 4, 2]
+                            let idx = order.firstIndex(of: peopleCols) ?? 0
+                            withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
+                                peopleCols = order[(idx + 1) % order.count]
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: peopleColIcon).font(.piks(11.5))
+                                Text("\(peopleCols)").font(.piks(11.5, weight: .semibold)).monospacedDigit()
+                            }
+                            .foregroundStyle(c.ink)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(c.surfaceSubtle)
+                            .clipShape(RoundedRectangle(cornerRadius: 7))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(c.border, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            PiksHaptics.tap()
+                            vm.requestOpenPeopleGroupingSettings()
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .font(.piks(15, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("People grouping settings")
+
+                        Button {
+                            PiksHaptics.tap()
+                            fc.scanLibrary(items: knownMedia, forceRescan: true)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.piks(15, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                                .frame(width: 30, height: 30)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(fc.scanning)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(fc.scanning)
                 }
             }
             .padding(.horizontal, 14)
@@ -716,94 +913,260 @@ private struct LibraryPeopleSubView: View {
             .background(c.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(c.border).frame(height: 1) }
 
-            if let person = selectedPerson {
-                let idSet = Set(person.mediaIds)
-                let personPhotos = knownMedia.filter { idSet.contains($0.id) }
-                let cornerR: CGFloat = vm.settings.roundedGridCorners ? 8 : 0
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 4) {
-                        ForEach(Array(personPhotos.enumerated()), id: \.element.id) { idx, item in
-                            PiksMediaThumbView(
-                                item: item,
-                                prefetcher: vm.container.prefetcher,
-                                vaultUnlocked: vm.vault.isUnlocked(),
-                                maxPixelSize: 360
-                            )
-                            .aspectRatio(1, contentMode: .fill)
-                            .clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: cornerR))
-                            .onTapGesture {
-                                vm.customLightboxItems = personPhotos
-                                vm.lightboxIndex = idx
+            ZStack {
+                if let person = activePerson {
+                    let idSet = Set(person.mediaIds)
+                    let personPhotos = knownMedia.filter { idSet.contains($0.id) }
+                    let cornerR: CGFloat = vm.settings.roundedGridCorners ? 8 : 0
+                    let gap: CGFloat = personPhotoCols >= 5 ? 2 : 4
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            // Person cover portrait header with quick "Change Photo" & "Rename" actions
+                            HStack(spacing: 12) {
+                                if let img = UIImage(contentsOfFile: person.cropPath) {
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .scaledToFill()
+                                        .frame(width: 58, height: 58)
+                                        .clipShape(Circle())
+                                        .overlay(Circle().stroke(c.accent.opacity(0.65), lineWidth: 2))
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(person.name.isEmpty ? "Unnamed Person" : person.name)
+                                        .font(.piks(16, weight: .bold))
+                                        .foregroundStyle(c.ink)
+                                    Text("\(personPhotos.count) \(personPhotos.count == 1 ? "photo" : "photos")")
+                                        .font(.piks(12.5))
+                                        .foregroundStyle(c.muted)
+                                }
+                                Spacer()
+                                Button {
+                                    PiksHaptics.tap()
+                                    coverPickerPerson = person
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "person.crop.rectangle").font(.piks(12, weight: .semibold))
+                                        Text("Cover").font(.piks(12, weight: .semibold))
+                                    }
+                                    .foregroundStyle(c.accentInk)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(c.accentSoft)
+                                    .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(12)
+                            .background(c.surface)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay(RoundedRectangle(cornerRadius: 14).stroke(c.border, lineWidth: 1))
+
+                            LazyVGrid(
+                                columns: Array(repeating: GridItem(.flexible(), spacing: gap), count: max(2, personPhotoCols)),
+                                spacing: gap
+                            ) {
+                                ForEach(Array(personPhotos.enumerated()), id: \.element.id) { idx, item in
+                                    PiksMediaThumbView(
+                                        item: item,
+                                        prefetcher: vm.container.prefetcher,
+                                        vaultUnlocked: vm.vault.isUnlocked(),
+                                        maxPixelSize: 360
+                                    )
+                                    .aspectRatio(1, contentMode: .fill)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: cornerR))
+                                    .piksBubbleReveal(
+                                        itemKey: "person_\(person.id)_\(item.id)",
+                                        revealKey: "person_\(person.id)_cols_\(personPhotoCols)",
+                                        staggerIndex: idx < 18 ? idx : 0
+                                    )
+                                    .onTapGesture {
+                                        PiksHaptics.tap()
+                                        vm.customLightboxItems = personPhotos
+                                        vm.lightboxIndex = idx
+                                    }
+                                }
                             }
                         }
+                        .padding(12)
                     }
-                    .padding(12)
+                    .background(c.canvas)
+                    .simultaneousGesture(
+                        MagnificationGesture()
+                            .onChanged { scale in
+                                if scale > lastPinchScale * 1.28 {
+                                    lastPinchScale = scale
+                                    stepPersonPhotoDensity(zoomIn: true)
+                                } else if scale < lastPinchScale * 0.78 {
+                                    lastPinchScale = scale
+                                    stepPersonPhotoDensity(zoomIn: false)
+                                }
+                            }
+                            .onEnded { _ in lastPinchScale = 1.0 }
+                    )
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .trailing).combined(with: .opacity),
+                            removal: .move(edge: .trailing).combined(with: .opacity)
+                        )
+                    )
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            if fc.scanning {
+                                HStack(spacing: 8) {
+                                    ProgressView().tint(c.accent)
+                                    Text("Scanning faces on device (\(fc.scannedCount)/\(fc.totalToScan))…")
+                                        .font(.piks(.caption))
+                                        .foregroundStyle(c.muted)
+                                }
+                            }
+                            if fc.people.isEmpty && !fc.scanning {
+                                VStack(spacing: 10) {
+                                    Image(systemName: "face.smiling")
+                                        .font(.piks(38, weight: .light))
+                                        .foregroundStyle(c.subtle)
+                                    Text("No faces detected yet")
+                                        .font(.piks(.headline, weight: .semibold))
+                                        .foregroundStyle(c.ink)
+                                    Text("Face detection runs 100% locally on your iPhone using Apple Vision.")
+                                        .font(.piks(.caption))
+                                        .foregroundStyle(c.muted)
+                                        .multilineTextAlignment(.center)
+                                    PiksPrimaryButton(title: "Scan Photos") {
+                                        fc.scanLibrary(items: knownMedia, forceRescan: true)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 44)
+                            } else {
+                                LazyVGrid(
+                                    columns: Array(repeating: GridItem(.flexible(), spacing: peopleCols >= 4 ? 10 : 14), count: peopleCols),
+                                    spacing: peopleCols >= 4 ? 12 : 16
+                                ) {
+                                    ForEach(Array(fc.people.enumerated()), id: \.element.id) { idx, person in
+                                        Button {
+                                            PiksHaptics.tap()
+                                            withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+                                                selectedPerson = person
+                                            }
+                                        } label: {
+                                            VStack(spacing: 6) {
+                                                if let img = UIImage(contentsOfFile: person.cropPath) {
+                                                    Image(uiImage: img)
+                                                        .resizable()
+                                                        .scaledToFill()
+                                                        .aspectRatio(1, contentMode: .fit)
+                                                        .clipShape(Circle())
+                                                        .overlay(Circle().stroke(c.borderStrong, lineWidth: 1.5))
+                                                }
+                                                Text(person.name.isEmpty ? "Add name" : person.name)
+                                                    .font(.piks(.caption, weight: .semibold))
+                                                    .foregroundStyle(person.name.isEmpty ? c.muted : c.ink)
+                                                    .lineLimit(1)
+                                                Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
+                                                    .font(.piks(.caption2))
+                                                    .foregroundStyle(c.subtle)
+                                            }
+                                            .piksBubbleReveal(
+                                                itemKey: "people_face_\(person.id)",
+                                                revealKey: "people_cols_\(peopleCols)",
+                                                staggerIndex: idx < 15 ? idx : 0
+                                            )
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .background(c.canvas)
+                    .transition(
+                        .asymmetric(
+                            insertion: .move(edge: .leading).combined(with: .opacity),
+                            removal: .move(edge: .leading).combined(with: .opacity)
+                        )
+                    )
                 }
-                .background(c.canvas)
-            } else {
+            }
+            .animation(.spring(response: 0.34, dampingFraction: 0.86), value: activePerson?.id)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { gridWidth = $0 }
+        .sheet(item: $coverPickerPerson) { target in
+            let idSet = Set(target.mediaIds)
+            let choices = knownMedia.filter { idSet.contains($0.id) }
+            NavigationStack {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if fc.scanning {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Tap any photo to set it as the cover portrait for \(target.name.isEmpty ? "this person" : target.name). This photo will appear on the People card and in Search.")
+                            .font(.piks(12.5))
+                            .foregroundStyle(c.muted)
+
+                        if updatingCover {
                             HStack(spacing: 8) {
                                 ProgressView().tint(c.accent)
-                                Text("Scanning faces on device (\(fc.scannedCount)/\(fc.totalToScan))…")
-                                    .font(.piks(.caption))
+                                Text("Updating cover portrait…")
+                                    .font(.piks(12.5))
                                     .foregroundStyle(c.muted)
                             }
                         }
-                        if fc.people.isEmpty && !fc.scanning {
-                            VStack(spacing: 10) {
-                                Image(systemName: "face.smiling")
-                                    .font(.piks(38, weight: .light))
-                                    .foregroundStyle(c.subtle)
-                                Text("No faces detected yet")
-                                    .font(.piks(.headline, weight: .semibold))
-                                    .foregroundStyle(c.ink)
-                                Text("Face detection runs 100% locally on your iPhone using Apple Vision.")
-                                    .font(.piks(.caption))
-                                    .foregroundStyle(c.muted)
-                                    .multilineTextAlignment(.center)
-                                PiksPrimaryButton(title: "Scan Photos") {
-                                    fc.scanLibrary(items: knownMedia, forceRescan: true)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 44)
-                        } else {
-                            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 14), count: 3), spacing: 16) {
-                                ForEach(fc.people) { person in
-                                    Button {
-                                        PiksHaptics.tap()
-                                        selectedPerson = person
-                                    } label: {
-                                        VStack(spacing: 6) {
-                                            if let img = UIImage(contentsOfFile: person.cropPath) {
-                                                Image(uiImage: img)
-                                                    .resizable()
-                                                    .scaledToFill()
-                                                    .aspectRatio(1, contentMode: .fit)
-                                                    .clipShape(Circle())
-                                                    .overlay(Circle().stroke(c.borderStrong, lineWidth: 1.5))
+
+                        LazyVGrid(
+                            columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3),
+                            spacing: 6
+                        ) {
+                            ForEach(choices) { choice in
+                                Button {
+                                    guard !updatingCover else { return }
+                                    PiksHaptics.tap()
+                                    updatingCover = true
+                                    Task {
+                                        let updated = await vm.container.faceClustering.setPersonCoverFromMedia(
+                                            personId: target.id,
+                                            item: choice
+                                        )
+                                        await MainActor.run {
+                                            updatingCover = false
+                                            if let updated {
+                                                if selectedPerson?.id == target.id {
+                                                    selectedPerson = updated
+                                                }
+                                                vm.showToast("Updated cover photo")
                                             }
-                                            Text(person.name.isEmpty ? "Add name" : person.name)
-                                                .font(.piks(.caption, weight: .semibold))
-                                                .foregroundStyle(person.name.isEmpty ? c.muted : c.ink)
-                                                .lineLimit(1)
-                                            Text("\(person.photoCount) \(person.photoCount == 1 ? "photo" : "photos")")
-                                                .font(.piks(.caption2))
-                                                .foregroundStyle(c.subtle)
+                                            coverPickerPerson = nil
                                         }
                                     }
-                                    .buttonStyle(.plain)
+                                } label: {
+                                    PiksMediaThumbView(
+                                        item: choice,
+                                        prefetcher: vm.container.prefetcher,
+                                        vaultUnlocked: vm.vault.isUnlocked(),
+                                        maxPixelSize: 320
+                                    )
+                                    .aspectRatio(1, contentMode: .fill)
+                                    .clipped()
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(c.border, lineWidth: 1))
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(updatingCover)
                             }
                         }
                     }
-                    .padding(14)
+                    .padding(16)
                 }
-                .background(c.canvas)
+                .background(c.surface)
+                .navigationTitle("Choose Cover Photo")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { coverPickerPerson = nil }
+                    }
+                }
             }
+            .presentationDetents([.medium, .large])
         }
         .sheet(item: $renamingPerson) { target in
             let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1318,6 +1681,33 @@ private struct LibraryDeviceFoldersSubView: View {
         Array(repeating: GridItem(.flexible(), spacing: gridGap), count: max(1, effectiveCols))
     }
 
+    /// Strictly sorted: Auto-Synced (0) -> Synced (1) -> Partial (2) -> Not Synced (3)
+    private var sortedDeviceFolders: [DeviceMediaFolder] {
+        let enabled = enabledBucketIds
+        let backed = vm.backedUpLocalIds
+        let idMap = vm.onDeviceFolderAssetIds
+        func tier(for f: DeviceMediaFolder) -> Int {
+            let auto = enabled.contains(f.bucketId)
+            let synced = (idMap[f.bucketId] ?? []).intersection(backed).count
+            let all = f.itemCount > 0 && synced >= f.itemCount
+            let partial = synced > 0 && !all
+            if all && auto { return 0 }
+            if all { return 1 }
+            if partial { return 2 }
+            return 3
+        }
+        return vm.deviceFolders.sorted { a, b in
+            let ta = tier(for: a)
+            let tb = tier(for: b)
+            if ta != tb { return ta < tb }
+            let autoA = enabled.contains(a.bucketId)
+            let autoB = enabled.contains(b.bucketId)
+            if autoA != autoB { return autoA && !autoB }
+            if a.itemCount != b.itemCount { return a.itemCount > b.itemCount }
+            return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
+        }
+    }
+
     var body: some View {
         let cardRadius: CGFloat = vm.settings.roundedGridCorners ? 10 : 0
         let colIconName: String = {
@@ -1422,7 +1812,7 @@ private struct LibraryDeviceFoldersSubView: View {
                         .overlay(RoundedRectangle(cornerRadius: 12).stroke(c.border, lineWidth: 1))
                     } else {
                         LazyVGrid(columns: folderColumns, spacing: gridGap) {
-                            ForEach(Array(vm.deviceFolders.enumerated()), id: \.element.id) { idx, folder in
+                            ForEach(Array(sortedDeviceFolders.enumerated()), id: \.element.id) { idx, folder in
                                 let isAutoSynced = enabledBucketIds.contains(folder.bucketId)
                                 let folderIds = vm.onDeviceFolderAssetIds[folder.bucketId] ?? []
                                 let syncedCount = folderIds.intersection(vm.backedUpLocalIds).count

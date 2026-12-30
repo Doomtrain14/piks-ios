@@ -121,6 +121,13 @@ public struct PiksAppShell: View {
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+        .onChange(of: vm.openSettingsNonce) { _, _ in
+            if usesSidebar {
+                vm.navigate(to: .settings)
+            } else {
+                showSettingsModal = true
+            }
+        }
         .sheet(isPresented: $showSettingsModal, onDismiss: {
             if vm.section == .settings || vm.section == .backup || vm.section == .admin {
                 vm.navigate(to: .library)

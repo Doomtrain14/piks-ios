@@ -109,6 +109,10 @@ public struct SettingsScreen: View {
             customHexInput = vm.settings.accentColorHex
             vm.refreshCacheStats()
             Task { await vm.scanLocalCleanup(clearSummary: false) }
+            if vm.pendingOpenSmartSearchSheet {
+                vm.pendingOpenSmartSearchSheet = false
+                showSmartSearchSheet = true
+            }
         }
         .onChange(of: avatarPickerItem) { _, picked in
             guard let picked else { return }
@@ -675,7 +679,7 @@ public struct SettingsScreen: View {
 
             settingsNavRow(
                 icon: "sparkles",
-                title: "Smart Private Search",
+                title: "Smart Search & People",
                 subtitle: smartSearchRowSubtitle,
                 badge: smartSearchRowBadge
             ) {
@@ -1857,6 +1861,60 @@ public struct SettingsScreen: View {
                         PiksPrimaryButton(title: "Delete Model & Search Index", icon: "trash", danger: true) {
                             Task { await vm.deleteSmartSearchModelAndIndex() }
                         }
+                    }
+
+                    Rectangle().fill(c.border).frame(height: 1)
+
+                    // People & Face Grouping layman-friendly controls
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "person.2.crop.square.stack")
+                                .font(.piks(14, weight: .semibold))
+                                .foregroundStyle(c.accent)
+                            Text("People & Face Grouping")
+                                .font(.piks(14, weight: .bold))
+                                .foregroundStyle(c.ink)
+                        }
+
+                        Text("Choose how careful Piks is before grouping two faces as the same person. Use Strict if different people are getting mixed together.")
+                            .font(.piks(12))
+                            .foregroundStyle(c.muted)
+
+                        PiksSegmentedBar(
+                            options: FaceGroupingStrictness.allCases.map { ($0, $0.label) },
+                            selected: vm.settings.faceGroupingStrictness
+                        ) { next in
+                            PiksHaptics.tick()
+                            vm.settings.setFaceGroupingStrictness(next)
+                        }
+
+                        Text(vm.settings.faceGroupingStrictness.summary)
+                            .font(.piks(11.5))
+                            .foregroundStyle(c.subtle)
+
+                        Toggle(isOn: Binding(
+                            get: { vm.settings.faceMatchAccessories },
+                            set: { v in vm.settings.setFaceMatchAccessories(v) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Match faces wearing masks or glasses")
+                                    .font(.piks(13.5, weight: .medium))
+                                    .foregroundStyle(c.ink)
+                                Text("Off by default to avoid mixing different people. Turn on if one person wears masks or sunglasses.")
+                                    .font(.piks(11.5))
+                                    .foregroundStyle(c.subtle)
+                            }
+                        }
+                        .tint(c.accent)
+
+                        PiksSecondaryButton(
+                            title: vm.container.faceClustering.scanning ? "Re-grouping People…" : "Re-group People Now",
+                            icon: "arrow.triangle.2.circlepath"
+                        ) {
+                            PiksHaptics.tap()
+                            vm.regroupPeopleNow()
+                        }
+                        .disabled(vm.container.faceClustering.scanning)
                     }
                 }
                 .padding(20)

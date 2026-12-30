@@ -122,6 +122,34 @@ public enum AlbumSortMode: String, CaseIterable, Codable, Sendable {
     }
 }
 
+/// Layman-friendly controls for on-device People face clustering strictness.
+public enum FaceGroupingStrictness: String, CaseIterable, Codable, Sendable {
+    case strict = "strict"
+    case balanced = "balanced"
+    case relaxed = "relaxed"
+
+    public var label: String {
+        switch self {
+        case .strict: return "Strict"
+        case .balanced: return "Balanced"
+        case .relaxed: return "Relaxed"
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .strict: return "Avoids mixing different people together (may split one person into a few groups)."
+        case .balanced: return "Recommended balance between keeping one person together and separating others."
+        case .relaxed: return "Groups more aggressively across angles, lighting, and accessories."
+        }
+    }
+
+    public static func fromKey(_ key: String?) -> FaceGroupingStrictness {
+        guard let key else { return .balanced }
+        return FaceGroupingStrictness(rawValue: key) ?? .balanced
+    }
+}
+
 public struct BackupSettings: Equatable, Codable, Sendable {
     public var autoBackupEnabled: Bool
     public var wifiOnly: Bool
@@ -224,6 +252,8 @@ public final class SettingsStore: @unchecked Sendable {
     public var smartSearchWifiOnly: Bool
     public var smartSearchLastSyncIso: String
     public var maxSearchIndexSizeMb: Int // 0 = Unlimited
+    public var faceGroupingStrictness: FaceGroupingStrictness
+    public var faceMatchAccessories: Bool
 
     public init(suiteName: String? = PiksCoreInfo.appGroupIdentifier) {
         if let suiteName, let suite = UserDefaults(suiteName: suiteName) {
@@ -272,6 +302,8 @@ public final class SettingsStore: @unchecked Sendable {
         self.smartSearchWifiOnly = defaults.object(forKey: Keys.smartSearchWifiOnly) as? Bool ?? true
         self.smartSearchLastSyncIso = defaults.string(forKey: Keys.smartSearchLastSyncIso) ?? ""
         self.maxSearchIndexSizeMb = defaults.object(forKey: Keys.maxSearchIndexSizeMb) as? Int ?? Self.defaultMaxSearchIndexMb
+        self.faceGroupingStrictness = FaceGroupingStrictness.fromKey(defaults.string(forKey: Keys.faceGroupingStrictness))
+        self.faceMatchAccessories = defaults.object(forKey: Keys.faceMatchAccessories) as? Bool ?? false
         self.cachedAlbumChoices = Self.decodeCachedAlbums(defaults.string(forKey: Keys.cachedAlbums))
     }
 
@@ -412,6 +444,16 @@ public final class SettingsStore: @unchecked Sendable {
         let clamped = max(0, mb)
         maxSearchIndexSizeMb = clamped
         defaults.set(clamped, forKey: Keys.maxSearchIndexSizeMb)
+    }
+
+    public func setFaceGroupingStrictness(_ strictness: FaceGroupingStrictness) {
+        faceGroupingStrictness = strictness
+        defaults.set(strictness.rawValue, forKey: Keys.faceGroupingStrictness)
+    }
+
+    public func setFaceMatchAccessories(_ enabled: Bool) {
+        faceMatchAccessories = enabled
+        defaults.set(enabled, forKey: Keys.faceMatchAccessories)
     }
 
     public func getLastAccountKey() -> String {
@@ -611,5 +653,7 @@ public final class SettingsStore: @unchecked Sendable {
         static let smartSearchWifiOnly = "smart_search_wifi_only"
         static let smartSearchLastSyncIso = "smart_search_last_sync_iso"
         static let maxSearchIndexSizeMb = "max_search_index_size_mb"
+        static let faceGroupingStrictness = "face_grouping_strictness"
+        static let faceMatchAccessories = "face_match_accessories"
     }
 }

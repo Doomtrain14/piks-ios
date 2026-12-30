@@ -724,6 +724,36 @@ public final class PiksViewModel {
     public var adminSettings: SystemSettings? = nil
     public var adminLoading = false
 
+    // Cross-tab Settings modal trigger (e.g., Library -> People -> Tune grouping)
+    public var openSettingsNonce: Int = 0
+    public var pendingOpenSmartSearchSheet: Bool = false
+
+    public func requestOpenPeopleGroupingSettings() {
+        pendingOpenSmartSearchSheet = true
+        openSettingsNonce += 1
+    }
+
+    public func regroupPeopleNow() {
+        var seen = Set<String>()
+        var all: [MediaItem] = []
+        for item in items + placesItems {
+            if seen.insert(item.id).inserted { all.append(item) }
+        }
+        guard !all.isEmpty else { return }
+        container.faceClustering.scanLibrary(items: all, forceRescan: true)
+        showToast("Re-grouping People with updated settings…")
+    }
+
+    public var namedPeople: [PersonCluster] {
+        container.faceClustering.people.filter { !$0.name.isEmpty }
+    }
+
+    public var matchingPeople: [PersonCluster] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return [] }
+        return namedPeople.filter { $0.name.lowercased().contains(q) }
+    }
+
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let monitorQueue = DispatchQueue(label: "com.piks.ios.vm.net")
     @ObservationIgnored private var emptyTrashPollTask: Task<Void, Never>? = nil
@@ -759,8 +789,10 @@ public final class PiksViewModel {
         _ = vault.metaVersion
 
         let hitScoreById = Dictionary(uniqueKeysWithValues: smartSearchHits.map { ($0.mediaId, $0.score) })
+        let matchedPersonMediaIds = Set(matchingPeople.flatMap(\.mediaIds))
 
         let standardMatches: [MediaItem] = items.filter { item in
+            if matchedPersonMediaIds.contains(item.id) { return true }
             if hitScoreById[item.id] != nil { return true }
             if !item.isEncrypted { return true }
             guard vault.isUnlocked(), let meta = vault.getCachedMetadata(mediaId: item.id) else {
@@ -785,15 +817,30 @@ public final class PiksViewModel {
             return false
         }
 
-        guard !smartSearchHits.isEmpty else { return standardMatches }
+        guard !smartSearchHits.isEmpty || !matchedPersonMediaIds.isEmpty else { return standardMatches }
 
         var merged: [MediaItem] = []
         var seen = Set<String>()
-        let itemsById = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+        var pool: [String: MediaItem] = [:]
+        for p in placesItems { pool[p.id] = p }
+        for it in items { pool[it.id] = it }
 
-        // Smart Search hits ranked by similarity/OCR relevance first
+        // Named People matches first so searching a person's name always surfaces all their photos
+        if !matchedPersonMediaIds.isEmpty {
+            for person in matchingPeople {
+                for mid in person.mediaIds {
+                    if let found = pool[mid] ?? smartSearchItemCache[mid],
+                       seen.insert(found.id).inserted,
+                       matchesActiveSectionAndFilters(found) {
+                        merged.append(found)
+                    }
+                }
+            }
+        }
+
+        // Smart Search hits ranked by similarity/OCR relevance next
         for hit in smartSearchHits {
-            if let found = itemsById[hit.mediaId] ?? smartSearchItemCache[hit.mediaId],
+            if let found = pool[hit.mediaId] ?? smartSearchItemCache[hit.mediaId],
                seen.insert(found.id).inserted {
                 if matchesActiveSectionAndFilters(found) {
                     merged.append(found)

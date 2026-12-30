@@ -120,7 +120,8 @@ public final class AppContainer: @unchecked Sendable {
         self.faceClustering = FaceClusteringEngine(
             api: api,
             prefetcher: prefetcher,
-            smartSearch: smartSearch
+            smartSearch: smartSearch,
+            settings: settingsStore
         )
 
         let apiRef = self.api
